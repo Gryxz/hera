@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import weakref
 from pathlib import Path
 
 import pytest
@@ -65,8 +66,19 @@ HELLO = ["{python}", "-c", "print('hello')"]
 
 # ================================================================ fakes: clock, workers, local runtime
 
+_SERVICES = weakref.WeakSet()             # every in-process worker made by `service()`
+REAL_WAIT_CAP_S = 1.0                     # below the worker's own (real-clock) ttl in FAST, so it never fences
+
+
 class FakeClock:
-    """Monotonic milliseconds that only `sleep` moves (plus a short real pause, so worker threads run)."""
+    """Monotonic milliseconds that only `sleep` moves (plus a short real pause, so worker threads run).
+
+    While an in-process worker's job is running, `sleep(s)` first waits up to `s` real seconds (at most
+    `REAL_WAIT_CAP_S`) for it to finish: the fake clock never runs ahead of a job that is still running
+    in real time. Without that, 1000 fake ms passed per few real ms, so a job slowed by a loaded machine
+    (a cold Python start of seconds) overran `max_lease_total_ms` in fake time and was expired and
+    re-offered to a worker still busy with it (BLOCKED); a job thread still exiting when the next job
+    was offered was `busy` in the same way."""
 
     def __init__(self, start=10_000):
         self.t = start
@@ -78,12 +90,17 @@ class FakeClock:
     def sleep(self, seconds):
         for h in self.hooks:
             h()
+        wait = min(max(seconds, 0.0), REAL_WAIT_CAP_S)
+        for svc in list(_SERVICES):
+            if svc.job_running():
+                svc.wait_idle(wait)
         self.t += max(1, int(seconds * 1000))
         time.sleep(0.003)
 
 
 def service(tmp_path, wid):
-    """An in-process worker program (request handler) that claims a sandbox it does not use."""
+    """An in-process worker program (request handler) that claims a sandbox it does not use. The fake
+    clock paces itself to its running jobs (`FakeClock.sleep`)."""
     store = LocalArtifactStore(tmp_path / f"{wid}-store")
     slot = LeaseSlot()
     rt = LocalWorkerRuntime(store, mechanism="none", allow_unsandboxed=True, lease=slot,
@@ -91,8 +108,10 @@ def service(tmp_path, wid):
     def probe():                             # fixed memory, so the ranking is pc-1 before pc-2 (worker_id)
         return dataclasses.replace(WS.local_probe(wid, "bwrap", sandbox_ok=True), total_ram_bytes=16 * 2 ** 30,
                                    free_ram_bytes_at_probe=8 * 2 ** 30)
-    return WS.WorkerService(worker_id=wid, store=store, runtime=rt, slot=slot, max_wall_s=600,
-                            max_blob_bytes=2 ** 30, probe=probe)
+    svc = WS.WorkerService(worker_id=wid, store=store, runtime=rt, slot=slot, max_wall_s=600,
+                           max_blob_bytes=2 ** 30, probe=probe)
+    _SERVICES.add(svc)
+    return svc
 
 
 class _Dead:
@@ -900,6 +919,7 @@ def test_a_new_dispatcher_discards_staging_and_rolls_back_a_half_done_adoption(o
     stale = c.tmp / "staging" / D.new_job_id()                     # no lease: a crash or a rejection left it
     LocalArtifactStore(stale).put(b"invented leftover download\n")
     adopted = c.store.put(b"invented: copied in, never indexed\n")
+    _mark(c, stale, adopted)                                       # the copy's owner marker (W4.F)
     indexed = c.publish(b"invented: indexed, so it stays\n")
     (stale / D.ADOPTING).write_text(json.dumps([adopted, indexed]))
     untouched = c.store.put(b"invented: a local object no journal names\n")
@@ -908,6 +928,78 @@ def test_a_new_dispatcher_discards_staging_and_rolls_back_a_half_done_adoption(o
     c.dispatcher(FakeClock())
     assert not stale.exists() and not c.store.has(adopted)
     assert c.store.has(indexed) and c.store.has(untouched) and foreign.exists()
+
+
+def _mark(c, staging, h):
+    """The owner marker an adoption writes after copying `h` into the store."""
+    st = os.lstat(c.store.object_path(h))
+    (staging / D.OWNED).mkdir(parents=True, exist_ok=True)
+    (staging / D.OWNED / h).write_text(f"{st.st_dev}:{st.st_ino}")
+
+
+def test_adoption_rollback_never_deletes_an_unrelated_unindexed_object(one):
+    """W4.F follow-up (W4.D review): the journal names an object, but this adoption never copied it."""
+    c, *_ = one
+    stale = c.tmp / "staging" / D.new_job_id()
+    LocalArtifactStore(stale)
+    unrelated = c.store.put(b"invented: a local object nobody indexed yet\n")       # no owner marker
+    replaced = c.store.put(b"invented: copied in, then replaced by another writer\n")
+    _mark(c, stale, replaced)
+    path = c.store.object_path(replaced)
+    other = path.with_name(path.name + ".other")
+    other.write_bytes(path.read_bytes())
+    os.replace(other, path)                                       # same bytes, another file
+    ours = c.store.put(b"invented: the copy this adoption made\n")
+    _mark(c, stale, ours)
+    (stale / D.ADOPTING).write_text(json.dumps([unrelated, replaced, ours]))
+    c.dispatcher(FakeClock())                                     # start-up rolls the adoption back
+    assert not stale.exists()
+    assert c.store.has(unrelated) and c.store.has(replaced)       # not ours: never deleted
+    assert not c.store.has(ours)                                  # ours, unindexed: removed
+    assert index.get(c.conn, unrelated) is None and index.get(c.conn, replaced) is None
+
+
+def test_an_object_that_appears_during_adoption_is_never_relabelled_or_deleted(one, monkeypatch):
+    c, *_ = one
+    job = c.job()
+    real = c.store.put_file
+    planted = []
+
+    def put_file(path, *, expected=None):                         # while the record is copied in,
+        out = real(path, expected=expected)                       # someone else stores the stdout
+        if not planted:
+            planted.append(c.store.put(b"hello\n"))
+        return out
+    monkeypatch.setattr(c.store, "put_file", put_file)
+    out = c.dispatcher(FakeClock(), lease_config=ONE_TRY).run_job(job)
+    assert planted == [HELLO_OUT] and out.state == "FAILED" and results(c.conn) == []
+    assert c.store.has(HELLO_OUT) and index.get(c.conn, HELLO_OUT) is None   # kept, never indexed
+    assert LabelStore(c.conn).get(index.label_id(HELLO_OUT)) is None
+    assert "result_rejected" in kinds(c.conn) and "worker_outcome" not in kinds(c.conn)   # not the worker's fault
+    assert _staged(c) == []
+
+
+CARD_LIKE_NONCE = "4111111111111111" + "ab" * 24              # a digit run the card scanner reads as a card
+CARD_LIKE_JOB = bytes.fromhex("3eb526731810a325dfaac84566cf43f7")  # -> 3eb52673-1810-4325-9faa-...
+
+
+def test_a_lease_nonce_the_gateway_would_block_is_drawn_again(one):
+    """W4.F flake: about 1 random nonce in 550 tripped the card scanner, so every request of that lease
+    was refused ("restricted data finding") and a healthy job came back BLOCKED."""
+    c, *_ = one
+    draws = iter([CARD_LIKE_NONCE, "c" * 64])
+    blocked_alone = c.dispatcher(FakeClock(), nonce=lambda: CARD_LIKE_NONCE).run_job(c.job())
+    assert blocked_alone.state == "BLOCKED"                       # the scanner itself is unchanged
+    out = c.dispatcher(FakeClock(), nonce=lambda: next(draws)).run_job(c.job())
+    assert out.state == "ACCEPTED"
+    assert c.conn.execute("SELECT lease_nonce FROM job_leases WHERE job_id=?", (out.job_id,)).fetchone()[0] == "c" * 64
+
+
+def test_new_job_id_never_returns_an_id_the_scanners_would_block(monkeypatch):
+    assert D._blocked_by(str(D.uuid.UUID(bytes=CARD_LIKE_JOB, version=4)), default_scanners(), BLOCKING)
+    draws = iter([CARD_LIKE_JOB, b"\xab" * 16])
+    monkeypatch.setattr(D.secrets, "token_bytes", lambda n: next(draws))
+    assert D.new_job_id() == str(D.uuid.UUID(bytes=b"\xab" * 16, version=4))
 
 
 def test_staging_is_under_hera_home_by_default(hera_home, conn, certs, tmp_path):

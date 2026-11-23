@@ -284,7 +284,9 @@ def create(conn: sqlite3.Connection, *, kind: str, code_commit: str, config_hash
 
 
 def link(conn: sqlite3.Connection, experiment_id: str, role: str, name: str, content_hash: str) -> sqlite3.Row:
-    """Record that an experiment read (``input``) or wrote (``output``) an indexed artifact."""
+    """Record that an experiment read (``input``) or wrote (``output``) an indexed artifact. An
+    ``output`` link is refused once the experiment has a ``finished`` event: what it produced is fixed
+    when it finishes, so nothing can be added later to an output that was evaluated or promoted."""
     if role not in ROLES:
         raise LedgerError("role must be input or output")
     if (not isinstance(name, str) or not 0 < len(name) <= 64
@@ -293,6 +295,10 @@ def link(conn: sqlite3.Connection, experiment_id: str, role: str, name: str, con
     with _tx(conn):
         if get(conn, experiment_id) is None:
             raise LedgerError(f"no such experiment: {experiment_id!r}")
+        if role == "output" and conn.execute(
+                "SELECT 1 FROM experiment_events WHERE experiment_id=? AND type='finished' LIMIT 1",
+                (experiment_id,)).fetchone() is not None:
+            raise LedgerError(f"experiment {experiment_id} is finished: no output link may be added")
         _artifact(conn, "hash", content_hash, None)
         return insert_row(conn, "experiment_artifacts", {
             "experiment_id": experiment_id, "role": role, "name": name, "hash": content_hash,

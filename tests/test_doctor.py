@@ -736,3 +736,77 @@ def test_wording_arch_and_install_fixes(monkeypatch):
         < fix.index("activate")
     assert "`hera` shortcut" in fix and "last option" in fix
     assert "installs" not in doctor.check_install(mac()).fix
+
+
+# ---- W4.F: receipts and hidden checks recorded before they were labelled never-leaving ----------------
+_RECEIPT_ID = "invented-receipt-ffee01"
+_HIDDEN_ID = "chk-invented-hidden-7"
+
+
+def _old_records(receipts=1, hidden=1):
+    """Rows as a store written before W4.5c has them: a receipt and a hidden check, no label rows."""
+    con = db.connect(paths.db_path())
+    for n in range(receipts):
+        con.execute("INSERT INTO receipts(id, task_id, candidate_commit, checkset_hash, env_hash, receipt_json, "
+                    "created_at) VALUES (?, 'toy', 'c0', 'cs0', 'e0', ?, 1.0)",
+                    (f"{_RECEIPT_ID}-{n}", json.dumps({"invented": n})))
+    for n in range(hidden):
+        con.execute("INSERT INTO checks(id, checkset_hash, requirement_id, kind, visibility, sha256) "
+                    "VALUES (?, 'cs-invented', 'R-1', 'contract', 'hidden', ?)", (f"{_HIDDEN_ID}-{n}", "ab" * 32))
+    con.execute("INSERT INTO checks(id, checkset_hash, requirement_id, kind, visibility, sha256) "
+                "VALUES ('chk-invented-visible', 'cs-invented', 'R-1', 'contract', 'visible', ?)", ("cd" * 32,))
+    con.close()
+
+
+def test_labels_ok_on_a_fresh_store_and_with_no_store(healthy):
+    assert doctor.check_labels().status == "OK"
+    assert by_id(doctor.collect())["labels"].status == "OK"
+    paths.db_path().unlink()
+    for suffix in ("-wal", "-shm"):
+        Path(str(paths.db_path()) + suffix).unlink(missing_ok=True)
+    assert doctor.check_labels().status == "OK" and not paths.db_path().exists()   # looking never creates it
+
+
+def test_unlabelled_receipts_and_hidden_checks_are_counted_and_init_backfills_them(healthy, capsys):
+    _old_records(receipts=2, hidden=1)
+    c = doctor.check_labels()
+    assert c.status == "WARN" and c.summary.startswith("2 receipts and 1 hidden check ")
+    assert "`hera init`" in c.fix
+    assert _RECEIPT_ID not in c.summary + c.fix and _HIDDEN_ID not in c.summary + c.fix   # a count, nothing else
+    assert cli.main(["doctor"]) == 0 and "hera init" in capsys.readouterr().out
+    assert cli.main(["init"]) == 0
+    assert doctor.check_labels().status == "OK"
+
+
+def test_a_loose_or_stale_label_still_counts(healthy):
+    _old_records(receipts=1, hidden=1)
+    con = db.connect(paths.db_path())
+    con.execute("INSERT INTO labels(artefact_id, repo_class, content_hash, findings_json, derived_from_json) "
+                "VALUES (?, 'public', ?, '[]', '[]')", (f"receipt:{_RECEIPT_ID}-0", "00" * 32))   # looser class
+    con.execute("INSERT INTO labels(artefact_id, repo_class, content_hash, findings_json, derived_from_json) "
+                "VALUES (?, 'sensitive', ?, '[]', '[]')", (f"hidden-check:cs-invented:{_HIDDEN_ID}-0", "ee" * 32))
+    con.close()                                                              # ^ stale hash
+    assert doctor.check_labels().summary.startswith("1 receipt and 1 hidden check ")
+
+
+def _label_rows():
+    con = sqlite3.connect(paths.db_path())
+    try:
+        return con.execute("SELECT * FROM labels ORDER BY artefact_id").fetchall()
+    finally:
+        con.close()
+
+
+def test_counting_labels_writes_nothing(healthy):
+    _old_records()
+    before = _label_rows()
+    doctor.collect()
+    assert _label_rows() == before
+
+
+def test_labels_are_not_counted_in_a_store_newer_than_this_build(healthy):
+    con = sqlite3.connect(paths.db_path())
+    con.execute(f"PRAGMA user_version={db.SCHEMA_VERSION + 1}")
+    con.close()
+    c = doctor.check_labels()
+    assert c.status == "WARN" and "could not count" in c.summary and "store" in c.fix

@@ -11,6 +11,7 @@ key, token, secret or password are never written, and anything shaped like an AP
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -220,6 +221,56 @@ def check_store() -> Check:
         return Check("store", WARN, f"state store is schema {v}; this build is {db.SCHEMA_VERSION} and "
                      "migrates it on the next command", "run `hera status` (it migrates the store)")
     return Check("store", OK, f"state store schema {v} matches this build")
+
+
+LABELS_FIX = "run `hera init`: it labels them (a backfill; nothing else changes)"
+
+
+def _unlabelled(c: sqlite3.Connection) -> tuple[int, int]:
+    """(receipts, hidden checks) without the sensitive never-leaving label that `hera init` writes
+    (`verify.mint_receipt_labels`, `checkstore.mint_hidden_check_labels`): no label row, a looser
+    class, or a stale content hash. Counts only; reads, never writes."""
+    from .oracle.checkstore import HIDDEN_CHECK_LABEL_PREFIX
+    from .oracle.verify import RECEIPT_LABEL_PREFIX
+    hidden = c.execute(
+        "SELECT COUNT(*) FROM checks k LEFT JOIN labels l ON l.artefact_id = ? || k.checkset_hash || ':' || k.id "
+        "WHERE k.visibility = 'hidden' AND k.checkset_hash IS NOT NULL AND k.id IS NOT NULL "
+        "AND (l.artefact_id IS NULL OR l.repo_class IS NOT 'sensitive' OR l.content_hash IS NOT k.sha256)",
+        (HIDDEN_CHECK_LABEL_PREFIX,)).fetchone()[0]
+    receipts = 0
+    for text, cls, old in c.execute(
+            "SELECT r.receipt_json, l.repo_class, l.content_hash FROM receipts r "
+            "LEFT JOIN labels l ON l.artefact_id = ? || r.id WHERE r.id IS NOT NULL", (RECEIPT_LABEL_PREFIX,)):
+        data = text.encode("utf-8") if isinstance(text, str) else bytes(text or b"")
+        if cls != "sensitive" or old != hashlib.sha256(data).hexdigest():
+            receipts += 1
+    return receipts, hidden
+
+
+def check_labels() -> Check:
+    """Receipts and hidden checks recorded before they were labelled never-leaving (W4.5c): a count,
+    and the command that backfills them. Never names a receipt or a check."""
+    p = paths.db_path()
+    if not p.exists():
+        return Check("labels", OK, "no state store yet, so nothing to label")
+    try:
+        c = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            v = c.execute("PRAGMA user_version").fetchone()[0]
+            counted = None if v > db.SCHEMA_VERSION else _unlabelled(c)
+        finally:
+            c.close()
+    except (sqlite3.Error, OSError, ValueError) as e:
+        return Check("labels", WARN, f"could not count unlabelled receipts or hidden checks ({type(e).__name__})",
+                     "see the `store` line")
+    if counted is None:
+        return Check("labels", WARN, "could not count unlabelled receipts or hidden checks (the store is newer "
+                     "than this build)", "see the `store` line")
+    receipts, hidden = counted
+    if receipts or hidden:
+        return Check("labels", WARN, f"{receipts} receipt{'s' if receipts != 1 else ''} and {hidden} hidden "
+                     f"check{'s' if hidden != 1 else ''} are not yet labelled never-leaving", LABELS_FIX)
+    return Check("labels", OK, "every receipt and hidden check is labelled never-leaving")
 
 
 def check_provider() -> Check:
@@ -494,7 +545,7 @@ def collect() -> list[Check]:
             check_sandbox(info), check_node(),
             check_filesystem("HERA_HOME", paths.hera_home(), info),
             check_filesystem("current directory", Path.cwd(), info),
-            check_home(), check_store(), check_disk(), check_memory(info),
+            check_home(), check_store(), check_labels(), check_disk(), check_memory(info),
             check_provider(), check_local_model(info)]
 
 

@@ -13,11 +13,13 @@ Rungs, in order:
 
 A critique or a diagnosis never changes a verdict; it only changes what the next attempt is told.
 Thresholds live in ``RecoveryLimits`` (hard limits, from hera.toml) and ``Rules`` (the rest), so they
-can change without touching the loop. See docs/AGENT.md for the table.
+can change without touching the loop. See docs/AGENT.md for the table. A promoted measured routing
+table (W5.A2, ``decide.rules``) is an input only: ``rules_from_table`` turns it into a ``Rules``.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Mapping
 
 from ..config import RecoveryLimits
 
@@ -56,6 +58,27 @@ class Rules:
     dispute_rejection_retries: int = 1  # a rejected dispute is answered once
     progress_required_from_retry: int = 2   # the Nth retry only if the failing set changed
     diagnosis_max_tokens: int = 2048
+
+
+# the Rules fields a measured routing table may set (decide.rules.ROUTING_FIELDS; test)
+MEASURED_FIELDS = ("retries_after_diagnosis", "retries_fresh")
+
+
+def rules_from_table(table: Mapping | None, base: Rules = Rules()) -> Rules:
+    """``base`` with the fields of a measured routing table (pure). ``None`` or an empty table is
+    ``base`` itself. A field outside ``MEASURED_FIELDS`` or a value that is not a non-negative
+    integer raises ``ValueError``; ``RecoveryLimits.max_retries`` still caps every retry count."""
+    if not table:
+        return base
+    if not isinstance(table, Mapping):
+        raise ValueError("a routing table is a mapping of Rules fields to integers")
+    unknown = sorted(set(table) - set(MEASURED_FIELDS))
+    if unknown:
+        raise ValueError(f"a routing table may not set {', '.join(map(str, unknown))}")
+    for name in sorted(table):
+        if type(table[name]) is not int or table[name] < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    return replace(base, **{name: table[name] for name in sorted(table)})
 
 
 @dataclass(frozen=True)

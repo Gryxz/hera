@@ -15,6 +15,14 @@ Privacy first. Before any call, the destinations permitted for the repository ar
 label and the current grants (``privacy.gate.permitted_destinations``); a rung whose provider is not
 permitted is not used. Nothing here imports a network library: every request goes through a provider
 and the gateway.
+
+Measured routing (W5.A2, W5.A2b). The routing table of a task is fixed by its first run and recorded
+in its routing event; on continue the recorded table is re-validated (``decide.rules.
+valid_recorded_table``) and an invalid one runs today's rules. A rollback (or a new promotion) of
+``routing:stage-a`` therefore does not reach a task that already started: its ladder state is rebuilt
+by replaying the logged outcomes under the rules it ran under, and replaying them under other rules
+would recompute decisions other than the ones that caused its logged plans. It applies to tasks
+started after it.
 """
 from __future__ import annotations
 
@@ -36,7 +44,7 @@ from .. import compat, decisions, sandbox
 from ..artifacts import LocalArtifactStore
 from ..config import RecoveryLimits
 from ..decide import core as DC
-from ..decide.rules import DECISION_TYPES
+from ..decide.rules import DECISION_TYPES, load_routing_table, valid_recorded_table
 from ..interfaces import Question
 from ..ledger import BudgetExceeded, Ledger
 from ..modelhost import sandbox_hook
@@ -512,6 +520,7 @@ class _Run:
         self.reads_private = False           # a pack of the task has readable_paths: local only (section 8)
         self._decide_cache = DC.AdviceCache()
         self._decide_store = None
+        self.routing_table: dict | None = None     # the measured routing table in force (W5.A2), fixed by the first run
 
     # -- small helpers
     def _emit(self, kind: str, detail: dict, *, rows=None) -> dict:
@@ -558,6 +567,11 @@ class _Run:
         for ev in events:
             self._notify(ev)
         return events[-1]
+
+    def _objects(self):
+        if self._decide_store is None:
+            self._decide_store = self.tool_store if self.tool_store is not None else LocalArtifactStore()
+        return self._decide_store
 
     def _advised(self, row: dict, now: float, *, role: str | None = None) -> dict:
         """One decision point: ``row`` (from ``_row``, the rules' choice first in its candidates) through
@@ -840,6 +854,25 @@ class _Run:
             self.spec = dataclasses.replace(self.spec, limits=dataclasses.replace(
                 self.spec.limits, max_retries=0, max_candidates_per_tier=1))
 
+    def _settle_rules(self, events: list) -> None:
+        """The measured routing table (W5.A2) is fixed by the task's first run, like its arm, so a replay
+        always folds under the rules it ran under: reuse the one the routing event recorded (none
+        recorded: today's ``spec.rules``); on a first run of the ``hera`` arm, the table of the incumbent
+        of ``routing:stage-a`` (``decide.rules.load_routing_table``; no incumbent: today's rules)."""
+        first = next((e["detail"] for e in events if e["kind"] == "routing"), None)
+        if first is not None:
+            table = first.get("routing_table")
+        elif self.arm == ARM_HERA:
+            table = load_routing_table(self.conn, self._objects)
+        else:
+            table = None
+        self.routing_table = table
+        # W5.A2b: the table is re-parsed and re-validated every time, the recorded one on continue too;
+        # a record this code could not have produced runs today's rules (``spec.rules``).
+        measured = valid_recorded_table(table) if table is not None else None
+        if measured:
+            self.spec = dataclasses.replace(self.spec, rules=P.rules_from_table(measured, self.spec.rules))
+
     # -- steps
     def route(self) -> dict:
         routing = compute_routing(self.roles, self.policy, self.spec.repo_id)
@@ -848,6 +881,8 @@ class _Run:
             routing["skipped_rungs"] = ["retry", "diagnosis", "escalation"]
         routing["arm"] = self.arm
         routing["recovery"] = dataclasses.asdict(self.spec.limits)
+        if self.routing_table is not None:
+            routing["routing_table"] = self.routing_table
         routing["checkset_hash"] = self.spec.checkset.hash
         if self.spec.summary is not None:
             routing["summary"] = self.spec.summary
@@ -1053,6 +1088,7 @@ class _Run:
         events = load_events(self.conn, s.task_id)
         self._settle_arm(events)
         self._settle_tools(events)
+        self._settle_rules(events)
         s = self.spec
         if not any(e["kind"] == "routing" for e in events):
             self.route()
@@ -1139,6 +1175,7 @@ class _Run:
         try:
             self._settle_arm(events)
             self._settle_tools(events)
+            self._settle_rules(events)
         except TaskConfigError as e:
             raise ContinueRefused(str(e)) from None
         s = self.spec

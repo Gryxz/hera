@@ -12,13 +12,12 @@ Two static rules over the source tree, read with ``ast`` (nothing is imported):
    Ledger (SEC.1b): ``decide/`` imports from ``experiments`` only ``experiments.read`` (``incumbent``, ``usable``),
    and the rule is transitive for ``experiments.records`` and ``experiments.promotion``: no import chain from
    ``decide/`` reaches either. The chain follows every import edge below through the whole tree, plus the package
-   ``__init__`` each imported module runs, with one stated exception: importing ``experiments.read`` runs
-   ``experiments/__init__.py``, which loads ``records`` and ``promotion`` for its re-exports. That parent run is
-   not followed (``PARENT_RUNS_NOT_FOLLOWED``; it binds no name in ``decide/``, and importing the package root is
-   refused above), so both modules are in ``sys.modules`` at runtime and this rule does not claim they cannot be
-   reached through ``sys.modules``, ``gc`` or the like. A second check imports ``hera.decide`` in a fresh process
-   and walks what its modules hold (module attributes, and the modules of the functions, classes and objects they
-   hold): neither module, nor the package root, is among them.
+   ``__init__`` each imported module runs. ``experiments/__init__.py`` re-exports lazily (its ``_LAZY`` table), so
+   running it as the parent of ``experiments.read`` loads neither module; an import of the package root itself
+   (``from hera.experiments import decide``) counts as reaching every submodule ``_LAZY`` names. A second check
+   imports ``hera.decide`` in a fresh process: neither module is loaded at all, and walking what its modules hold
+   (module attributes, and the modules of the functions, classes and objects they hold) finds neither, nor the
+   package root. A third pins what ``decide/`` uses of ``experiments.read``: ``incumbent`` and ``usable`` only.
 2. Authority code (``privacy/``, ``oracle/``) imports no model, decision or learning module. This rule is
    default-deny and transitive: outside its own package each may import only ``AUTHORITY_ALLOWED``, and the whole
    import closure of the package must stay inside its own package plus that list.
@@ -58,9 +57,8 @@ ADVICE_FORBIDDEN_EXACT = ("hera.experiments",)
 LEDGER_READ_PACKAGES = ("decide",)                     # advice packages held to the read-only ledger accessor
 LEDGER_READ = ("hera.experiments.read",)               # the only experiments module they may import
 LEDGER_UNREACHABLE = ("hera.experiments.records", "hera.experiments.promotion")   # by any import chain
-# Package runs not followed in that chain: importing ``experiments.read`` runs ``experiments/__init__.py``, which
-# imports ``records`` and ``promotion`` for its re-exports (see the docstring; making the root lazy needs that file).
-PARENT_RUNS_NOT_FOLLOWED = ("hera.experiments",)
+LEDGER_READ_NAMES = {"incumbent", "output_hash", "usable"}   # all that decide/ uses of experiments.read (all read-only)
+LAZY_ROOT = "hera.experiments"                         # re-exports lazily: see `_lazy_targets`
 
 # Rule 2 -------------------------------------------------------------------------------------------------------------
 AUTHORITY_PACKAGES = ("privacy", "oracle")
@@ -200,19 +198,32 @@ def _normalise(name: str, root: Path) -> str:
     return ".".join(parts)
 
 
+def _lazy_targets(root: Path) -> set[str]:
+    """The submodules ``experiments/__init__.py`` loads on first use of a re-exported name (its ``_LAZY`` table)."""
+    p = root / "experiments" / "__init__.py"
+    if not p.exists():
+        return set()
+    for node in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_LAZY" for t in node.targets):
+            return {f"{LAZY_ROOT}.{sub}" for sub in ast.literal_eval(node.value).values()}
+    return set()
+
+
 def _graph(root: Path) -> dict[str, set[str]]:
     graph: dict[str, set[str]] = {}
+    lazy = _lazy_targets(root)
     for p in sorted(root.rglob("*.py")):
         if "__pycache__" in p.parts:
             continue
         name = ".".join(_module_parts(p, root))
         graph[name] = {_normalise(e, root) for e in _edges(p, root, any_string=False)}
+        if LAZY_ROOT in graph[name] and name != LAZY_ROOT:   # the root imported itself: every lazy re-export
+            graph[name] |= lazy
     return graph
 
 
-def _closure(start: set[str], graph: dict[str, set[str]], skip_parent_runs: tuple[str, ...] = ()) -> set[str]:
-    """Every module ``start`` loads. A package in ``skip_parent_runs`` is followed only when it is imported itself,
-    not when it runs as the parent of an imported submodule."""
+def _closure(start: set[str], graph: dict[str, set[str]]) -> set[str]:
+    """Every module ``start`` loads."""
     seen: set[str] = set()
     todo = list(start)
     while todo:
@@ -220,8 +231,6 @@ def _closure(start: set[str], graph: dict[str, set[str]], skip_parent_runs: tupl
         parts = m.split(".")
         for i in range(1, len(parts) + 1):           # importing a.b.c also runs a and a.b
             p = ".".join(parts[:i])
-            if i < len(parts) and p in skip_parent_runs:
-                continue
             if p not in seen:
                 seen.add(p)
                 todo.extend(graph.get(p, ()))
@@ -250,11 +259,10 @@ def advice_violations(root: Path) -> dict[str, list[str]]:
     return found
 
 
-def ledger_reach(root: Path, pkg: str, graph: dict[str, set[str]] | None = None, *,
-                 skip_parent_runs: tuple[str, ...] = PARENT_RUNS_NOT_FOLLOWED) -> set[str]:
+def ledger_reach(root: Path, pkg: str, graph: dict[str, set[str]] | None = None) -> set[str]:
     """The import closure of ``pkg`` used by the ledger rule."""
     graph = _graph(root) if graph is None else graph
-    return _closure({".".join(_module_parts(p, root)) for p in _files(root, pkg)}, graph, skip_parent_runs)
+    return _closure({".".join(_module_parts(p, root)) for p in _files(root, pkg)}, graph)
 
 
 def authority_violations(root: Path) -> dict[str, list[str]]:
@@ -298,13 +306,38 @@ def test_decide_reaches_the_ledger_only_through_the_read_accessor():
     assert edges == {"hera.experiments.store"}, edges
 
 
-def test_the_parent_run_exception_hides_exactly_the_package_root_re_exports():
-    # If experiments/__init__.py stops loading records/promotion, drop PARENT_RUNS_NOT_FOLLOWED; if it starts
-    # loading more, the exception must not silently cover it.
+def test_the_package_root_runs_without_loading_records_or_promotion():
+    # experiments/__init__.py runs as the parent of experiments.read and is followed like any other module: its own
+    # run loads neither; an import of the root itself still counts as reaching every lazy re-export.
     _module_set.cache_clear()
     graph = _graph(SRC)
-    hidden = ledger_reach(SRC, "decide", graph, skip_parent_runs=()) - ledger_reach(SRC, "decide", graph)
-    assert hidden == {"hera.experiments", *LEDGER_UNREACHABLE}, hidden
+    assert "hera.experiments" in ledger_reach(SRC, "decide", graph)            # the parent run is followed
+    assert not graph["hera.experiments"] & {*LEDGER_UNREACHABLE}, graph["hera.experiments"]
+    assert _lazy_targets(SRC) >= {*LEDGER_UNREACHABLE}
+
+
+def test_decide_uses_only_incumbent_and_usable_from_the_read_accessor():
+    used: dict[str, set[str]] = {}
+    for p in _files(SRC, "decide"):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        aliases = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                mod = ("." * node.level) + (node.module or "")
+                if mod in ("..experiments", "hera.experiments"):
+                    aliases |= {a.asname or a.name for a in node.names if a.name == "read"}
+                elif mod in ("..experiments.read", "hera.experiments.read"):
+                    used.setdefault(str(p.relative_to(SRC)), set()).update(a.name for a in node.names)
+            elif isinstance(node, ast.Import):
+                assert not any(_under(a.name, "hera.experiments") for a in node.names), (p, ast.dump(node))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
+                used.setdefault(str(p.relative_to(SRC)), set()).add(node.attr)
+            elif isinstance(node, ast.Name) and node.id in aliases and not isinstance(node.ctx, ast.Store):
+                parents = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.value is node]
+                assert parents, f"{p.name}: the read module is used as a value, not as read.<name>"
+    assert used, "decide/ no longer reads the ledger: the check would be vacuous"
+    assert set().union(*used.values()) == LEDGER_READ_NAMES, used
 
 
 _WALK = """
@@ -333,7 +366,7 @@ def test_loaded_decide_modules_hold_nothing_from_records_or_promotion():
     result = json.loads(out.stdout)
     reach = set(result["reach"])
     assert {"hera.decide.core", "hera.experiments.read"} <= reach, reach       # the walk saw the ledger read
-    assert "hera.experiments.records" in result["loaded"]                      # loaded (package root), see docstring
+    assert not set(result["loaded"]) & {*LEDGER_UNREACHABLE}, result["loaded"]  # not even loaded (lazy root)
     assert not reach & {"hera", "hera.experiments", *LEDGER_UNREACHABLE}, sorted(reach)
 
 
@@ -417,6 +450,7 @@ LEDGER_CHAIN_CASES = [
     ("types.py", "from .experiments.records import incumbent", None),             # decide -> interfaces -> types
     ("oracle/__init__.py", "from ..experiments import promotion", None),           # a parent run that is followed
     ("__init__.py", "import importlib\nimportlib.import_module('hera.experiments.records')", None),
+    ("types.py", "from .experiments import add_decision", None),                  # a lazy name from the root
 ]
 
 

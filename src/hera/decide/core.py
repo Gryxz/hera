@@ -16,7 +16,8 @@ Authority stays outside this module:
 - this package imports nothing from ``privacy/``, ``oracle/``, ``experiments/promotion``,
   ``providers/``, ``modelhost`` or ``runtimes``; a non-rules backend reaches a model only through
   ``InferenceBackend`` (``InferenceDecisionBackend`` below);
-- from the ledger it imports only ``experiments.read`` (``incumbent``, ``usable``), which imports
+- from the ledger it imports only ``experiments.read`` (``incumbent``, ``usable``, ``output_hash``;
+  this module runs no SQL on the experiment tables), which imports
   ``experiments.store`` only: no import chain from this package names ``experiments.records`` (the
   ``add_decision`` recorder) or ``experiments.promotion`` (SEC.1b, tests/test_authority_isolation.py).
 
@@ -225,14 +226,12 @@ def load_policy(conn: sqlite3.Connection, objects, question: Question, *, key: b
 
 
 def _ledger_policy(conn, objects, question: Question, exp_id: str, key, role) -> Policy:
-    hashes = [r[0] for r in conn.execute(
-        "SELECT DISTINCT hash FROM experiment_artifacts WHERE experiment_id=? AND role='output' AND name=?",
-        (exp_id, POLICY_LINK))]
-    if len(hashes) != 1:
+    policy_hash = read.output_hash(conn, exp_id, POLICY_LINK)
+    if policy_hash is None:
         raise PolicyUnreadable("the incumbent has no single policy.json output")
-    if objects is None or not read.usable(conn, hashes[0], "decide", exp_id, objects=objects):
+    if objects is None or not read.usable(conn, policy_hash, "decide", exp_id, objects=objects):
         raise PolicyUnreadable("the policy file is not usable")
-    doc = parse_policy(objects.get(hashes[0]))
+    doc = parse_policy(objects.get(policy_hash))
     if doc["decision_type"] != question.decision_type or doc["question_version"] != question.version:
         raise PolicyUnreadable("the policy is for another decision type or question version")
     if doc["mode"] not in rules.allowed_modes(question.decision_type, role):

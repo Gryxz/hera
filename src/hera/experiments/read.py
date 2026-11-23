@@ -1,13 +1,14 @@
 """Read-only ledger accessor (SEC.1b; docs/EXPERIMENTS.md sections 3, 5 and 7).
 
-The ledger reads that advice code needs (``decide/`` loads its policy through ``incumbent`` and
-``usable``) and nothing that writes. This module imports ``experiments.store`` only, so a module
+The ledger reads that advice code needs (``decide/`` loads its policy through ``incumbent``,
+``output_hash`` and ``usable``) and nothing that writes. This module imports ``experiments.store`` only, so a module
 that imports ``read`` holds no path to the recorders (``records.add_decision`` and friends) or to
 ``promotion.decide``: ``tests/test_authority_isolation.py`` (SEC.1 rule 1) refuses any import chain
 from ``decide/`` to ``experiments.records`` or ``experiments.promotion``.
 
-``records`` re-exports every public name here, so ``records.incumbent`` and ``records.usable`` (and
-``hera.experiments.incumbent``/``usable``) are these same functions.
+``records`` re-exports the names it needs from here, so ``records.incumbent`` and ``records.usable``
+(and ``hera.experiments.incumbent``/``usable``) are these same functions; ``output_hash`` (W5.A2b) is
+read by ``decide/`` only and is not re-exported.
 """
 from __future__ import annotations
 
@@ -58,6 +59,15 @@ def incumbent(conn: sqlite3.Connection, target: str) -> str | None:
     return row[0] if row else None
 
 
+def output_hash(conn: sqlite3.Connection, experiment_id: str, name: str) -> str | None:
+    """The hash of the experiment's single ``output`` link named ``name``; None when it has none, or
+    more than one distinct hash under that name (default-deny: which one would be meant?)."""
+    hashes = [r[0] for r in conn.execute(
+        "SELECT DISTINCT hash FROM experiment_artifacts WHERE experiment_id=? AND role='output' AND name=?",
+        (experiment_id, name))]
+    return hashes[0] if len(hashes) == 1 else None
+
+
 def is_finished(conn: sqlite3.Connection, experiment_id: str) -> bool:
     """A ``finished`` event and no ``failed`` or ``censored`` one (default-deny)."""
     types = {r[0] for r in conn.execute(
@@ -77,7 +87,7 @@ EVALUATION_CALLERS = ("src/hera/train/evaluate.py",)
 
 
 def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment_id: str | None = None,
-           task_id: str | None = None, *, objects=None) -> bool:
+           task_id: str | None = None, *, objects=None, kinds: tuple[str, ...] | None = None) -> bool:
     """May ``content_hash`` (an adapter, prompt or rule table) be loaded for ``purpose``? Never raises;
     anything uncertain is False (README rule 4).
 
@@ -86,15 +96,22 @@ def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment
       experiment is ``finished``, and ``task_id`` is in its frozen held-out list (read through
       ``objects``).
     - any other purpose: ``content_hash`` is an ``output`` of an experiment (``experiment_id`` if
-      given) that is the incumbent of its target and meets the floor (a passed held-out evaluation)."""
+      given) that is the incumbent of its target and meets the floor (a passed held-out evaluation).
+    - ``kinds`` (W5.A2b), when given: that experiment must also be of one of these kinds, so the
+      reader of a target cannot load the output of another kind promoted there (the routing table
+      loader passes ``("routing", "baseline")``)."""
     try:
         if not isinstance(purpose, str) or not purpose or not store._is_hash(content_hash):
+            return False
+        if kinds is not None and (not isinstance(kinds, tuple) or not all(isinstance(k, str) for k in kinds)):
             return False
         if purpose == EVALUATION_PURPOSE:
             if not isinstance(experiment_id, str) or not isinstance(task_id, str) or objects is None:
                 return False
             exp = store.get(conn, experiment_id)
             if exp is None or exp["heldout_hash"] is None or not is_finished(conn, experiment_id):
+                return False
+            if kinds is not None and exp["kind"] not in kinds:
                 return False
             if conn.execute("SELECT 1 FROM experiment_artifacts WHERE experiment_id=? AND role='output' AND hash=?",
                             (experiment_id, content_hash)).fetchone() is None:
@@ -109,7 +126,7 @@ def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment
             if experiment_id is not None and exp_id != experiment_id:
                 continue
             exp = store.get(conn, exp_id)
-            if exp is None or exp["target"] is None:
+            if exp is None or exp["target"] is None or (kinds is not None and exp["kind"] not in kinds):
                 continue
             if incumbent(conn, exp["target"]) == exp_id and _passed_heldout(conn, exp_id):
                 return True

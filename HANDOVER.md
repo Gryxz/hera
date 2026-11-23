@@ -1,5 +1,7 @@
 # Handover — 17 Nov 2026
 
+> **Newer hand-off: read [docs/HANDOVER-NEXT.md](docs/HANDOVER-NEXT.md) first (2026-11-23).** This file is the 17 Nov state.
+
 For whoever takes HERA over from here. Read this, then `README.md` (especially "Rules — please do not
 break these"), then `docs/BUILD_PLAN.md`. Everything below is what is **not** done yet, in the order it
 should be done.

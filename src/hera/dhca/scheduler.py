@@ -9,6 +9,23 @@ pure function of that snapshot: hard filter in the section 3 order, each refusal
 `policies.tuple_rank` (the simulator's function, so the two cannot drift), tie-break `worker_id`. Same
 snapshot, same assignment; no clock, no randomness, no I/O, inputs never mutated.
 
+**`E[C]` ranking (W4.2c), behind a flag that is off by default.** The flag is the `ec_ranking` argument of
+`build_snapshot`, which the coordinator sets from an explicit argument or from its own config
+(`ec_ranking_enabled`, table `[dhca]`, key `ec_ranking`). It is never read from a worker: probe records keep
+known capability fields only. Flag off: nothing is added to the snapshot, so snapshot, hash and assignment
+are exactly W4.2's. Flag on: the snapshot gains a `ranking` table (`w_j`, `b_j`, `D`, `v`) and per worker an
+`ec` table (`r_i` per-mille from `reliability.py`, backlog `Q_i`, latency `L_i`, bandwidth `B_i`, all
+coordinator-measured, passed in `EcInputs`), and the filtered set is ordered by `policies.ec_rank`
+(architecture section 5.1). The hard filter is unchanged, so the flag changes the order, never the set.
+- Fallback to `tuple_rank` for the whole job (named in `Assignment.fallback`) when the inputs are missing,
+  when an eligible remote worker has no reliability estimate, or when bytes must move and an eligible
+  remote worker has no measured bandwidth. Latency and backlog default to 0 when not given.
+- An estimate of 0 per-mille counts as 1 (rank last, never a division by zero).
+- The coordinator itself (`local`, no endpoint) is not estimated: `r = 1`, no latency, no transfer, no
+  extra verify, so its `E[C]` is `C_local = Q_0 + w / s_0`. It wins a tie: section 5.3 offloads only iff
+  `C_remote < C_local`. Among remote workers ties go to `worker_id`.
+- `offload_break_even` is section 5.3's `w*`, exact (a `Fraction` of reference ms); `offloads` applies it.
+
 - Trust fields (`endpoint_url`, `cert_fingerprint`, `allowed_labels`, `enabled`) come from the
   coordinator's config only. A worker that puts them in its probe record has them dropped, never read.
 - A required capability field that is missing or malformed makes the worker ineligible (default-deny);
@@ -35,7 +52,8 @@ import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Any
 
 from . import policies
@@ -137,11 +155,29 @@ class JobRequirements:
 
 
 @dataclass(frozen=True)
+class EcInputs:
+    """Coordinator-measured inputs for `E[C]` ranking (architecture section 5.1); never from a worker.
+    `reliability` maps worker_id to a `reliability.Estimate` (its `r_permille` is used) or to `r_i` as
+    per-mille int. Times are integer ms, work in reference ms, bandwidth in bytes per second."""
+    work_ms: int                                  # w_j
+    lease_detect_ms: int                          # D
+    bytes_moved: int = 0                          # b_j (0 on a cache hit)
+    verify_ms: int = 0                            # v: verify work a local run would skip
+    reliability: Mapping[str, Any] = field(default_factory=dict)
+    backlog_ms: Mapping[str, int] = field(default_factory=dict)       # Q_i
+    latency_ms: Mapping[str, int] = field(default_factory=dict)       # L_i
+    bandwidth_bps: Mapping[str, int] = field(default_factory=dict)    # B_i
+
+
+@dataclass(frozen=True)
 class Assignment:
     job_id: str
     snapshot_hash: str
     ranked: tuple[str, ...]                       # eligible worker ids, best first (frozen order)
     rejected: tuple[tuple[str, str], ...]         # (worker_id, reason), by worker_id
+    policy: str = "tuple_rank"                    # the ranking actually used
+    fallback: str = ""                            # why the E[C] flag fell back to tuple_rank, if it did
+    expected_ms: tuple[tuple[str, int], ...] = () # (worker_id, E[C_ij]) in ranked order, E[C] only
 
     @property
     def worker_id(self) -> str | None:
@@ -204,12 +240,54 @@ def _check_job(job: JobRequirements) -> None:
         raise ValueError("min_mem_bytes must be a non-negative int")
 
 
+def ec_ranking_enabled(coordinator_config: Mapping | None) -> bool:
+    """The flag from the coordinator's own parsed config (`[dhca] ec_ranking = true`); off when absent.
+    A value that is not a bool is refused rather than guessed."""
+    table = (coordinator_config or {}).get("dhca", {})
+    if not isinstance(table, Mapping):
+        raise ValueError("dhca: must be a table")
+    v = table.get("ec_ranking", False)
+    if type(v) is not bool:
+        raise ValueError("dhca.ec_ranking: must be true or false")
+    return v
+
+
+def _r_permille(v: Any) -> int | None:
+    r = getattr(v, "r_permille", v)
+    if r is None:
+        return None
+    if type(r) is not int or not 0 <= r <= 1000:
+        raise ValueError("reliability estimates must be per-mille ints in [0, 1000]")
+    return r
+
+
+def _ec_tables(ec: EcInputs | None, worker_ids: Sequence[str]) -> tuple[dict, dict[str, dict]]:
+    if ec is None:
+        return {"policy": "ec_rank"}, {}
+    for name in ("work_ms", "lease_detect_ms", "bytes_moved", "verify_ms"):
+        if not _is_int(getattr(ec, name)):
+            raise ValueError(f"ec.{name} must be a non-negative int")
+    per = {}
+    for wid in worker_ids:
+        vals = {"backlog_ms": ec.backlog_ms.get(wid, 0), "latency_ms": ec.latency_ms.get(wid, 0),
+                "bandwidth_bps": ec.bandwidth_bps.get(wid, 0)}
+        if not all(_is_int(v) for v in vals.values()):
+            raise ValueError(f"{wid}: backlog, latency and bandwidth must be non-negative ints")
+        per[wid] = {"r_permille": _r_permille(ec.reliability.get(wid)), **vals}
+    return {"policy": "ec_rank", "work_ms": ec.work_ms, "bytes_moved": ec.bytes_moved,
+            "lease_detect_ms": ec.lease_detect_ms, "verify_ms": ec.verify_ms}, per
+
+
 def build_snapshot(job: JobRequirements, configs: Sequence[WorkerConfig],
                    records: Mapping[str, Mapping], in_flight: Mapping[str, int],
-                   versions: Versions = Versions(), benchmarks: Mapping[str, int] | None = None) -> dict:
+                   versions: Versions = Versions(), benchmarks: Mapping[str, int] | None = None, *,
+                   ec_ranking: bool = False, ec_inputs: EcInputs | None = None) -> dict:
     """Freeze everything `assign` may read into one plain, canonical-JSON-able dict. Only workers in the
-    coordinator's config are candidates; a probe record for an unconfigured worker is ignored."""
+    coordinator's config are candidates; a probe record for an unconfigured worker is ignored.
+    `ec_ranking` (exactly True, from the coordinator) turns on `E[C]` ranking; off, `ec_inputs` is ignored."""
     _check_job(job)
+    if type(ec_ranking) is not bool:
+        raise ValueError("ec_ranking must be True or False")
     benchmarks = benchmarks or {}
     seen: set[str] = set()
     workers = []
@@ -232,7 +310,7 @@ def build_snapshot(job: JobRequirements, configs: Sequence[WorkerConfig],
             "bench_permille": bench,
             "in_flight": n,
         })
-    return {
+    out = {
         "v": SNAPSHOT_VERSION,
         "job": {"job_id": job.job_id, "labels": sorted(set(job.labels)), "backends": list(job.backends),
                 "family": job.family, "min_mem_bytes": job.min_mem_bytes, "os": sorted(job.os),
@@ -242,6 +320,12 @@ def build_snapshot(job: JobRequirements, configs: Sequence[WorkerConfig],
                      "worker_program_versions": sorted(set(versions.worker_program_versions))},
         "workers": workers,
     }
+    if ec_ranking:
+        out["ranking"], per = _ec_tables(ec_inputs, [w["worker_id"] for w in workers])
+        for w in workers:
+            if w["worker_id"] in per:
+                w["ec"] = per[w["worker_id"]]
+    return out
 
 
 # ---------------------------------------------------------------- assignment (pure)
@@ -307,8 +391,45 @@ def _spec(job: Mapping) -> policies.JobSpec:
                             backends=tuple(job["backends"]), family=job["family"])
 
 
+def _is_local(w: Mapping) -> bool:
+    return w["worker_id"] == LOCAL_WORKER_ID and not w["config"]["endpoint_url"]
+
+
+def _ec_order(job: Mapping, views: list[policies.WorkerView], workers: Mapping[str, Mapping],
+              ranking: Mapping) -> tuple[list[tuple[int, str]] | None, str]:
+    """`policies.ec_rank` over the filtered views, or (None, reason) to fall back to `tuple_rank`."""
+    if "work_ms" not in ranking:
+        return None, "no_ec_inputs"
+    remote, local, backlog = [], [], {}
+    for v in views:
+        w = workers[v.worker_id]
+        ec = w.get("ec")
+        if ec is None:
+            return None, f"missing_estimate:{v.worker_id}"
+        backlog[v.worker_id] = ec["backlog_ms"]
+        if _is_local(w):                                          # not estimated: r = 1, nothing to move
+            local.append(replace(v, latency_ms=0, bandwidth_bps=0, alpha=1000, beta=0))
+            continue
+        r = ec["r_permille"]
+        if r is None:
+            return None, f"missing_estimate:{v.worker_id}"
+        if ranking["bytes_moved"] > 0 and ec["bandwidth_bps"] <= 0:
+            return None, f"missing_bandwidth:{v.worker_id}"
+        r = max(1, r)
+        remote.append(replace(v, latency_ms=ec["latency_ms"], bandwidth_bps=ec["bandwidth_bps"],
+                              alpha=r, beta=1000 - r))
+    spec = replace(_spec(job), work_ms=ranking["work_ms"], bytes_moved=ranking["bytes_moved"])
+    d = ranking["lease_detect_ms"]
+    scored = [(e, 1, wid) for e, wid in policies.ec_rank(spec, remote, backlog, d, ranking["verify_ms"])]
+    scored += [(e, 0, wid) for e, wid in policies.ec_rank(replace(spec, bytes_moved=0), local, backlog, d, 0)]
+    if len(scored) != len(views):                                 # the flag never changes the set
+        return None, "ec_filter_mismatch"
+    return [(e, wid) for e, _, wid in sorted(scored)], ""
+
+
 def assign(snapshot: Mapping) -> Assignment:
-    """Filter, then rank with `policies.tuple_rank`. A pure function of the snapshot."""
+    """Filter, then rank with `policies.tuple_rank`, or with `policies.ec_rank` when the snapshot carries
+    the coordinator's `ranking` table. A pure function of the snapshot."""
     if snapshot.get("v") != SNAPSHOT_VERSION:
         raise ValueError("unknown snapshot version")
     job = {**snapshot["job"], "versions": snapshot["versions"]}
@@ -319,9 +440,46 @@ def assign(snapshot: Mapping) -> Assignment:
             rejected.append((w["worker_id"], reason))
         else:
             views.append(view)
+    ranking = snapshot.get("ranking")
+    if ranking is not None:
+        if ranking.get("policy") != "ec_rank":
+            raise ValueError("unknown ranking policy")
+        order, fallback = _ec_order(job, views, {w["worker_id"]: w for w in snapshot["workers"]}, ranking)
+        if order is not None:
+            return Assignment(job_id=job["job_id"], snapshot_hash=snapshot_hash(snapshot),
+                              ranked=tuple(wid for _, wid in order), rejected=tuple(rejected),
+                              policy="ec_rank", expected_ms=tuple((wid, e) for e, wid in order))
+    else:
+        fallback = ""
     ranked = tuple(policies.tuple_rank(_spec(job), views))
     return Assignment(job_id=job["job_id"], snapshot_hash=snapshot_hash(snapshot), ranked=ranked,
-                      rejected=tuple(rejected))
+                      rejected=tuple(rejected), fallback=fallback)
+
+
+def offload_break_even(local_bench_permille: int, remote_bench_permille: int, *, latency_ms: int,
+                       bytes_moved: int = 0, bandwidth_bps: int = 0, verify_ms: int = 0) -> Fraction | None:
+    """Architecture section 5.3, ignoring queues and failures: `w* = (L + b/B + v) / (1/s_0 - 1/s_j)`,
+    in reference ms, exact. Speeds are per-mille (1000 = reference), so a task of `w` reference ms takes
+    `w * 1000 / s` ms. None when the remote worker is not faster (offloading never pays). A cache hit is
+    `bytes_moved = 0`, which lowers `w*`; `v` is only verify work a local run would skip."""
+    for name, v in (("latency_ms", latency_ms), ("bytes_moved", bytes_moved),
+                    ("bandwidth_bps", bandwidth_bps), ("verify_ms", verify_ms)):
+        if not _is_int(v):
+            raise ValueError(f"{name} must be a non-negative int")
+    if not (_is_int(local_bench_permille, 1) and _is_int(remote_bench_permille, 1)):
+        raise ValueError("speeds must be positive per-mille ints")
+    if bytes_moved and not bandwidth_bps:
+        raise ValueError("bytes to move need a bandwidth")
+    if remote_bench_permille <= local_bench_permille:
+        return None
+    overhead = latency_ms + verify_ms + (Fraction(bytes_moved * 1000, bandwidth_bps) if bytes_moved else 0)
+    return Fraction(overhead) * local_bench_permille * remote_bench_permille / (
+        1000 * (remote_bench_permille - local_bench_permille))
+
+
+def offloads(work_ms: int, break_even: Fraction | None) -> bool:
+    """Offload iff `C_remote < C_local`, that is iff `w > w*`; tasks with `w <= w*` stay local."""
+    return break_even is not None and work_ms > break_even
 
 
 def next_candidate(assignment: Assignment, tried: Sequence[str] | set[str]) -> str | None:
@@ -378,6 +536,12 @@ def record_snapshot(conn: sqlite3.Connection, snapshot: Mapping, at: float) -> s
     conn.execute("INSERT INTO capability_snapshots(hash, snapshot_json, created_at) VALUES (?, ?, ?)",
                  (h, canonical_json(snapshot), at))
     return h
+
+
+def load_reliability(conn: sqlite3.Connection, worker_ids: Sequence[str] = ()) -> dict[str, int]:
+    """`r_i` per-mille for `EcInputs.reliability`, from `reliability.py` over the coordinator's own records."""
+    from . import reliability                       # lazy: reliability imports this module
+    return {w: e.r_permille for w, e in reliability.estimates(conn, worker_ids).items()}
 
 
 def load_worker_configs(conn: sqlite3.Connection) -> tuple[WorkerConfig, ...]:

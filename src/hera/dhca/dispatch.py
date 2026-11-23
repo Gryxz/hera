@@ -18,6 +18,10 @@ with a `restart` event.
   local runtime is given. `scheduler.assign` ranks them; remote workers are tried first, in the frozen
   order, and the coordinator last. A worker that dies mid-job is expired by the lease machine; the job
   is re-queued, a fresh snapshot is taken, and it is re-offered to another worker or run locally.
+- **Random identifiers.** A lease nonce (and a `new_job_id`) is drawn again while the gateway's own
+  scanners would block it: random hex or a UUID can hold a digit run the personal-data scanner reads
+  as a card or tracking number (about 1 lease in 400), and every request of that lease would be
+  refused. The scanners are unchanged; the coordinator only never picks such a value.
 - **Network.** Only through `privacy/gateway.py`: every request is a labelled `Gateway.send` whose
   control header is labelled by `protocol.label_control`; slices go through `transfer.upload` and
   `transfer.download`. This module imports no network library.
@@ -28,14 +32,21 @@ with a `restart` event.
   local store but not indexed (never relabelled: it may be anything that lives here); bytes do not
   verify; the output record is malformed or its `exit` and `tree` differ from the `ResultReply`'s; the
   record's `tree` is not fetched and verified like every other output (taken from `outputs` when listed
-  there, else its size is asked of the worker with `blob/has`). The accepted payload is the output
+  there, else its size is asked of the worker with `blob/has`). Only the tree's manifest object is
+  fetched, never the members it names: the accepted result is the record, its stdout and stderr, and
+  that manifest; the output files themselves stay on the worker. The accepted payload is the output
   record (docs/INFERENCE.md section 5), which names exit code, stdout, stderr and output tree. Nothing
   here writes a receipt or a verdict; `run_visible_checks` gives advisory per-check results only, and
   the oracle's own `verify` always runs on the coordinator.
 - **Staging.** Downloads land in a per-job staging store (`paths.dhca_staging_dir()/<job_id>`), never
   in the artifact store. Only at acceptance are they copied into the store and indexed (an `adopting`
   journal names the objects being copied, so a crash between the copy and the index is rolled back:
-  an object the journal names that is still unindexed is removed). Staging is discarded on a rejected
+  an object the journal names that is still unindexed is removed). Each copy gets an owner marker in
+  staging (the store file's device and inode, synced right after the copy), and rollback removes only
+  a file that still matches its marker: an unindexed object that was already in the store, one that
+  appears there during the adoption (the result is then refused, censored) or one replaced since is
+  never deleted. A crash in the instant between a copy and its marker leaves that one object unindexed
+  rather than risk deleting someone else's. Staging is discarded on a rejected
   result, at acceptance, when the job ends, and when a `Dispatcher` starts (for every job not being
   collected). So a rejected result or a crash never leaves unindexed objects that would turn a later
   honest result naming the same bytes into a `mismatch`.
@@ -47,6 +58,12 @@ with a `restart` event.
 - **Hidden checks never leave.** `run_visible_checks` builds jobs from visible contract checks only,
   and `transfer.upload` refuses any artifact holding hidden-check or receipt bytes before any byte.
   After the first job that is BLOCKED it sends no further check.
+- **Measured outcomes (W4.2b).** Every attempt a remote worker held that ends in an acceptance, a
+  `mismatch` or a lost lease gets one `worker_outcome` event (`reliability.record_outcome`), in the same
+  transaction as the acceptance (`accept_result`) or as the lease row's move to FAILED_ATTEMPT / EXPIRED.
+  Only what the coordinator measured decides it, never what the worker reported. An epoch the
+  coordinator itself may have spoiled (a transfer it refused, a gateway refusal, its own restart, a
+  local store error) gets no failure outcome. The coordinator's own runs (`local`) get none.
 - **Known limit: existence of a guessed hash.** A worker can learn whether an object it names exists
   on the coordinator: a result naming a hash already indexed here (and reusable, or allowed for it) is
   accepted without a transfer, while an unknown one is fetched or refused. It learns one bit per guess
@@ -81,8 +98,10 @@ from ..artifacts.store import ArtifactCorrupt, LocalArtifactStore, check_id
 from ..inference import InferenceRefused, JobSpec, encode_job_spec, label_parents, parse_job_spec
 from ..privacy.gateway import Destination, Gateway, Segment, WorkerEndpoint
 from ..privacy.labels import LabelStore
+from ..privacy.scanners import BLOCKING, default_scanners
 from ..types import CheckStatus, Label, RepoClass
 from . import protocol as P
+from . import reliability as R
 from . import scheduler as S
 from . import transfer as T
 from .leases import TERMINAL, Ev, Event, Lease, LeaseConfig, State, Step, coordinator_step
@@ -102,6 +121,7 @@ _RELEASE_REASON = {State.ACCEPTED: "accepted", State.EXPIRED: "expired", State.F
 _SELF_LOGGED = frozenset({"result_accepted", "result_rejected_stale"})   # accept_result writes these
 _HELD = frozenset({State.OFFERED, State.OFFERED_UNSURE, State.RUNNING, State.COLLECTING})
 ADOPTING = "adopting"                       # staging journal: objects being copied into the store
+OWNED = "owned"                             # staging: one owner marker per copy the adoption made
 _POSIX_MODES = os.name == "posix"           # can this computer read owner/group/world permission bits?
 
 
@@ -167,8 +187,33 @@ def worker_destination(conn: sqlite3.Connection, worker_id: str, *, client_cert:
 
 # ================================================================ jobs and outcomes
 
+_DRAWS = 64                                 # redraws of a random identifier the scanners would block
+
+
+def _blocked_by(value: str, scanners: Sequence[Callable], blocking: Callable) -> bool:
+    """Would `scanners` (with `blocking`) refuse a control header for `value` as it appears there (a
+    JSON string)? A random hex string or UUID can hold a digit run that the personal-data scanner
+    reads as a payment card or tracking number: about 1 random lease nonce in 550 and 1 job id in
+    1100. Every request naming it would then be refused (`restricted data finding`)."""
+    data = json.dumps(value).encode("ascii")
+    found = [str(n) for s in scanners for n in s(data)]
+    return bool(found) and bool(blocking(found))
+
+
+def _draw(draw: Callable[[], str], scanners: Sequence[Callable], blocking: Callable) -> str:
+    """A fresh random identifier that `scanners` do not block: drawn again while they would. The
+    scanners are never relaxed; the coordinator only avoids choosing a value its own gateway refuses."""
+    value = draw()
+    for _ in range(_DRAWS):
+        if not _blocked_by(value, scanners, blocking):
+            break
+        value = draw()
+    return value
+
+
 def new_job_id() -> str:
-    return str(uuid.UUID(bytes=secrets.token_bytes(16), version=4))
+    """A random UUID job id that the default scanners do not block (see `_blocked_by`)."""
+    return _draw(lambda: str(uuid.UUID(bytes=secrets.token_bytes(16), version=4)), default_scanners(), BLOCKING)
 
 
 def wire_task_id(task_id: str) -> str:
@@ -233,6 +278,7 @@ class _Run:
     local_result: dict | None = None
     last_reason: str = ""
     accepted_record: str | None = None
+    censored: set = field(default_factory=set)    # epochs never counted against the worker
 
 
 class _Lost(Exception):
@@ -243,6 +289,10 @@ class _Lost(Exception):
 
 class _Refused(Exception):
     """The gateway or a privacy rule refused the request: nothing was sent."""
+
+
+def _file_identity(st: os.stat_result) -> str:
+    return f"{st.st_dev}:{st.st_ino}"
 
 
 def _monotonic_ms() -> int:
@@ -333,7 +383,9 @@ class Dispatcher:
 
     def _rollback_adoption(self, job_id: str) -> None:
         """Remove from the store every object the `adopting` journal names that is still unindexed (a
-        crash came between copying it in and indexing it), then drop the journal."""
+        crash came between copying it in and indexing it) and that is still the very file this adoption
+        copied in (its owner marker, see `_mark_owned`), then drop the journal. An object without a
+        marker, or whose file is not the marked one, is never deleted: it is not ours."""
         journal = self._staging_path(job_id) / ADOPTING
         try:
             names = json.loads(journal.read_text(encoding="ascii"))
@@ -347,12 +399,43 @@ class Dispatcher:
                 check_id(h)
             except (ValueError, TypeError):
                 continue
-            if object_path is not None and index.get(self.conn, h) is None:
+            if object_path is None or index.get(self.conn, h) is not None:
+                continue
+            mark = self._owner_mark(job_id, h)
+            try:
+                st = os.lstat(object_path(h))
+            except FileNotFoundError:
+                continue
+            if mark is not None and _file_identity(st) == mark:
                 try:
                     os.unlink(object_path(h))
                 except FileNotFoundError:
                     pass
         journal.unlink(missing_ok=True)
+
+    def _owner_path(self, job_id: str, h: str) -> Path:
+        return self._staging_path(job_id) / OWNED / check_id(h)
+
+    def _owner_mark(self, job_id: str, h: str) -> str | None:
+        try:
+            return self._owner_path(job_id, h).read_text(encoding="ascii")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def _mark_owned(self, job_id: str, h: str) -> None:
+        """The owner marker of a copy this adoption just made: the store file's identity (device and
+        inode), written to staging and synced before the object is indexed."""
+        object_path = getattr(self.artifacts, "object_path", None)
+        if object_path is None:                           # a store whose files cannot be removed here
+            return
+        p = self._owner_path(job_id, h)
+        p.parent.mkdir(exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, _file_identity(os.lstat(object_path(h))).encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def _discard_staging(self, job_id: str) -> None:
         self._rollback_adoption(job_id)
@@ -386,6 +469,7 @@ class Dispatcher:
             run.lease = back
             run.persisted = self._key(back)
             if back.state not in TERMINAL:
+                run.censored.add(back.epoch)              # this coordinator was down during the lease
                 self._feed(run, Event(Ev.RESTART, self.clock_ms()))
         while True:
             L = run.lease
@@ -458,8 +542,10 @@ class Dispatcher:
             prev = run.lease
             step: Step = coordinator_step(prev, ev, self.cfg)
             run.lease = step.lease
-            self._persist(run, polled_ev)
-            self._log(run, step.log, step.lease)
+            with S._Tx(self.conn):                          # the row, its events and its outcome together
+                self._persist(run, polled_ev)
+                self._log(run, step.log, step.lease)
+                self._record_outcome(run, step)
             now = ev.now_ms
             if "job_requeued" in step.log:                  # a fresh snapshot for the next attempt
                 run.order, run.tried, run.rounds, run.local_result = None, set(), 0, None
@@ -482,6 +568,21 @@ class Dispatcher:
             if (step.lease.state is State.FAILED_ATTEMPT and prev.state in _HELD
                     and "send_release" not in step.actions):
                 self._release(run, step.lease)            # failed or mismatched: free the worker now
+
+    def _record_outcome(self, run: _Run, step: Step) -> None:
+        """The coordinator-measured outcome of a remote attempt that just ended without acceptance: a
+        `mismatch` (the machine's `count_worker_fault`) or a lease that ended with no result."""
+        L = step.lease
+        if not L.worker_id or L.worker_id == LOCAL or L.epoch in run.censored:
+            return
+        if "count_worker_fault" in step.actions:
+            outcome = R.FAULT
+        elif "lease_expired" in step.log or "attempt_failed" in step.log:
+            outcome = R.LOST
+        else:
+            return
+        R.record_outcome(self.conn, task_id=run.job.task_id, job_id=L.job_id, epoch=L.epoch,
+                         worker_id=L.worker_id, attempt=L.attempt_no, outcome=outcome, at=self.wall())
 
     def _wait_ms(self, run: _Run, now: int) -> int:
         L, cfg = run.lease, self.cfg
@@ -573,7 +674,8 @@ class Dispatcher:
                 run.blocked_reason = f"privacy: {wid} may not receive this job's inputs"
                 continue
             run.local_result = None
-            return Event(Ev.PICK, now, worker_id=wid, lease_nonce=self.nonce())
+            nonce = _draw(self.nonce, self.gateway.scanners, self.gateway.blocking)
+            return Event(Ev.PICK, now, worker_id=wid, lease_nonce=nonce)
         run.rounds += 1
         if run.rounds >= self.max_rounds or all(w in run.excluded for w in run.order):
             run.blocked_reason = run.blocked_reason or "every candidate declined the job"
@@ -625,6 +727,7 @@ class Dispatcher:
             return replace(lost, now_ms=self.clock_ms())   # the offer was never sent
         except T.TransferError as e:
             run.excluded.add(L.worker_id)
+            run.censored.add(L.epoch)                     # refused here: not the worker's availability
             run.last_reason = f"transfer refused: {e.reason}"
             return replace(lost, now_ms=self.clock_ms())
         msg = P.OfferRequest(job_id=run.job.job_id, task_id=wire_task_id(run.job.task_id), worker_id=L.worker_id,
@@ -636,6 +739,7 @@ class Dispatcher:
             return Event(Ev.TRANSPORT_ERROR, self.clock_ms(), epoch=L.epoch, may_have_arrived=e.may_have_arrived)
         except _Refused:
             run.excluded.add(L.worker_id)
+            run.censored.add(L.epoch)
             return replace(lost, now_ms=self.clock_ms())
         if reply.job_id != run.job.job_id:
             return Event(Ev.TRANSPORT_ERROR, self.clock_ms(), epoch=L.epoch, may_have_arrived=True)
@@ -653,6 +757,8 @@ class Dispatcher:
         try:
             reply = self._call(L.worker_id, msg, P.PollReply, task_id=run.job.task_id)
         except (_Lost, _Refused) as e:
+            if isinstance(e, _Refused):
+                run.censored.add(L.epoch)
             run.next_poll_ms = self.clock_ms() + run.poll_gap_ms
             self._feed(run, Event(Ev.TRANSPORT_ERROR, self.clock_ms(), epoch=L.epoch,
                                   may_have_arrived=getattr(e, "may_have_arrived", False)))
@@ -689,6 +795,8 @@ class Dispatcher:
         try:
             reply = self._call(L.worker_id, msg, P.ResultReply, task_id=run.job.task_id)
         except (_Lost, _Refused) as e:
+            if isinstance(e, _Refused):
+                run.censored.add(L.epoch)
             run.next_fetch_ms = self.clock_ms() + run.poll_gap_ms
             self._feed(run, Event(Ev.TRANSPORT_ERROR, self.clock_ms(), epoch=L.epoch,
                                   may_have_arrived=getattr(e, "may_have_arrived", False)))
@@ -740,6 +848,7 @@ class Dispatcher:
                 except _Lost:
                     return "lost"
                 except _Refused:
+                    run.censored.add(L.epoch)
                     return "mismatch"
                 if size is None:
                     return "mismatch"
@@ -759,6 +868,9 @@ class Dispatcher:
                 T.download(self.gateway, staging, h, size, destination=self._dest(wid), allowed=allowed)
             except T.TransferInterrupted:
                 return "lost"
+            except T.TransferRefused:
+                run.censored.add(L.epoch)                 # refused here, not a bad result
+                return "mismatch"
             except T.TransferError:
                 return "mismatch"
         record_hash = reply.outputs[0].hash
@@ -777,17 +889,25 @@ class Dispatcher:
             self._write_journal(L.job_id, new)
             try:
                 for h in new:
+                    if self.artifacts.has(h):             # appeared since it was checked: not ours, and
+                        raise ValueError("an object appeared in the store")  # never relabelled
                     self.artifacts.put_file(staging.object_path(h), expected=h)
+                    self._mark_owned(L.job_id, h)
             except (OSError, ValueError, ArtifactCorrupt):
                 self._rollback_adoption(L.job_id)
+                run.censored.add(L.epoch)                 # this store failed, not the worker
                 return "mismatch"
         for h in sizes:
             if h in known:
                 self._rerecord(h, wid, run.parents)
             else:
                 T.record_worker_output(self.conn, self.artifacts, h, worker_id=wid, label_inputs=run.parents)
-        accepted = S.accept_result(self.conn, job_id=L.job_id, epoch=L.epoch, output_manifest_hash=record_hash,
-                                   at=self.wall())
+        with S._Tx(self.conn):                            # acceptance and its measured outcome together
+            accepted = S.accept_result(self.conn, job_id=L.job_id, epoch=L.epoch,
+                                       output_manifest_hash=record_hash, at=self.wall())
+            if accepted and wid != LOCAL:
+                R.record_outcome(self.conn, task_id=run.job.task_id, job_id=L.job_id, epoch=L.epoch,
+                                 worker_id=wid, attempt=L.attempt_no, outcome=R.ACCEPTED, at=self.wall())
         self._discard_staging(L.job_id)                   # every object is indexed now: nothing rolls back
         if not accepted:
             return "stale"
