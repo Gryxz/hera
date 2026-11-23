@@ -1,0 +1,17 @@
+{
+ "dialect": "mistral",
+ "case": "error_rate_limit_plain",
+ "provenance": "from-documented-fields",
+ "source": "https://docs.mistral.ai/api/endpoint/chat, .../capabilities/reasoning/, .../capabilities/function_calling/",
+ "checked": "2026-11-18",
+ "note": "bare top-level message: the error body shape for this vendor is unverified",
+ "status": 429,
+ "body": {
+  "message": "Rate limit exceeded",
+  "request_id": "x"
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "rate_limit"
+ }
+}

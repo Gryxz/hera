@@ -1,0 +1,50 @@
+{
+ "dialect": "openrouter",
+ "case": "finish_reason_error",
+ "provenance": "from-documented-fields",
+ "source": "https://openrouter.ai/docs/api-reference/overview, .../api-reference/errors, .../guides/best-practices/reasoning-tokens",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": ""
+    },
+    "finish_reason": "error",
+    "error": {
+     "code": 502,
+     "message": "x"
+    },
+    "native_finish_reason": "error"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "",
+  "end_reason": "error",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": "provider_error"
+ }
+}

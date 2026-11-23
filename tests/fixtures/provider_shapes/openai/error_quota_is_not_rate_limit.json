@@ -1,0 +1,20 @@
+{
+ "dialect": "openai",
+ "case": "error_quota_is_not_rate_limit",
+ "provenance": "from-documented-fields",
+ "source": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create and https://developers.openai.com/api/docs/guides/error-codes",
+ "checked": "2026-11-18",
+ "note": "documented: error.type insufficient_quota; retrying does not help",
+ "status": 429,
+ "body": {
+  "error": {
+   "message": "You exceeded your current quota",
+   "type": "insufficient_quota",
+   "code": "insufficient_quota"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "billing"
+ }
+}

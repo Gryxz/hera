@@ -1,0 +1,27 @@
+# SUMMARY.template.toml: copy to <your-task-folder>/SUMMARY.toml and fill in. The worked example with every
+# field explained is SUMMARY.toml in this folder. Every text is ONE line of at most 200 characters.
+# Keep every top-level key (task, outcomes, ...) ABOVE the first [[...]] table, as here.
+
+task = "my-task-1"                     # the task id you will use in every command; letters digits . _ - (max 64)
+
+outcomes = ["WHAT SHOULD BE TRUE FOR A USER WHEN THIS IS DONE"]    # 1 to 5
+constraints = []                       # up to 5: what must stay as it is
+assumptions = []                       # up to 5, riskiest first
+not_verifiable = []                    # up to 5: what no automatic check can judge
+out_of_scope = []                      # up to 3
+
+# [[behaviour]]                        # up to 6 examples
+# given = "THE INPUT OR ACTION"
+# expect = "WHAT IS SEEN"
+
+# [[questions]]                        # up to 3; approval is refused until each has an answer
+# q = "AN OPEN POINT"
+# answer = "YOUR ANSWER"
+
+# One table per requirement (1 to 6). id and text must equal SPEC.toml's [[requirement]] exactly.
+# Note the spelling: SPEC.toml says [[requirement]], this file says [[requirements]].
+[[requirements]]
+id = "R-1"
+text = "WRITE ONE TESTABLE SENTENCE HERE"
+confidence = "medium"                  # high | medium | low: how sure you are the checks really test it
+outcome = 1                            # optional: number of the outcome (counting from 1) it serves

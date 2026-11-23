@@ -1,0 +1,51 @@
+{
+ "dialect": "openai",
+ "case": "reasoning_present",
+ "provenance": "from-documented-fields",
+ "source": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create and https://developers.openai.com/api/docs/guides/error-codes",
+ "checked": "2026-11-18",
+ "note": "reasoning tokens inside completion_tokens (total equals prompt plus completion): not added twice; cached tokens split out",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "answer"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27,
+   "completion_tokens_details": {
+    "reasoning_tokens": 5
+   },
+   "prompt_tokens_details": {
+    "cached_tokens": 8
+   }
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "answer",
+  "end_reason": "stop",
+  "usage": [
+   12,
+   7,
+   8,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

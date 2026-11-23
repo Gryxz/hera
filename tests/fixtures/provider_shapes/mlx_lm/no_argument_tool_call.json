@@ -1,0 +1,59 @@
+{
+ "dialect": "mlx_lm",
+ "case": "no_argument_tool_call",
+ "provenance": "from-documented-fields",
+ "source": "https://raw.githubusercontent.com/ml-explore/mlx-lm/main/mlx_lm/SERVER.md",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "list_files",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    "finish_reason": "tool_calls"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "",
+  "end_reason": "tool_calls",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [
+   {
+    "name": "list_files",
+    "arguments": {}
+   }
+  ],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

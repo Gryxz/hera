@@ -1,0 +1,19 @@
+{
+ "dialect": "llamacpp",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md, .../docs/function-calling.md",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

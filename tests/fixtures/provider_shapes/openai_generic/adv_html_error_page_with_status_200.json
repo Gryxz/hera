@@ -1,0 +1,22 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_html_error_page_with_status_200",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body_text": "<!DOCTYPE html><html><body>Bad gateway</body></html>",
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "html_body",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}

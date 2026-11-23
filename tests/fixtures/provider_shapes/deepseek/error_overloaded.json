@@ -1,0 +1,18 @@
+{
+ "dialect": "deepseek",
+ "case": "error_overloaded",
+ "provenance": "from-documented-fields",
+ "source": "https://api-docs.deepseek.com/api/create-chat-completion, .../guides/thinking_mode, .../quick_start/error_codes",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 503,
+ "body": {
+  "error": {
+   "message": "busy"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "overloaded"
+ }
+}

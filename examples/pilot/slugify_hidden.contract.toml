@@ -1,0 +1,30 @@
+# HIDDEN checks, written as CONTRACT checks (the form docs/ORACLE.md recommends for hidden checks).
+# Each [[check]] runs the candidate's code as a separate, sandboxed command. The oracle compares the
+# output with the expectations itself; the candidate never sees the expected values, and nothing it does
+# inside its own process can change the comparison.
+#
+# `node` names the check (one DraftCheck in SPEC.toml per node: no node may be left unnamed there).
+# `{python}` is replaced by HERA with the interpreter; the last argv items are the inputs.
+# Hidden checks should use DIFFERENT inputs from the visible ones: that is what catches a patch that
+# only fits the examples it was shown (verdict OVERFIT).
+
+[[check]]
+node = "r1_digits_kept"                       # R-1, a new input
+argv = ["{python}", "-c", 'import sys, textkit; print(textkit.slugify(sys.argv[1]))', "Route 66 Update"]
+[check.expect]
+exit_code = 0
+stdout_equals = "route-66-update\n"           # print() adds the newline
+
+[[check]]
+node = "r2_symbols_between_words"             # R-2: "&" with no spaces must still separate words
+argv = ["{python}", "-c", 'import sys, textkit; print(textkit.slugify(sys.argv[1]))', "Rock&Roll -- 2024"]
+[check.expect]
+exit_code = 0
+stdout_equals = "rock-roll-2024\n"
+
+[[check]]
+node = "r3_symbols_only_raises"               # R-3: an uncaught ValueError ends the process with exit 1
+argv = ["{python}", "-c", 'import sys, textkit; print(textkit.slugify(sys.argv[1]))', "?!?"]
+[check.expect]
+exit_code = 1
+stderr_contains = ["ValueError"]

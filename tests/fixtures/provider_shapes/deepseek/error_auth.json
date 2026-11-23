@@ -1,0 +1,19 @@
+{
+ "dialect": "deepseek",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "https://api-docs.deepseek.com/api/create-chat-completion, .../guides/thinking_mode, .../quick_start/error_codes",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

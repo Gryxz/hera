@@ -1,0 +1,22 @@
+{
+ "dialect": "anthropic",
+ "case": "adv_empty_body",
+ "provenance": "adversarial",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body_text": "  \n",
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "empty_body",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}

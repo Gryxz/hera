@@ -1,0 +1,20 @@
+{
+ "dialect": "anthropic",
+ "case": "error_context_400",
+ "provenance": "from-documented-fields",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "message wording is synthesised, not a documented example",
+ "status": 400,
+ "body": {
+  "type": "error",
+  "error": {
+   "type": "invalid_request_error",
+   "message": "prompt is too long: 9 tokens > 5 maximum"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "context_length"
+ }
+}

@@ -1,0 +1,20 @@
+{
+ "dialect": "anthropic",
+ "case": "error_billing",
+ "provenance": "from-documented-fields",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 402,
+ "body": {
+  "type": "error",
+  "error": {
+   "type": "billing_error",
+   "message": "x"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "billing"
+ }
+}

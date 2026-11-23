@@ -1,0 +1,19 @@
+{
+ "dialect": "openai_generic",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

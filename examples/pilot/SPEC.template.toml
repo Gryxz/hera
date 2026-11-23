@@ -1,0 +1,32 @@
+# SPEC.template.toml: copy to <your-task-folder>/SPEC.toml, put the check files NEXT TO it, and fill in.
+# The worked example with every field explained is SPEC.toml in this folder.
+# Rules the tool enforces: each requirement id and text must equal SUMMARY.toml's exactly; a check file
+# holds checks of ONE visibility (visible or hidden) and ONE runner; file paths are relative to this file.
+
+# adapter = "pytest"                 # default. Use "node" only for JavaScript/TypeScript repositories.
+
+[[requirement]]
+id = "R-1"                           # R-<number>, up to 4 digits
+text = "WRITE ONE TESTABLE SENTENCE HERE"
+
+[[requirement]]
+id = "R-2"
+text = "WRITE ONE TESTABLE SENTENCE HERE"
+
+# One [[check]] per test function (pytest) or per `node` of a contract file.
+[[check]]
+id = "chk-r1-visible"                # unique; letters, digits, . _ -
+requirements = ["R-1"]               # one or more requirement ids
+visibility = "visible"               # "visible": the model may read it
+file = "test_visible.py"             # test_*.py (pytest)
+node = "test_name_of_the_function"   # the test function's name
+# kind = "new"                       # "new" (default): must fail before the change. "regression": must pass before AND after.
+# runner = "pytest"                  # default; "contract" for a *.contract.toml file
+
+[[check]]
+id = "hid-r1-contract"
+requirements = ["R-1"]
+visibility = "hidden"                # "hidden": never shown to the model
+file = "hidden.contract.toml"        # *.contract.toml (see slugify_hidden.contract.toml for the format)
+node = "name_inside_the_contract_file"
+runner = "contract"

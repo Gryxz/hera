@@ -1,0 +1,19 @@
+{
+ "dialect": "openrouter",
+ "case": "error_credits",
+ "provenance": "from-documented-fields",
+ "source": "https://openrouter.ai/docs/api-reference/overview, .../api-reference/errors, .../guides/best-practices/reasoning-tokens",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 402,
+ "body": {
+  "error": {
+   "code": 402,
+   "message": "insufficient credits"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "billing"
+ }
+}

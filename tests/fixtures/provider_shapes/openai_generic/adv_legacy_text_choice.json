@@ -1,0 +1,37 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_legacy_text_choice",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body": {
+  "choices": [
+   {
+    "text": "old style",
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "old style",
+  "end_reason": "stop",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

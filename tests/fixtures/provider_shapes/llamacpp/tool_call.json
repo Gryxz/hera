@@ -1,0 +1,61 @@
+{
+ "dialect": "llamacpp",
+ "case": "tool_call",
+ "provenance": "documented-example",
+ "source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md, .../docs/function-calling.md",
+ "checked": "2026-11-18",
+ "note": "documented example: no call id, finish_reason \"tool\"",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"calc.py\"}"
+       }
+      }
+     ]
+    },
+    "finish_reason": "tool"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "",
+  "end_reason": "tool_calls",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [
+   {
+    "name": "read_file",
+    "arguments": {
+     "path": "calc.py"
+    }
+   }
+  ],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

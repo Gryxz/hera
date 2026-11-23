@@ -1,0 +1,30 @@
+{
+ "dialect": "openrouter",
+ "case": "error_in_200",
+ "provenance": "from-documented-fields",
+ "source": "https://openrouter.ai/docs/api-reference/overview, .../api-reference/errors, .../guides/best-practices/reasoning-tokens",
+ "checked": "2026-11-18",
+ "note": "documented: a 200 can carry an error object and no choices",
+ "status": 200,
+ "body": {
+  "error": {
+   "code": 502,
+   "message": "upstream failed",
+   "metadata": {
+    "provider_name": "x"
+   }
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "error_body",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}

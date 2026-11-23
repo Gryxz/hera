@@ -1,0 +1,45 @@
+{
+ "dialect": "groq",
+ "case": "length_stop",
+ "provenance": "from-documented-fields",
+ "source": "https://console.groq.com/docs/openai, .../docs/reasoning, .../docs/errors, .../docs/api-reference",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "The answer begins and"
+    },
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 8,
+   "total_tokens": 28
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "The answer begins and",
+  "end_reason": "length",
+  "usage": [
+   20,
+   8,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

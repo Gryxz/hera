@@ -1,0 +1,20 @@
+{
+ "dialect": "openai_generic",
+ "case": "error_context_length",
+ "provenance": "from-documented-fields",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 400,
+ "body": {
+  "error": {
+   "message": "This model's maximum context length is exceeded",
+   "type": "invalid_request_error",
+   "code": "context_length_exceeded"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "context_length"
+ }
+}

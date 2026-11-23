@@ -1,0 +1,48 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_cached_more_than_prompt",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "x"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27,
+   "prompt_tokens_details": {
+    "cached_tokens": 50
+   }
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "x",
+  "end_reason": "stop",
+  "usage": [
+   0,
+   7,
+   50,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

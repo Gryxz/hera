@@ -1,0 +1,21 @@
+{
+ "dialect": "openai",
+ "case": "adv_max_tokens_rejected_error",
+ "provenance": "adversarial",
+ "source": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create and https://developers.openai.com/api/docs/guides/error-codes",
+ "checked": "2026-11-18",
+ "note": "message wording synthesised from the documented deprecation",
+ "status": 400,
+ "body": {
+  "error": {
+   "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+   "type": "invalid_request_error",
+   "param": "max_tokens",
+   "code": "unsupported_parameter"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "invalid_request"
+ }
+}

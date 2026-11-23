@@ -1,0 +1,22 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_empty_body",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body_text": "",
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "empty_body",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}

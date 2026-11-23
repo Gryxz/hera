@@ -1,0 +1,57 @@
+{
+ "dialect": "anthropic",
+ "case": "reasoning_present",
+ "provenance": "from-documented-fields",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "thinking tokens are inside output_tokens (documented)",
+ "status": 200,
+ "body": {
+  "id": "msg_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "example-model",
+  "content": [
+   {
+    "type": "thinking",
+    "thinking": "private thoughts",
+    "signature": "sig"
+   },
+   {
+    "type": "redacted_thinking",
+    "data": "x"
+   },
+   {
+    "type": "text",
+    "text": "answer"
+   }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+   "input_tokens": 20,
+   "output_tokens": 7,
+   "cache_read_input_tokens": 5,
+   "cache_creation_input_tokens": 3,
+   "output_tokens_details": {
+    "thinking_tokens": 4
+   }
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "answer",
+  "end_reason": "stop",
+  "usage": [
+   20,
+   7,
+   5,
+   3
+  ],
+  "usage_reported": true,
+  "reasoning_seen": true,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

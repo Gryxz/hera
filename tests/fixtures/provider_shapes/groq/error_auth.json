@@ -1,0 +1,19 @@
+{
+ "dialect": "groq",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "https://console.groq.com/docs/openai, .../docs/reasoning, .../docs/errors, .../docs/api-reference",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

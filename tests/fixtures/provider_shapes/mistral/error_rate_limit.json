@@ -1,0 +1,20 @@
+{
+ "dialect": "mistral",
+ "case": "error_rate_limit",
+ "provenance": "from-documented-fields",
+ "source": "https://docs.mistral.ai/api/endpoint/chat, .../capabilities/reasoning/, .../capabilities/function_calling/",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 429,
+ "body": {
+  "error": {
+   "message": "slow down",
+   "type": "rate_limit_error",
+   "code": "rate_limit_exceeded"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "rate_limit"
+ }
+}

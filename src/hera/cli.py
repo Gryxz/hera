@@ -1,0 +1,1973 @@
+from __future__ import annotations
+import argparse
+import sys
+from . import __version__, compat, paths
+from .privacy import translog
+from .store import db
+
+
+def _usd(text: str) -> float:
+    """A dollar cap from the command line: finite and above 0 (`nan` would switch the cap off)."""
+    import math
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(v) or v <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite amount above 0, got {text!r}")
+    return v
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="hera")
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="create the local HERA home and state store")
+    sub.add_parser("status", help="show spend and transmission-log integrity")
+    dr = sub.add_parser("doctor", help="check this machine (OS, CPU, Python, install, git, sandbox, Node, "
+                                       "file system, home, store, disk, memory, provider, local model) "
+                                       "without using the network")
+    dr.add_argument("--json", action="store_true", help="machine-readable output")
+    dr.add_argument("--report", nargs="?", const="", default=None, metavar="PATH",
+                    help="also write a plain-text report to send when stuck (no keys in it); default "
+                         "~/Desktop/hera-doctor-report.txt on macOS, else the current directory")
+    v = sub.add_parser("verify", help="verify a candidate commit against a frozen check set")
+    v.add_argument("--task", required=True)
+    v.add_argument("--checkset", required=True)
+    v.add_argument("--commit", required=True)
+    v.add_argument("--no-hidden", action="store_true", help="run visible checks only")
+    v.add_argument("--allow-unsandboxed", action="store_true",
+                   help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+    ck = sub.add_parser("checks", help="author and freeze check sets")
+    cksub = ck.add_subparsers(dest="ccmd", required=True)
+    cf = cksub.add_parser("freeze", help="validate a hand-written check set on the base commit and freeze it")
+    cf.add_argument("--task", required=True)
+    cf.add_argument("--repo", required=True, help="path of the source repository (a local directory)")
+    cf.add_argument("--spec", required=True, help="SPEC.toml with [[requirement]] and [[check]] tables")
+    cf.add_argument("--base", help="base commit (full hash); default: the repository's HEAD")
+    cf.add_argument("--summary", required=True, metavar="HASH",
+                    help="hash of the approved requirements summary (`hera summary import`, `hera summary approve`)")
+    cf.add_argument("--skip-validation", action="store_true", help="freeze without validating on the base commit")
+    cf.add_argument("--allow-unsandboxed", action="store_true",
+                    help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+    rn = sub.add_parser("run", help="run a task from objective to verdict with the recovery ladder")
+    rn.add_argument("--task", required=True)
+    rn.add_argument("--checkset", required=True, help="check-set hash printed by `hera checks freeze`")
+    rn.add_argument("--objective", required=True)
+    rn.add_argument("--max-usd", type=_usd, help="per-task dollar cap (default: the budget in hera.toml)")
+    rn.add_argument("--without-approved-summary", action="store_true",
+                    help="run although the check set has no approved requirements summary (recorded in the "
+                         "task's routing event)")
+    rn.add_argument("--arm", choices=["hera", "bare"],
+                    help="pilot arm (default: the task's recorded arm, else hera): `bare` makes exactly one "
+                         "attempt with no retry, diagnosis or escalation; the oracle verifies it as usual")
+    rn.add_argument("--tools", metavar="NAME[,NAME...]",
+                    help="offer these approved tool packs to the implementer (at most 8; `hera tool list`); "
+                         "fixed for the task: `hera task continue` reuses them")
+    rn.add_argument("--allow-unsandboxed", action="store_true",
+                    help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+    sm = sub.add_parser("summary", help="the requirements summary: import, show, approve, reject, list")
+    smsub = sm.add_subparsers(dest="scmd", required=True)
+    si = smsub.add_parser("import", help="read a SUMMARY.toml, store it under its hash and show the screen")
+    si.add_argument("file")
+    ss = smsub.add_parser("show", help="show the screen of a summary (by hash, or the task's latest)")
+    ss.add_argument("hash", nargs="?")
+    ss.add_argument("--task", help="the latest summary imported for this task")
+    ss.add_argument("--full", action="store_true", help="wrap long lines instead of cutting them")
+    sa = smsub.add_parser("approve", help="approve a summary (a human decides; refused while a question is unanswered)")
+    sa.add_argument("hash")
+    sa.add_argument("--by", required=True, help="who decides: human:<name>")
+    sa.add_argument("--may-leave-machine", required=True, choices=["yes", "no"],
+                    help="may this text leave the machine? Recorded only; nothing uses it yet")
+    sj = smsub.add_parser("reject", help="reject a summary, with a note")
+    sj.add_argument("hash")
+    sj.add_argument("--by", required=True, help="who decides: human:<name>")
+    sj.add_argument("--note", required=True)
+    sl = smsub.add_parser("list", help="hash, task, state and decider of every summary")
+    sl.add_argument("--task")
+    tk = sub.add_parser("task", help="inspect a task")
+    tksub = tk.add_subparsers(dest="tcmd", required=True)
+    ts = tksub.add_parser("status", help="show a task's events and its current status")
+    ts.add_argument("id")
+    tc = tksub.add_parser("continue", help="continue a task that stopped as BUDGET_CENSORED, PROVIDER_ERROR "
+                                           "or (once resolved) AWAITING_DISPUTE")
+    tc.add_argument("id")
+    tc.add_argument("--max-usd", type=_usd,
+                    help="per-task dollar cap for this continuation only (default: the budget in hera.toml)")
+    tc.add_argument("--allow-unsandboxed", action="store_true",
+                    help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+    tj = tksub.add_parser("judge", help="record a person's opinion of a PASSED task's change (right or wrong); "
+                                        "changes no verdict, only the false-pass rate in `hera report`")
+    tj.add_argument("id")
+    tj.add_argument("--verdict", required=True, choices=["correct", "wrong"],
+                    help="your judgement of the final change; a later judgement of the same task supersedes this one")
+    tj.add_argument("--by", required=True, help="who judged: human:<name>")
+    tj.add_argument("--note", help="why (one line, at most 500 characters)")
+    dp = sub.add_parser("dispute", help="list and resolve disputes about visible checks")
+    dpsub = dp.add_subparsers(dest="dcmd", required=True)
+    dl = dpsub.add_parser("list", help="id, task, check, requirement, status, opened time and argument")
+    dl.add_argument("--open", action="store_true", help="only disputes that are still open")
+    dr = dpsub.add_parser("resolve", help="close a dispute (a human decides)")
+    dr.add_argument("id")
+    dr.add_argument("--outcome", required=True, choices=["upheld", "check_amended", "requirement_amended"])
+    dr.add_argument("--resolver", required=True, help="who decides: human:<name>")
+    dr.add_argument("--new-checkset", help="check_amended only: hash of the frozen replacement check set")
+    rp = sub.add_parser("report", help="the learning ledger: pass rates, UNKNOWN rate, dollars per verified task")
+    rp.add_argument("--since", help="only attempts started on or after this date (YYYY-MM-DD, local time)")
+    rp.add_argument("--task", help="only this task")
+    rp.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
+    pr = sub.add_parser("providers", help="list configured model providers or test one")
+    psub = pr.add_subparsers(dest="pcmd", required=True)
+    psub.add_parser("list", help="name, kind, tier, host and whether the key variable is set")
+    pc = psub.add_parser("check", help="send one fixed test prompt to a provider and report what it can do")
+    pc.add_argument("name")
+    pc.add_argument("--full", action="store_true",
+                    help="also test the token limit and a tool call round trip (4 tiny calls in all; "
+                         "the cost ceiling is printed first)")
+    hs = sub.add_parser("host", help="the supervised local model host (needs [local_model].command)")
+    hsub = hs.add_subparsers(dest="hcmd", required=True)
+    hsub.add_parser("status", help="state, pid, port, context cap, free memory, restarts, last error")
+    hsub.add_parser("start", help="load the model once to check it works, print its URL and context cap, "
+                                  "then evict it (`hera run` loads it on demand)")
+    hsub.add_parser("stop", help="evict the model if this process has it loaded")
+    hsub.add_parser("reset", help="clear the `failed` state after the restart budget was used up")
+    hr = hsub.add_parser("runtimes", help="which runtime ports (MLX, llama.cpp, Ollama, vLLM, external) are "
+                                          "available, not installed or incompatible here, and what `auto` picks")
+    hr.add_argument("--json", action="store_true", help="print the result as JSON")
+    hk = hsub.add_parser("check", help="conformance check of the live local endpoint: model list, chat, "
+                                       "tool call, max tokens, thinking off")
+    hk.add_argument("--json", action="store_true", help="print the result as JSON")
+    pb = sub.add_parser("probe", help="one real call with a fixed public prompt; prints the reply's shape as "
+                                      "JSON, never its body")
+    pbsub = pb.add_subparsers(dest="pbcmd", required=True)
+    pa = pbsub.add_parser("api", help="one call to a remote provider through the gateway and the ledger "
+                                      "(caps apply; refused without its key_env set)")
+    pa.add_argument("dest", help="the provider name in hera.toml")
+    pbsub.add_parser("local", help="one n_probs completion on the supervised local model host: are the "
+                                   "option tokens' probabilities reported?")
+    _artifact_parser(sub)
+    _dataset_parser(sub)
+    _decisions_parser(sub)
+    _exp_parser(sub)
+    _tool_parser(sub)
+    a = ap.parse_args(argv)
+    if a.cmd == "doctor":
+        from . import doctor
+        return doctor.run(as_json=a.json, report=a.report)
+    if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
+            or (a.cmd == "checks" and not a.skip_validation)) and compat.is_native_windows():
+        print(f"error: SandboxUnavailable: {compat.WSL2_MESSAGE}", file=sys.stderr)    # before any model call
+        return 2
+    if a.cmd == "artifact":
+        return _artifact(a)
+    if a.cmd == "dataset":
+        return _dataset(a)
+    if a.cmd == "decisions":
+        return _decisions(a)
+    if a.cmd == "exp":
+        return _exp(a)
+    if a.cmd == "tool":
+        return _tool(a)
+    if a.cmd == "host":
+        return _host(a)
+    if a.cmd == "verify":
+        return _verify(a)
+    if a.cmd == "providers":
+        return _providers(a)
+    if a.cmd == "probe":
+        return _probe(a)
+    if a.cmd == "checks":
+        return _checks_freeze(a)
+    if a.cmd == "run":
+        return _run(a)
+    if a.cmd == "summary":
+        return _summary(a)
+    if a.cmd == "task":
+        return {"continue": _task_continue, "judge": _task_judge}.get(a.tcmd, _task_status)(a)
+    if a.cmd == "dispute":
+        return _dispute_list(a) if a.dcmd == "list" else _dispute_resolve(a)
+    if a.cmd == "report":
+        return _report(a)
+    if a.cmd == "init":
+        home = paths.ensure_layout()
+        db.connect(paths.db_path()).close()
+        print(f"initialised {home}")
+        return 0
+    if a.cmd == "status":
+        if not paths.db_path().exists():
+            print("not initialised; run `hera init`", file=sys.stderr)
+            return 1
+        conn = db.connect(paths.db_path())
+        calls, usd = conn.execute("SELECT COUNT(*), COALESCE(SUM(usd),0) FROM model_calls").fetchone()
+        sent = conn.execute("SELECT COUNT(*) FROM transmissions WHERE decision='sent'").fetchone()[0]
+        blocked = conn.execute("SELECT COUNT(*) FROM transmissions WHERE decision='blocked'").fetchone()[0]
+        ok, bad = translog.verify(conn)
+        print(f"model calls: {calls}  spend: ${usd:.4f}")
+        print(f"transmissions: {sent} sent, {blocked} blocked")
+        print("transmission log chain: " + ("intact" if ok else f"BROKEN at seq {bad}"))
+        return 0 if ok else 2
+    return 1
+
+
+def _providers(a) -> int:
+    """`hera providers list` and `hera providers check <name>`. Never prints a key."""
+    import os
+    from . import config
+    from .ledger import Ledger
+    from .privacy.gateway import Gateway
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore, label_builtin
+    from .privacy.policy import load_policy
+    from .privacy.scanners import BLOCKING, default_scanners
+    from .providers.base import Message, ProviderBlocked, ProviderError
+    from .providers.registry import build_providers, effective_url, host_attachments, key_present, url_host
+    from .modelhost import HostSettings
+    from .ledger import BudgetExceeded
+    cfg_path = paths.config_path()
+    if not cfg_path.exists() or not paths.db_path().exists():
+        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
+              f"to {cfg_path}", file=sys.stderr)
+        return 2
+    try:
+        cfg = config.load(cfg_path)
+    except Exception as e:
+        print(f"error: could not read the configuration: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    if a.pcmd == "list":
+        hs = HostSettings.from_config(cfg)
+        if not cfg.providers:
+            print("no providers configured")
+        for name, spec in sorted(cfg.providers.items()):
+            present = key_present(spec, os.environ)
+            key = "n/a (local)" if present is None else ("yes" if present else "no")
+            print(f"{name}  kind={spec.kind}  tier={spec.tier}  host={url_host(effective_url(spec)) or '-'}  "
+                  f"key present: {key}")
+        if hs.command:
+            attached = host_attachments(cfg)
+            print(f"model host: supervised on 127.0.0.1:{hs.port}, attached to: "
+                  + (", ".join(attached) if attached else
+                     "NOTHING (no provider of tier 'local' points at that address; the host would never be used)"))
+        return 0
+    conn = db.connect(paths.db_path())
+    host = None
+    try:
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        labels = LabelStore(conn)
+        gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
+                          blocking=BLOCKING)
+        ledger = Ledger(conn, cfg.budget, cfg.prices)
+        built = build_providers(cfg, gateway, ledger, os.environ)
+        host = built.host
+        if a.name not in cfg.providers:
+            print(f"error: no provider named {a.name!r} in the configuration", file=sys.stderr)
+            return 2
+        if a.name not in built:
+            print(f"error: provider {a.name!r} is not available: {built.absent.get(a.name, 'unknown')}",
+                  file=sys.stderr)
+            return 2
+        from .providers import check as pcheck
+        from .providers.registry import dialect_of
+        spec, provider = cfg.providers[a.name], built[a.name]
+        dialect = dialect_of(spec)
+        _print_dialect_notes(spec, dialect, url_host(effective_url(spec)))
+        print(f"this check makes {4 if a.full else 1} call(s); at most "
+              f"{pcheck.PLAIN_TOKENS + (pcheck.TOTAL_OUTPUT_TOKENS - pcheck.PLAIN_TOKENS if a.full else 0)} "
+              f"output tokens in all, ceiling about ${pcheck.ceiling_usd(provider, full=a.full):.6f} "
+              "(every call goes through the gateway and the ledger)")
+        prompt = pcheck.PLAIN_PROMPT
+        aid = "hera:providers-check:v1"
+        label_builtin(labels, artefact_id=aid, data=prompt)
+        try:
+            reply = provider.complete([Message("user", aid, prompt)], max_tokens=pcheck.PLAIN_TOKENS,
+                                      purpose="provider-check")
+        except ProviderBlocked as e:
+            print(f"error: the request was blocked: {e.reason}", file=sys.stderr)
+            return 3
+        except BudgetExceeded as e:
+            print(f"error: not sent, {e.cap} cap reached", file=sys.stderr)
+            return 3
+        except ProviderError as e:
+            print(f"error: provider failed" + (f" (HTTP {e.status})" if e.status else ""), file=sys.stderr)
+            if e.kind:
+                print(f"  what it looks like: {e.kind}", file=sys.stderr)
+            if e.shape:
+                print(f"  response shape (keys and value types only; safe to paste to a developer): "
+                      f"{e.shape}", file=sys.stderr)
+            return 3
+        row = conn.execute("SELECT usd FROM model_calls ORDER BY id DESC LIMIT 1").fetchone()
+        usd = row["usd"] if row else 0.0
+        u = reply.usage
+        print(f"reply: {reply.text.strip()}")
+        print(f"tokens: {u.input_tokens} in, {u.output_tokens} out"
+              + ("" if reply.usage_reported else " (estimated: the provider reported no usage)"))
+        print(f"cost: ${usd:.6f}")
+        results = pcheck.full_results(provider, reply, labels) if a.full else pcheck.plain_results(reply)
+        print("capabilities:")
+        for r in results:
+            note = r.note if r.status != "not tested" or r.note else ("run with --full" if not a.full else "")
+            print(f"  {r.name:<30} {r.status}" + (f"  ({note})" if note else ""))
+            if r.shape:
+                print(f"    response shape (keys and value types only): {r.shape}")
+        if a.full:
+            total = conn.execute("SELECT COALESCE(SUM(usd),0) FROM model_calls WHERE purpose LIKE 'provider-check%'"
+                                 ).fetchone()[0]
+            print(f"cost of every check call so far: ${total:.6f}")
+            if any(r.status == "fail" for r in results):
+                return 4
+        return 0
+    finally:
+        _evict_host(host)
+        conn.close()
+
+
+def _probe(a) -> int:
+    """`hera probe api <dest>` / `hera probe local` (E0): one call with a fixed public prompt, the reply's
+    shape printed as JSON (never a body or a key). api: exit 0 answered, 2 configuration or no key (nothing
+    sent), 3 refused by a cap or the gateway, or failed. local: exit 0 option tokens present, 1 answered but
+    unusable for score, 2 configuration, 3 no answer (the host could not start or did not reply)."""
+    import json
+    import os
+    from . import config, probe
+    from .modelhost import HostError, HostSettings, ModelHost
+    from .providers.registry import host_attachments
+    cfg_path = paths.config_path()
+    if not cfg_path.exists() or (a.pbcmd == "api" and not paths.db_path().exists()):
+        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
+              f"to {cfg_path}", file=sys.stderr)
+        return 2
+    try:
+        cfg = config.load(cfg_path)
+        settings = HostSettings.from_config(cfg)
+    except Exception as e:
+        print(f"error: could not read the configuration: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    if a.pbcmd == "local":
+        if not settings.command:
+            print("error: no model host is configured: set [local_model].runtime or [local_model].command "
+                  "in hera.toml", file=sys.stderr)
+            return 2
+        attached = host_attachments(cfg)
+        model = settings.model or (cfg.providers[attached[0]].model if attached else "")
+        host = ModelHost(settings, home=paths.ensure_layout())
+        try:
+            rep = probe.local_probe(host, model=model)
+        except HostError as e:
+            print(json.dumps({"ok": False, "response_shape": "", "option_tokens_present": False,
+                              "usable_for_score": False, "error": str(e)}, indent=2, sort_keys=True))
+            return 3
+        finally:
+            _evict_host(host)
+        print(json.dumps(rep, indent=2, sort_keys=True))
+        return 0 if rep["option_tokens_present"] else (1 if rep["ok"] else 3)
+    if a.dest not in cfg.providers:
+        print(f"error: no provider named {a.dest!r} in the configuration", file=sys.stderr)
+        return 2
+    why = probe.key_problem(a.dest, cfg.providers[a.dest], os.environ)
+    if why:                                    # before anything is built: zero calls
+        print(f"error: {why}", file=sys.stderr)
+        return 2
+    from .ledger import Ledger
+    from .privacy.gateway import Gateway
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore
+    from .privacy.policy import load_policy
+    from .privacy.scanners import BLOCKING, default_scanners
+    from .providers.registry import build_providers
+    conn = db.connect(paths.db_path())
+    host = None
+    try:
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        labels = LabelStore(conn)
+        gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
+                          blocking=BLOCKING)
+        built = build_providers(cfg, gateway, Ledger(conn, cfg.budget, cfg.prices), os.environ)
+        host = built.host
+        if a.dest not in built:
+            print(f"error: provider {a.dest!r} is not available: {built.absent.get(a.dest, 'unknown')}",
+                  file=sys.stderr)
+            return 2
+        before = conn.execute("SELECT COALESCE(MAX(id),0) FROM model_calls").fetchone()[0]
+        rep = probe.api_probe(built[a.dest], labels)
+        rep["usd"] = conn.execute("SELECT COALESCE(SUM(usd),0) FROM model_calls WHERE id > ?",
+                                  (before,)).fetchone()[0]
+        print(json.dumps(rep, indent=2, sort_keys=True))
+        return 0 if rep["ok"] else 3
+    finally:
+        _evict_host(host)
+        conn.close()
+
+
+def _print_dialect_notes(spec, dialect, host: str) -> None:
+    """Which dialect applies, what the URL suggests, and any required header that is missing."""
+    from .providers.dialects import suggest_dialect
+    how = "named in hera.toml" if spec.dialect else "the default for this kind"
+    print(f"dialect: {dialect.name} ({how}); built from documentation only, never exercised against "
+          "the real service")
+    hint = suggest_dialect(effective_url_of(spec))
+    if hint and hint != dialect.name:
+        print(f"  suggestion: the URL looks like {hint}; add  dialect = \"{hint}\"  to [providers.{spec.name}] "
+              "if it fits (nothing is changed automatically)")
+    have = {k.lower() for k in spec.extra_headers}
+    for h, v in dialect.required_headers.items():
+        if h.lower() not in have and spec.dialect == "":
+            print(f"  warning: this kind needs the header {h} (documented value {v}); add it under extra_headers")
+
+
+def effective_url_of(spec) -> str:
+    from .providers.registry import effective_url
+    return effective_url(spec)
+
+
+def format_event(ev: dict) -> str:
+    """One line for a task event (never prints check ids of hidden checks: events hold none in text)."""
+    k, d = ev["kind"], ev["detail"]
+    if k == "routing":
+        if d.get("blocked"):
+            return "routing: no provider is permitted for this repository; nothing was sent"
+        extra = f", skipped rungs: {', '.join(d['skipped_rungs'])}" if d.get("skipped_rungs") else ""
+        if d.get("arm", "hera") != "hera":
+            extra += f", arm {d['arm']}"
+        if d.get("summary"):
+            sm = str(d["summary"])
+            extra += ", summary " + (sm[:12] if len(sm) == 64 else _clean(sm, 40))
+        return f"routing: implementer runs on `{d['impl']}` (repository class {d['repo_class']}){extra}"
+    if k == "attempt_started":
+        return (f"attempt {d['attempt']} started: candidate {d['candidate']} on `{d['provider_key']}` "
+                f"({d['kind']})")
+    if k == "attempt_ended":
+        return f"attempt {d['attempt']} ended: {d['status']} after {d['turns']} turn(s), ${d['usd']:.4f}"
+    if k == "verified":
+        return f"attempt {d['attempt']} verified: {d['verdict']} (receipt {d['receipt_id'][:12]})"
+    if k == "retry":
+        return f"retry: attempt {d['attempt']} continues candidate {d['candidate']} ({d['why']})"
+    if k == "fresh_candidate":
+        return f"fresh candidate {d['candidate']} for attempt {d['attempt']} on `{d['provider_key']}` ({d['why']})"
+    if k == "escalate":
+        return f"escalate: strong candidate {d['candidate']} for attempt {d['attempt']}"
+    if k == "diagnosis":
+        return "diagnosis: " + (f"skipped ({d['skipped']})" if d.get("skipped") else "received")
+    if k == "dispute_filed":
+        return f"dispute filed for attempt {d['attempt']} ({d['dispute_id']})"
+    if k == "dispute_rejected":
+        return f"dispute from attempt {d['attempt']} rejected"
+    if k == "continued":
+        extra = []
+        if d.get("max_usd") is not None:
+            extra.append(f"cap ${d['max_usd']:.4f} for this continuation")
+        if d.get("checkset_hash"):
+            extra.append(f"check set {d['checkset_hash'][:12]}")
+        if d.get("dispute_id"):
+            extra.append(f"dispute {d['dispute_id']}: {d.get('outcome')}")
+        if d.get("summary"):
+            extra.append(f"summary {d['summary']}")
+        return (f"continued after {d.get('from_status')} ({d.get('reason')})"
+                + (": " + ", ".join(extra) if extra else ""))
+    if k == "human_judgement":
+        return (f"judged {d.get('verdict')} by {_clean(str(d.get('by')), 80)}"
+                + (f": {_clean(d['note'], 120)}" if d.get("note") else "") + " (a person's opinion; no verdict changed)")
+    if k == "summary_override":
+        return f"resumed ({d.get('via')}) without an approved requirements summary (override)"
+    if k == "stopped":
+        return f"stopped: {d['status']}" + (f" ({d['reason']})" if d.get("reason") else "")
+    return k
+
+
+def _open_db():
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return None
+    return db.connect(paths.db_path())
+
+
+def _read_spec(spec_path):
+    """SPEC.toml -> (requirements, checks, files, adapter name). ValueError names the problem, never
+    file content. The optional top-level ``adapter`` ("pytest", the default, or "node") selects the
+    adapter, and is the default ``runner`` of every check that does not name one."""
+    import tomllib
+    from pathlib import Path
+    from .oracle.adapters import ADAPTER_NAMES
+    from .oracle.model import NATIVE_RUNNER, DraftCheck, Requirement
+    sp = Path(spec_path)
+    with sp.open("rb") as fh:
+        raw = tomllib.load(fh)
+    adapter_name = raw.get("adapter", "pytest")
+    if adapter_name not in ADAPTER_NAMES:
+        raise ValueError("adapter: must be one of " + ", ".join(ADAPTER_NAMES))
+    reqs = [Requirement(str(r["id"]), str(r["text"])) for r in raw.get("requirement", [])]
+    base = sp.resolve().parent
+    checks, files = [], {}
+    for c in raw.get("check", []):
+        try:
+            rel = str(c["file"])
+            vis = str(c["visibility"])
+            checks.append(DraftCheck(str(c["id"]), tuple(str(x) for x in c["requirements"]), vis, rel,
+                                     str(c["node"]), author_role=str(c.get("author_role", vis)),
+                                     author_model=str(c.get("author_model", "human")),
+                                     kind=str(c.get("kind", "new")),
+                                     runner=str(c.get("runner", NATIVE_RUNNER[adapter_name]))))
+        except KeyError as e:
+            raise ValueError(f"check: missing key {e.args[0]!r}") from None
+        target = (base / rel).resolve()
+        if base not in target.parents or not target.is_file():
+            raise ValueError("check.file: must name a file inside the spec's directory")
+        files[rel] = target.read_bytes()
+    return reqs, checks, files, adapter_name
+
+
+def _checks_freeze(a) -> int:
+    """Exit 0 when frozen, 3 when validation refused the check set, 2 for an error."""
+    import os
+    import tempfile
+    import time
+    from pathlib import Path
+    from .oracle import checkstore
+    from .oracle.adapters import get_adapter
+    from .oracle.summary import approved_summary_for, canonical_json, requirement_diff
+    from .oracle.validation import validate_on_base
+    from .privacy.policy import load_policy
+    from .workspace import TaskRepo, _rm_tree
+    conn = _open_db()
+    if conn is None:
+        return 2
+    scratch_home = None
+    old_home = os.environ.get("HERA_HOME")
+    checkouts = []
+    repo = None
+    health = None
+    try:
+        try:
+            reqs, checks, files, adapter_name = _read_spec(a.spec)
+            summary = approved_summary_for(conn, a.task, a.summary)
+            differing = requirement_diff(summary, reqs)
+            if differing:
+                raise ValueError("the approved summary and the spec disagree on requirement(s) "
+                                 + ", ".join(differing) + " (ids and texts must be exactly equal)")
+            try:
+                repo = TaskRepo.open(a.task)
+                if a.base and a.base.lower() != repo.base_commit:
+                    raise ValueError("the task already exists with a different base commit")
+            except FileNotFoundError:
+                repo = TaskRepo.create(a.task, a.repo, a.base)
+            adapter = get_adapter(adapter_name)
+            if not a.skip_validation:
+                scratch_home = tempfile.mkdtemp(prefix="hera-validate-")
+                os.environ["HERA_HOME"] = scratch_home          # the draft is frozen in a scratch store
+                scratch = db.connect(":memory:")
+                draft = checkstore.freeze(scratch, task_id=a.task, requirements=reqs, checks=checks, files=files,
+                                          adapter=adapter_name)
+
+                def factory():
+                    co = repo.verification_checkout(repo.base_commit)
+                    checkouts.append(co)
+                    return co, repo.read_tree(repo.base_commit, adapter.is_protected)
+                report = validate_on_base(adapter, factory, draft, runs=3, allow_unsandboxed=a.allow_unsandboxed)
+                for v in report.checks:
+                    print(f"check {v.check_id}: {v.health.value} ({v.rule}: {v.reason})")
+                if report.environment_broken:
+                    print("the validation environment is broken (a sentinel, timeout or result-file problem)")
+                if not report.ok:
+                    print("not frozen: the check set did not validate on the base commit "
+                          "(use --skip-validation to freeze anyway)")
+                    return 3
+                health = report.health_rows()
+        finally:
+            if old_home is None:
+                os.environ.pop("HERA_HOME", None)
+            else:
+                os.environ["HERA_HOME"] = old_home
+            for co in checkouts:
+                try:
+                    repo.cleanup_verification(co)
+                except Exception:
+                    pass
+            if scratch_home:
+                _rm_tree(Path(scratch_home))
+        cs = checkstore.freeze(conn, task_id=a.task, requirements=reqs, checks=checks, files=files,
+                               adapter=adapter_name, summary_text=canonical_json(summary), summary_hash=a.summary.lower(),
+                               health=health)
+        stored = checkstore.health_counts(conn, cs.hash)
+        by_id = {r["id"]: r["health"] for r in conn.execute(
+            "SELECT id, health FROM checks WHERE checkset_hash=?", (cs.hash,))}
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        repo_id = policy.repo_for_path(a.repo) or ""
+        conn.execute("INSERT OR IGNORE INTO tasks(id, repo_id, objective, status, created_at, updated_at) "
+                     "VALUES(?,?,NULL,'new',?,?)", (a.task, repo_id, time.time(), time.time()))
+        conn.execute("UPDATE tasks SET repo_id=? WHERE id=? AND (repo_id IS NULL OR repo_id='')",
+                     (repo_id, a.task))
+    except Exception as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    if health is None:                       # --skip-validation: say what was stored, per check
+        for check in cs.checks:
+            print(f"check {check.check_id}: {by_id.get(check.check_id) or 'valid'} (not validated on the base commit)")
+    line = checkstore.health_line(stored)
+    if line:
+        print(line)
+    if cs.uncovered:
+        print("note: requirement(s) with no check: " + ", ".join(cs.uncovered))
+    if not repo_id:
+        print("note: the repository is not in the privacy policy, so it counts as sensitive and "
+              "no remote provider will be used for it")
+    print(f"summary: {a.summary.lower()[:12]} (approved)")
+    print(f"check-set hash: {cs.hash}")
+    return 0
+
+
+def _run(a) -> int:
+    """Exit 0 for PASSED, 3 for any other final status, 2 for a configuration error."""
+    import dataclasses
+    import os
+    from . import config
+    from .agent.orchestrator import TaskConfigError, TaskSpec, load_events, run_task, select_roles
+    from .ledger import Ledger
+    from .oracle import checkstore
+    from .privacy.gateway import Gateway
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore
+    from .privacy.policy import load_policy
+    from .privacy.scanners import BLOCKING, default_scanners
+    from .providers.registry import build_providers
+    from .workspace import TaskRepo
+    cfg_path = paths.config_path()
+    if not cfg_path.exists() or not paths.db_path().exists():
+        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
+              f"to {cfg_path}", file=sys.stderr)
+        return 2
+    try:
+        cfg = config.load(cfg_path)
+    except Exception as e:
+        print(f"error: could not read the configuration: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    conn = db.connect(paths.db_path())
+    host = None
+    try:
+        try:
+            cs = checkstore.load(conn, a.checkset)
+        except KeyError:
+            print("error: unknown check set; run `hera checks freeze` first", file=sys.stderr)
+            return 2
+        if cs.task_id != a.task:
+            print("error: that check set belongs to a different task", file=sys.stderr)
+            return 2
+        earlier = next((e["detail"].get("checkset_hash") for e in load_events(conn, a.task)
+                        if e["kind"] == "routing"), None)
+        if earlier and earlier != cs.hash:
+            print("error: this task ran against another check set; after an amended check use "
+                  "`hera task continue`; otherwise start a new task id", file=sys.stderr)
+            return 2
+        tools = _resolve_tools(conn, a.tools)
+        if tools is None:
+            return 2
+        summary_note = _summary_for_run(conn, cs, a.without_approved_summary)
+        if summary_note is None:
+            return 2
+        row = conn.execute("SELECT repo_id FROM tasks WHERE id=?", (a.task,)).fetchone()
+        repo_id = (row["repo_id"] if row else "") or ""
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        labels = LabelStore(conn)
+        gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy), blocking=BLOCKING)
+        budget = cfg.budget if a.max_usd is None else dataclasses.replace(cfg.budget, per_task_usd=a.max_usd)
+        ledger = Ledger(conn, budget, cfg.prices)
+        built = build_providers(cfg, gateway, ledger, os.environ)
+        host = built.host
+        roles = select_roles(built)
+        if "default" not in roles and "local" not in roles:
+            why = "; ".join(f"{n}: {r}" for n, r in sorted(built.absent.items())) or "none configured"
+            print(f"error: no provider for the default tier ({why})", file=sys.stderr)
+            return 2
+        repo = TaskRepo.open(a.task)
+        spec = TaskSpec(task_id=a.task, repo=repo, base_commit=repo.base_commit, checkset=cs,
+                        objective=a.objective, repo_id=repo_id, limits=cfg.recovery,
+                        allow_unsandboxed=a.allow_unsandboxed, summary=summary_note, arm=a.arm, tools=tools)
+        out = run_task(conn, spec, providers=built, policy=policy,
+                       on_event=lambda ev: print(f"[{ev['seq']}] {format_event(ev)}", flush=True),
+                       tool_env=os.environ, provider_key_envs=_provider_key_envs(cfg))
+    except (TaskConfigError, FileNotFoundError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:                      # store, workspace, sandbox or resume problems
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    finally:
+        _evict_host(host)
+        conn.close()
+    return _print_outcome(out)
+
+
+def _resolve_tools(conn, arg):
+    """`--tools a,b` as pack hashes (docs/TOOLS.md section 5): each name is the pack of that name whose
+    latest decision is an approval, the most recently approved if there are several. At most 8 names,
+    none repeated. Prints the problem and returns None for an unknown, unapproved or repeated name or
+    too many; nothing is recorded then. No flag: the empty set."""
+    from .agent.orchestrator import MAX_TOOLS
+    from .toolpacks import store as TS
+    if arg is None:
+        return ()
+    names = [n.strip() for n in arg.split(",")]
+    problem = None
+    if any(not n for n in names):
+        problem = "--tools: an empty name; give names separated by commas"
+    elif len(names) > MAX_TOOLS:
+        problem = f"--tools: at most {MAX_TOOLS} tool packs"
+    elif len(set(names)) != len(names):
+        problem = "--tools: a name is repeated: " + next(n for n in names if names.count(n) > 1)
+    hashes = []
+    for n in names if problem is None else ():
+        h = TS.approved_by_name(conn, n)
+        if h is None:
+            problem = (f"--tools: no tool pack named {n!r} is approved; `hera tool list --name {n}`"
+                       if TS.list_packs(conn, n) else
+                       f"--tools: unknown tool pack {n!r}; import it with `hera tool import FILE`")
+            break
+        hashes.append(h)
+    if problem is not None:
+        print(f"error: {problem}", file=sys.stderr)
+        return None
+    return tuple(hashes)
+
+
+def _provider_key_envs(cfg) -> list[str]:
+    """The providers' key variables: an http tool pack may never send one of them."""
+    return sorted({p.key_env for p in cfg.providers.values() if p.key_env})
+
+
+def _summary_for_run(conn, cs, override: bool):
+    """What `hera run` records about the requirements summary: its hash when the check set was frozen
+    against an approved one (and it still is), else "not approved (override)" when the person passed
+    --without-approved-summary. Otherwise prints how to fix it and returns None."""
+    from .agent.orchestrator import SUMMARY_OVERRIDE
+    from .oracle import checkstore
+    from .oracle.summary import approved_summary_for
+    sh = checkstore.summary_hash_of(conn, cs.hash)
+    try:
+        if sh is None:
+            raise ValueError("the check set was frozen without a requirements summary")
+        approved_summary_for(conn, cs.task_id, sh)
+        return sh
+    except ValueError as e:
+        if override:
+            return SUMMARY_OVERRIDE
+        fix = (f"approve it: `hera summary approve {sh} --by human:<name> --may-leave-machine yes|no`"
+               if sh else
+               "write a SUMMARY.toml, `hera summary import FILE`, `hera summary approve HASH --by human:<name> "
+               "--may-leave-machine yes|no`, then freeze again with `hera checks freeze ... --summary HASH`")
+        print(f"error: no approved requirements summary for this check set ({e}). To fix: {fix}. "
+              "To run anyway: --without-approved-summary (recorded in the task's log).", file=sys.stderr)
+        return None
+
+
+def _print_outcome(out) -> int:
+    lv = next((e["detail"] for e in reversed(out.events) if e["kind"] == "verified"), None)
+    print(f"status: {out.status}")
+    print(f"verdict: {out.verdict or 'none'}")
+    print(f"attempts: {out.attempts}")
+    print(f"spent: ${out.usd:.4f}")
+    if lv:
+        if lv["in_process_only"]:
+            print("in_process_only: " + ", ".join(lv["in_process_only"])
+                  + " (these requirements rest only on in-process checks, which a candidate can forge)")
+        for n in lv["notes"]:
+            if "WITHOUT sandbox" in n:
+                print(f"note: {n}")
+        print(f"receipt: {out.receipt_id}")
+    if out.final_commit:
+        print(f"final commit: {out.final_commit}")
+    return 0 if out.status == "PASSED" else 3
+
+
+def _task_continue(a) -> int:
+    """Exit 0 for PASSED, 3 for any other final status or a refusal (nothing is logged then), 2 for a
+    configuration error."""
+    import os
+    from . import config
+    from .agent.orchestrator import (ContinueRefused, TaskConfigError, TaskSpec, continue_task, select_roles,
+                                     task_checkset_hash)
+    from .ledger import Ledger
+    from .oracle import checkstore
+    from .privacy.gateway import Gateway
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore
+    from .privacy.policy import load_policy
+    from .privacy.scanners import BLOCKING, default_scanners
+    from .providers.registry import build_providers
+    from .workspace import TaskRepo
+    cfg_path = paths.config_path()
+    if not cfg_path.exists() or not paths.db_path().exists():
+        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
+              f"to {cfg_path}", file=sys.stderr)
+        return 2
+    try:
+        cfg = config.load(cfg_path)
+    except Exception as e:
+        print(f"error: could not read the configuration: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    conn = db.connect(paths.db_path())
+    host = None
+    try:
+        row = conn.execute("SELECT objective, repo_id FROM tasks WHERE id=?", (a.id,)).fetchone()
+        if row is None or not row["objective"]:
+            print(f"error: no such task: {a.id}", file=sys.stderr)
+            return 2
+        h = task_checkset_hash(conn, a.id)
+        if h is None:
+            print("error: cannot tell which check set the task uses", file=sys.stderr)
+            return 2
+        cs = checkstore.load(conn, h)
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        labels = LabelStore(conn)
+        gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy), blocking=BLOCKING)
+        ledger = Ledger(conn, cfg.budget, cfg.prices)
+        built = build_providers(cfg, gateway, ledger, os.environ)
+        host = built.host
+        roles = select_roles(built)
+        if "default" not in roles and "local" not in roles:
+            why = "; ".join(f"{n}: {r}" for n, r in sorted(built.absent.items())) or "none configured"
+            print(f"error: no provider for the default tier ({why})", file=sys.stderr)
+            return 2
+        repo = TaskRepo.open(a.id)
+        spec = TaskSpec(task_id=a.id, repo=repo, base_commit=repo.base_commit, checkset=cs,
+                        objective=row["objective"], repo_id=row["repo_id"] or "", limits=cfg.recovery,
+                        allow_unsandboxed=a.allow_unsandboxed)
+        try:
+            out = continue_task(conn, a.id, spec=spec, providers=built, policy=policy, max_usd=a.max_usd,
+                                on_event=lambda ev: print(f"[{ev['seq']}] {format_event(ev)}", flush=True),
+                                tool_env=os.environ, provider_key_envs=_provider_key_envs(cfg))
+        except ContinueRefused as e:
+            print(f"not continued: {e}", file=sys.stderr)
+            return 3
+    except (TaskConfigError, FileNotFoundError, KeyError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    finally:
+        _evict_host(host)
+        conn.close()
+    return _print_outcome(out)
+
+
+_STATUS_WORDS = {"available": "available", "not_installed": "not installed", "incompatible": "incompatible"}
+
+
+def _host_runtimes(a, settings) -> int:
+    """`hera host runtimes [--json]`: every runtime port as available / not installed / incompatible with
+    the reason, and which one `runtime = "auto"` would run. Reads the machine (the capability probe);
+    starts nothing."""
+    import json
+    from . import runtimes
+    from .modelhost import HostSettings
+    s = settings or HostSettings()
+    rec = runtimes.probe_record()
+    sel = runtimes.select_ports(rec, runtimes.ModelSpec(s.model, s.model_format, s.model_thinks))
+    configured = (f'runtime = "{s.runtime}"' if s.runtime else
+                  "a raw command (no runtime port)" if s.command else "nothing (no [local_model].runtime)")
+    machine = {"os": rec.os, "arch": rec.arch, "wsl2": rec.wsl2, "backends": [b.name for b in rec.backends],
+               "ram_total_gb": rec.ram_total_gb}
+    ports = [{**v.to_dict(), "name": runtimes.BY_ID[v.port_id].display_name} for v in sel.ranked]
+    if a.json:
+        print(json.dumps({"machine": machine, "configured": configured, "model_thinks": s.model_thinks,
+                          "model_format": s.model_format, "ports": ports, "auto_pick": sel.pick,
+                          "auto_why": sel.why}, indent=2, sort_keys=True))
+        return 0
+    print(f"machine: {rec.os or '?'} {rec.arch or '?'}{' (WSL2)' if rec.wsl2 else ''}, backends: "
+          f"{', '.join(machine['backends']) or 'none seen'}, RAM {rec.ram_total_gb or '?'} GB")
+    print(f"configured: {configured}; model assumed to think by default: {'yes' if s.model_thinks else 'no'}")
+    for p in ports:
+        print(f"  {p['port']:<10} {_STATUS_WORDS[p['status']]:<14} {p['reason']}")
+    print(f"auto would pick: {sel.pick or 'nothing'} ({sel.why})")
+    return 0
+
+
+def _host_check(a, cfg) -> int:
+    """`hera host check [--json]`: the conformance check against the live local endpoint, through the
+    local provider. Exit 0 all pass, 1 any fail, 2 configuration, 3 the host cannot start."""
+    import os
+    from . import hostcheck
+    from .ledger import Ledger
+    from .modelhost import HostError, loopback_url
+    from .privacy.gateway import Gateway
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore
+    from .providers.registry import build_providers, host_attachments
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 2
+    attached = host_attachments(cfg)
+    if not attached:
+        print("error: no provider of tier 'local' (kind openai_compat) points at the model host's "
+              "http://127.0.0.1:<[local_model].port>; add one to hera.toml", file=sys.stderr)
+        return 2
+    conn = db.connect(paths.db_path())
+    host = None
+    try:
+        gateway = Gateway(conn, LabelStore(conn), GrantStore(conn), {})
+        built = build_providers(cfg, gateway, Ledger(conn, cfg.budget, cfg.prices), os.environ)
+        host = built.host
+        if attached[0] not in built:
+            print(f"error: provider {attached[0]!r} is not available: {built.absent.get(attached[0], 'unknown')}",
+                  file=sys.stderr)
+            return 2
+        try:
+            items = hostcheck.run_checks(host, built[attached[0]])
+        except HostError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 3
+        st = host.status()
+        runtime = st.get("runtime", "command")
+        url = loopback_url(host.settings.port)
+        print(hostcheck.to_json(items, runtime=runtime, url=url) if a.json
+              else hostcheck.format_text(items, runtime=runtime, url=url))
+        return 0 if all(i.ok for i in items) else 1
+    finally:
+        _evict_host(host)
+        conn.close()
+
+
+def _evict_host(host) -> None:
+    """End of a run: the model must not stay in memory. Never raises."""
+    if host is None:
+        return
+    try:
+        host.evict("run ended")
+    except Exception:
+        pass
+
+
+def _host(a) -> int:
+    """`hera host status|start|stop|reset`. Exit 2 when no [local_model].command is configured, 3 when
+    the host cannot start. The supervisor lives inside one process, so `start` is a load check (it
+    evicts again) and `stop` only affects a host loaded by this same process; see docs/MODELHOST.md."""
+    from . import config
+    from .modelhost import HostError, HostSettings, ModelHost
+    cfg_path = paths.config_path()
+    if not cfg_path.exists():
+        if a.hcmd == "runtimes":
+            return _host_runtimes(a, None)
+        print(f"no hera.toml; copy config/hera.example.toml to {cfg_path}", file=sys.stderr)
+        return 2
+    try:
+        cfg = config.load(cfg_path)
+        settings = HostSettings.from_config(cfg)
+    except Exception as e:
+        print(f"error: could not read the configuration: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    if a.hcmd == "runtimes":
+        return _host_runtimes(a, settings)
+    if not settings.command:
+        print("no model host is configured: set [local_model].runtime or [local_model].command in hera.toml",
+              file=sys.stderr)
+        return 2
+    if a.hcmd == "check":
+        return _host_check(a, cfg)
+    host = ModelHost(settings, home=paths.ensure_layout())
+    if a.hcmd == "status":
+        for k, v in host.status().items():
+            print(f"{k}: {v}")
+        return 0
+    if a.hcmd == "reset":
+        try:
+            host.reset()
+        except HostError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 3
+        print("reset: the host can start again")
+        return 0
+    if a.hcmd == "stop":
+        try:
+            host.evict("hera host stop")
+        except HostError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 3
+        st = host.status()
+        print("stopped: nothing of this process is loaded")
+        if st["port_in_use"]:
+            print(f"note: something is listening on 127.0.0.1:{settings.port}; HERA did not start it "
+                  "and will not touch or use it")
+        return 0
+    try:
+        with host.lease() as lease:
+            print(f"url: {lease.url}")
+            print(f"context cap: {lease.context_cap} tokens")
+            print(f"pid: {host.status()['pid']}")
+    except HostError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+    finally:
+        _evict_host(host)
+    print("evicted again: `hera run` loads the model when a local provider needs it")
+    return 0
+
+
+def _clean(text: str, limit: int) -> str:
+    """One line of printable text (a dispute argument is written by a model)."""
+    flat = " ".join(str(text or "").split())
+    return "".join(ch if ch.isprintable() else "?" for ch in flat)[:limit]
+
+
+def _utc(ts) -> str:
+    import time
+    return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(ts)) if ts else "-"
+
+
+def _dispute_list(a) -> int:
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        rows = conn.execute("SELECT * FROM disputes" + (" WHERE status='open'" if a.open else "")
+                            + " ORDER BY opened_at, id").fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        print("no open disputes" if a.open else "no disputes")
+        return 0
+    for r in rows:
+        line = (f"{r['id']}  task={r['task_id']}  check={r['check_id']}  requirement={r['requirement_id']}  "
+                f"status={r['status']}  opened={_utc(r['opened_at'])}")
+        if r["status"] != "open":
+            line += f"  outcome={r['outcome']}  resolver={_clean(r['resolver'], 80)}"
+        print(line)
+        print(f"  argument: {_clean(r['argument'], 200)}")
+    return 0
+
+
+def _dispute_resolve(a) -> int:
+    """Exit 0 when resolved, 2 for a refusal or an error (the dispute is left as it was)."""
+    from .oracle.disputes import resolve_dispute
+    who = a.resolver.strip()
+    if not who.startswith("human:") or not who[len("human:"):].strip():
+        print("error: from the command line the resolver must be a person: --resolver human:<name>", file=sys.stderr)
+        return 2
+    if a.new_checkset and a.outcome != "check_amended":
+        print("error: --new-checkset only goes with --outcome check_amended", file=sys.stderr)
+        return 2
+    if a.outcome == "check_amended" and not a.new_checkset:
+        print("error: --outcome check_amended needs --new-checkset HASH (freeze the amended check set first)",
+              file=sys.stderr)
+        return 2
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        row = conn.execute("SELECT * FROM disputes WHERE id=?", (a.id,)).fetchone()
+        if row is None:
+            print(f"error: no such dispute: {a.id}", file=sys.stderr)
+            return 2
+        if row["status"] != "open":
+            print("error: dispute is already resolved", file=sys.stderr)
+            return 2
+        if a.outcome == "check_amended":
+            cs = conn.execute("SELECT task_id FROM checksets WHERE hash=?", (a.new_checkset,)).fetchone()
+            if cs is None:
+                print("error: unknown check set: freeze the amended check set first", file=sys.stderr)
+                return 2
+            if cs["task_id"] != row["task_id"]:
+                print("error: that check set belongs to a different task", file=sys.stderr)
+                return 2
+        models = [r["model_id"] for r in conn.execute(
+            "SELECT DISTINCT model_id FROM attempts WHERE task_id=? AND model_id IS NOT NULL AND model_id != ''",
+            (row["task_id"],))]
+        try:
+            resolve_dispute(conn, a.id, outcome=a.outcome, resolver=who, implementer_model=models,
+                            new_checkset_hash=a.new_checkset)
+        except (ValueError, KeyError) as e:
+            print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
+            return 2
+        task = row["task_id"]
+    except Exception as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    print(f"dispute {a.id} resolved: {a.outcome} by {who}")
+    print(f"the task can now be continued: hera task continue {task}")
+    return 0
+
+
+def _report(a) -> int:
+    import json
+    import time
+    from . import report
+    since = None
+    if a.since:
+        try:
+            since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
+        except ValueError:
+            print("error: --since must be a date like 2026-11-01", file=sys.stderr)
+            return 2
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        recs = report.attempt_records(conn, since=since, task_id=a.task)
+        health = report.check_health(conn, sorted({r.task_id for r in recs}))
+    finally:
+        conn.close()
+    summ = report.summary(recs)
+    if a.json:
+        print(json.dumps({"summary": summ, "check_health": health, "attempts": [r.to_dict() for r in recs]}, indent=2, sort_keys=True))
+    else:
+        print(report.render_summary(summ))
+        if health["weak"]:
+            print(f"weak checks: {health['weak']} of {health['checks']} in the check sets of "
+                  f"{len(health['tasks_with_weak'])} task(s): {', '.join(health['tasks_with_weak'])} "
+                  f"(a weak check passes before the change)")
+    return 0
+
+
+def _summary(a) -> int:
+    """`hera summary import|show|approve|reject|list`. Exit 0 on success, 2 for an error or a refusal
+    (nothing is recorded then)."""
+    from .oracle import summary as sm
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        try:
+            if a.scmd == "import":
+                s = sm.load_summary(a.file)
+                h = sm.import_summary(conn, s)
+                print(f"summary hash: {h}")
+                print(sm.render(s, sm.state(conn, h)[1]))
+            elif a.scmd == "show":
+                if bool(a.hash) == bool(a.task):
+                    raise ValueError("give a summary hash or --task ID, not both and not neither")
+                h = a.hash or sm.latest_for_task(conn, a.task)
+                if h is None:
+                    raise ValueError("no summary has been imported for that task")
+                print(sm.render(sm.get_summary(conn, h), sm.state(conn, h)[1], full=a.full))
+            elif a.scmd == "approve":
+                d = sm.decide(conn, a.hash, sm.APPROVED, a.by, may_leave_machine=(a.may_leave_machine == "yes"))
+                print(f"approved {d.summary_hash} by {d.decider}; text may leave the machine: "
+                      f"{'yes' if d.may_leave_machine else 'no'}")
+            elif a.scmd == "reject":
+                d = sm.decide(conn, a.hash, sm.REJECTED, a.by, note=a.note)
+                print(f"rejected {d.summary_hash} by {d.decider}")
+            else:
+                rows = sm.list_summaries(conn, a.task)
+                if not rows:
+                    print("no summaries")
+                for r in rows:
+                    d = r["decision"]
+                    print(f"{r['hash']}  task={r['task_id']}  state={'not approved' if d is None else d.decision}"
+                          + ("" if d is None else f"  by={_clean(d.decider, 80)}") + f"  imported={_utc(r['created_at'])}")
+        except (ValueError, OSError) as e:
+            print(f"error: {e.args[0] if isinstance(e, ValueError) and e.args else e}", file=sys.stderr)
+            return 2
+    except Exception as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    return 0
+
+
+def _task_summary_line(conn, task_id: str) -> str:
+    """`summary: <hash> <state>` for the check set the task currently uses."""
+    from .agent.orchestrator import task_checkset_hash
+    from .oracle import checkstore
+    from .oracle.summary import APPROVED, state
+    h = task_checkset_hash(conn, task_id)
+    sh = checkstore.summary_hash_of(conn, h) if h else None
+    if sh is None:
+        return "summary: none (the check set was frozen without a requirements summary)"
+    st, d = state(conn, sh)
+    if st == APPROVED:
+        return f"summary: {sh} approved by {_clean(d.decider, 80)} (text may leave the machine: " \
+               f"{'yes' if d.may_leave_machine else 'no'})"
+    return f"summary: {sh} NOT APPROVED ({'no decision yet' if st == 'none' else st})"
+
+
+def _task_health_line(conn, task_id: str) -> str | None:
+    """The check-health line of the task's current check set (None when all valid or no check set)."""
+    from .agent.orchestrator import task_checkset_hash
+    from .oracle import checkstore
+    h = task_checkset_hash(conn, task_id)
+    return checkstore.health_line(checkstore.health_counts(conn, h)) if h else None
+
+
+def _task_judge(a) -> int:
+    """`hera task judge`: record a person's opinion for the false-pass rate. Exit 0 when recorded, 2 for a
+    refusal or an error (nothing is logged then)."""
+    from .agent.orchestrator import JudgementRefused, judge_task
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        ev = judge_task(conn, a.id, a.verdict, a.by.strip(), a.note)
+    except JudgementRefused as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    print(f"recorded: task {a.id} judged {a.verdict} by {a.by.strip()} (event {ev['seq']}); "
+          "this is a person's opinion and changes no verdict")
+    return 0
+
+
+def _task_status(a) -> int:
+    from .agent.orchestrator import load_events
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        row = conn.execute("SELECT status FROM tasks WHERE id=?", (a.id,)).fetchone()
+        events = load_events(conn, a.id)
+        summary_line = _task_summary_line(conn, a.id)
+        health_line = _task_health_line(conn, a.id)
+    finally:
+        conn.close()
+    if row is None and not events:
+        print(f"error: no such task: {a.id}", file=sys.stderr)
+        return 2
+    print(summary_line)
+    if health_line:
+        print(health_line)
+    for ev in events:
+        print(f"[{ev['seq']}] {format_event(ev)}")
+    print(f"status: {row['status'] if row else 'unknown'}")
+    return 0
+
+
+def _verify(a) -> int:
+    """Exit 0 for PASS, 3 for any other verdict, 2 for an environment or store error."""
+    from .oracle import checkstore
+    from .oracle.adapters import get_adapter
+    from .oracle.verify import render_feedback, verify
+    from .workspace import TaskRepo
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 2
+    conn = db.connect(paths.db_path())
+    try:
+        repo = TaskRepo.open(a.task)
+        cs = checkstore.load(conn, a.checkset)
+        out = verify(conn, repo, cs, a.commit, adapter=get_adapter(cs.adapter), include_hidden=not a.no_hidden,
+                     allow_unsandboxed=a.allow_unsandboxed)
+    except Exception as e:                      # store, workspace, sandbox or argument problems
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    print(f"verdict: {out.verdict.value}")
+    for r in out.reasons:
+        print(f"  reason: {r}")
+    if out.attribution:
+        print(f"attribution: {out.attribution.label.value} (confidence {out.attribution.confidence}, "
+              f"rule {out.attribution.rule})")
+    else:
+        print("attribution: none")
+    for rec in out.advisories:
+        print(f"advisory: {rec.label.value} (rule {rec.rule})")
+    for f in out.audit.block:
+        print(f"audit block: {f.rule}: {f.path}")
+    for f in out.audit.flags:
+        print(f"audit flag: {f.rule}: {f.path}")
+    for n in out.notes:
+        print(f"note: {n}")
+    print(f"receipt: {out.receipt_id}")
+    print("--- feedback for the implementer ---")
+    print(render_feedback(out))
+    return 0 if out.verdict.value == "PASS" else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+# -- hera artifact (docs/ARTIFACTS.md sections 4, 6, 8) ---------------------------------------------------
+def _artifact_parser(sub) -> None:
+    from .artifacts import index
+    ar = sub.add_parser("artifact", help="the content-addressed artifact store: put, get, ls, verify, gc")
+    asub = ar.add_subparsers(dest="acmd", required=True)
+    ap_ = asub.add_parser("put", help="store a file, or a directory as a tree; print the identifier")
+    ap_.add_argument("path")
+    ap_.add_argument("--kind", choices=index.KINDS, help="default: dataset for a file, manifest for a directory")
+    ap_.add_argument("--label", choices=["public", "personal", "proprietary", "sensitive"],
+                     help="privacy class; without it the artifact is recorded as sensitive")
+    ag = asub.add_parser("get", help="write a stored file's bytes to a new path (--tree: unpack a tree)")
+    ag.add_argument("hash")
+    ag.add_argument("dest")
+    ag.add_argument("--tree", action="store_true", help="the hash is a tree; write its files under dest")
+    al = asub.add_parser("ls", help="indexed artifacts: hash, kind, size, label, origin, pins")
+    al.add_argument("--kind", choices=index.KINDS)
+    av = asub.add_parser("verify", help="re-hash an artifact (or --all objects); exit 1 if any is corrupt or missing")
+    av.add_argument("hash", nargs="?")
+    av.add_argument("--all", action="store_true")
+    av.add_argument("--deep", action="store_true", help="also check every member of a tree")
+    ac = asub.add_parser("gc", help="list what could be removed; --apply removes it")
+    ac.add_argument("--apply", action="store_true", help="really delete (default is a dry run)")
+
+
+def _artifact(a) -> int:
+    from .artifacts import gc as agc, index, manifest
+    from .artifacts.store import ArtifactCorrupt, ArtifactNotFound, LocalArtifactStore
+    import os
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 1
+    conn = db.connect(paths.db_path())
+    store = LocalArtifactStore()
+    try:
+        if a.acmd == "put":
+            src = a.path
+            try:
+                is_dir = os.path.isdir(src) and not os.path.islink(src)
+                ident = store.put_tree(src) if is_dir else store.put_file(src)
+                kind = a.kind or ("manifest" if is_dir else "dataset")
+                index.record(conn, store, ident, kind=kind, label=a.label, origin="local:cli")
+                if is_dir:
+                    for e in manifest.load_tree(store, ident):
+                        index.record(conn, store, e["sha256"], kind=kind, label=a.label, origin="local:cli")
+            except (OSError, ValueError, ArtifactCorrupt) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            print(ident)
+            return 0
+        if a.acmd == "get":
+            try:
+                store.verify(a.hash)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            except ArtifactNotFound:
+                print(f"error: no such artifact {a.hash}", file=sys.stderr)
+                return 1
+            try:
+                if a.tree:
+                    manifest.materialize(store, a.hash, a.dest)
+                else:
+                    if os.path.lexists(a.dest):
+                        print(f"error: {a.dest} already exists", file=sys.stderr)
+                        return 1
+                    tmp = f"{a.dest}.hera-part"
+                    try:
+                        with store.open(a.hash) as src, open(tmp, "xb") as out:
+                            while True:
+                                block = src.read(1 << 20)
+                                if not block:
+                                    break
+                                out.write(block)
+                        os.replace(tmp, a.dest)
+                    finally:
+                        if os.path.lexists(tmp):
+                            os.unlink(tmp)
+            except (OSError, ValueError, ArtifactCorrupt, manifest.TreeError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            return 0
+        if a.acmd == "ls":
+            q = "SELECT hash,kind,size,label,origin FROM artifacts"
+            rows = conn.execute(q + (" WHERE kind=?" if a.kind else "") + " ORDER BY created, hash",
+                                (a.kind,) if a.kind else ()).fetchall()
+            for h, kind, size, label, origin in rows:
+                pins = ",".join(p[0] for p in index.pins(conn, h)) or "-"
+                print(f"{h}\t{kind}\t{size}\t{label}\t{origin}\tpins={pins}")
+            return 0
+        if a.acmd == "verify":
+            if a.all == bool(a.hash):
+                print("error: give one hash or --all", file=sys.stderr)
+                return 1
+            if a.hash:
+                targets = [a.hash]
+            else:
+                found = {h for h, _, _ in agc._objects(store)}
+                targets = sorted(found | {r[0] for r in conn.execute("SELECT hash FROM artifacts")})
+            bad = 0
+            for h in targets:
+                try:
+                    ok = store.verify(h, deep=a.deep)
+                    state = "ok" if ok else "corrupt"
+                except ArtifactNotFound:
+                    state = "missing"
+                except ValueError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 1
+                if state != "ok":
+                    bad += 1
+                print(f"{h} {state}")
+            return 1 if bad else 0
+        if a.acmd == "gc":
+            p = agc.plan(conn, store)
+            verb = "removing" if a.apply else "would remove"
+            for c in p.candidates:
+                print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
+            print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
+            if a.apply:
+                removed, skipped = agc.apply(conn, p)
+                for c, why in skipped:
+                    print(f"skipped {c.ident}: {why}")
+                print(f"removed {len(removed)}, skipped {len(skipped)}")
+            return 0
+        return 1
+    finally:
+        conn.close()
+
+
+# -- hera dataset (docs/EXPERIMENTS.md section 10, W3b.2) ------------------------------------------------
+def _dataset_parser(sub) -> None:
+    ds = sub.add_parser("dataset", help="export verified trajectories as a training dataset: build, show")
+    dsub = ds.add_subparsers(dest="dcmd", required=True)
+    db_ = dsub.add_parser("build", help="build the dataset and record the build in the experiment ledger")
+    db_.add_argument("--commit", required=True, help="the code commit (40 or 64 lower-case hex) the build ran at")
+    db_.add_argument("--allow-class", action="append", dest="allow_class",
+                     choices=["public", "personal", "proprietary", "sensitive"],
+                     help="repository class to include; repeat for several (default: public only)")
+    db_.add_argument("--heldout-fraction", type=float, default=None,
+                     help="share of tasks held out, in [0, 1] (default 0.2)")
+    db_.add_argument("--include-in-process-only", action="store_true",
+                     help="also keep passes that rest on in-process checks alone")
+    dw = dsub.add_parser("show", help="print a dataset's manifest: counts, filter settings, ledger builds")
+    dw.add_argument("id", help="the dataset identifier printed by `hera dataset build`")
+
+
+def _dataset(a) -> int:
+    import json
+    from . import dataset as dsmod
+    from .artifacts import index, manifest
+    from .artifacts.store import ArtifactNotFound, LocalArtifactStore
+    from .experiments import store as xstore
+    from .types import RepoClass
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 1
+    conn = db.connect(paths.db_path())
+    store = LocalArtifactStore()
+    try:
+        if a.dcmd == "build":
+            fraction = dsmod.DEFAULT_HELDOUT_FRACTION if a.heldout_fraction is None else a.heldout_fraction
+            allow = tuple(RepoClass(c) for c in (a.allow_class or ["public"]))
+            try:
+                if not xstore._is_hex(a.commit, (40, 64)):
+                    raise ValueError("--commit must be 40 or 64 lower-case hex characters")
+                res = dsmod.export_dataset(conn, store, allow_classes=allow, heldout_fraction=fraction,
+                                           include_in_process_only=a.include_in_process_only,
+                                           code_commit=a.commit)
+                members = {e["path"]: e["sha256"] for e in manifest.load_tree(store, res.dataset_hash)}
+                meta = json.loads(store.get(members[dsmod.MANIFEST_FILE]))
+                cfg = store.put(dsmod.canonical(meta["filters"]))
+                index.record(conn, store, cfg, kind="config", label=res.label, origin=dsmod.ORIGIN)
+                exp = xstore.create(conn, kind="dataset", code_commit=a.commit, config_hash=cfg,
+                                    dataset_hash=res.dataset_hash, heldout_hash=res.heldout_hash)
+                xstore.link(conn, exp, "output", "train-split", res.train_hash)
+                xstore.link(conn, exp, "output", "heldout", res.heldout_file_hash)
+                xstore.link(conn, exp, "output", "heldout-tasks", res.heldout_hash)
+                xstore.append(conn, exp, "finished", {"exported": res.counts["exported"],
+                                                      "train": res.counts["train"],
+                                                      "heldout": res.counts["heldout"]})
+            except (OSError, ValueError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            c = res.counts
+            print(f"dataset id: {res.dataset_hash}")
+            print(f"heldout_hash: {res.heldout_hash}")
+            print(f"label: {res.label.value}")
+            print(f"counts: attempts_seen={c['attempts_seen']} exported={c['exported']} train={c['train']} "
+                  f"heldout={c['heldout']} train_tasks={c['train_tasks']} heldout_tasks={c['heldout_tasks']}")
+            print(f"skipped: " + " ".join(f"{k}={v}" for k, v in c["skipped"].items()))
+            print(f"ledger experiment: {exp}")
+            return 0
+        # show
+        try:
+            entries = {e["path"]: e["sha256"] for e in manifest.load_tree(store, a.id)}
+            meta = json.loads(store.get(entries[dsmod.MANIFEST_FILE]))
+            if meta.get("format") != dsmod.FORMAT:
+                raise ValueError("not a dataset manifest")
+        except (ArtifactNotFound, KeyError, ValueError, OSError):
+            print(f"error: no such dataset {a.id}", file=sys.stderr)
+            return 1
+        c, f = meta["counts"], meta["filters"]
+        print(f"dataset id: {a.id}")
+        print(f"label: {meta['label']}")
+        print(f"code commit: {meta.get('code_commit') or '-'}")
+        print(f"heldout_hash: {meta['heldout_hash']}")
+        print(f"counts: attempts_seen={c['attempts_seen']} exported={c['exported']} train={c['train']} "
+              f"heldout={c['heldout']} train_tasks={c['train_tasks']} heldout_tasks={c['heldout_tasks']}")
+        print("skipped: " + " ".join(f"{k}={v}" for k, v in c["skipped"].items()))
+        print(f"filters: outcome={f['outcome']} allow_classes={','.join(f['allow_classes'])} "
+              f"include_in_process_only={str(f['include_in_process_only']).lower()} "
+              f"heldout_fraction={f['heldout_fraction']} salt={f['salt']} split={f['split']}")
+        rows = conn.execute("SELECT id, created, code_commit FROM experiments WHERE kind='dataset' "
+                            "AND dataset_hash=? ORDER BY created, id", (a.id,)).fetchall()
+        print(f"ledger builds: {len(rows)}")
+        for r in rows:
+            print(f"  {r[0]} commit={r[2]}")
+        return 0
+    finally:
+        conn.close()
+
+
+# -- hera decisions (docs/DECISIONS.md section 9, DL.3) -------------------------------------------------
+def _decisions_parser(sub) -> None:
+    dc = sub.add_parser("decisions", help="the decision log: export as a dataset artifact, show one row")
+    csub = dc.add_subparsers(dest="dccmd", required=True)
+    classes = ["public", "personal", "proprietary", "sensitive"]
+    ex = csub.add_parser("export", help="export decision rows and outcomes as a dataset artifact, recorded in the ledger")
+    ex.add_argument("--commit", required=True, help="the code commit (40 or 64 lower-case hex) the export ran at")
+    ex.add_argument("--type", dest="dtype", default=None, help="only this decision type, e.g. route.impl")
+    ex.add_argument("--allow-class", action="append", dest="allow_class", choices=classes,
+                    help="class to include; repeat for several (default: public only)")
+    sh = csub.add_parser("show", help="print one decision row and its outcomes")
+    sh.add_argument("id", help="a decision id (dec-...)")
+    sh.add_argument("--allow-class", action="append", dest="allow_class", choices=classes,
+                    help="class whose context may be printed (default: public only)")
+
+
+def _decisions(a) -> int:
+    import json
+    from . import decisions as dmod
+    from .artifacts import index
+    from .artifacts.store import LocalArtifactStore
+    from .experiments import store as xstore
+    from .types import RepoClass
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 1
+    conn = db.connect(paths.db_path())
+    try:
+        allow = tuple(RepoClass(c) for c in (a.allow_class or ["public"]))
+        if a.dccmd == "export":
+            store = LocalArtifactStore()
+            try:
+                if not xstore._is_hex(a.commit, (40, 64)):
+                    raise ValueError("--commit must be 40 or 64 lower-case hex characters")
+                res = dmod.export_decisions(conn, store, decision_type=a.dtype, allow_classes=allow,
+                                            code_commit=a.commit)
+                cfg = store.put(dmod.canonical({"decision_type": a.dtype,
+                                                "allow_classes": [c.value for c in dmod._allowed_classes(allow)]}).encode("ascii"))
+                index.record(conn, store, cfg, kind="config", label=res.label, origin=dmod.EXPORT_ORIGIN)
+                exp = xstore.create(conn, kind="dataset", code_commit=a.commit, config_hash=cfg,
+                                    dataset_hash=res.dataset_hash)
+                xstore.link(conn, exp, "output", "decisions", res.decisions_hash)
+                xstore.link(conn, exp, "output", "outcomes", res.outcomes_hash)
+                xstore.append(conn, exp, "finished", {"exported": res.counts["exported"],
+                                                      "outcomes": res.counts["outcomes"]})
+            except (OSError, ValueError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            c = res.counts
+            print(f"dataset id: {res.dataset_hash}")
+            print(f"label: {res.label.value}")
+            print(f"counts: decisions_seen={c['decisions_seen']} exported={c['exported']} outcomes={c['outcomes']} "
+                  f"skipped_class_not_allowed={c['skipped_class_not_allowed']}")
+            print("rows_by_mode: " + " ".join(f"{k}={v}" for k, v in c["rows_by_mode"].items()))
+            print(f"ope_usable: {str(res.ope_usable).lower()}")
+            print(f"ledger experiment: {exp}")
+            return 0
+        try:
+            cur = conn.execute(f"SELECT {','.join(dmod.EXPORT_LOG_COLUMNS)} FROM decision_log WHERE id = ?", (a.id,))
+            found = cur.fetchone()
+        except Exception:
+            found = None
+        if found is None:
+            print(f"error: no such decision {a.id}", file=sys.stderr)
+            return 1
+        raw = dict(zip(dmod.EXPORT_LOG_COLUMNS, tuple(found)))
+        row = dmod._export_row(raw, dmod.EXPORT_LOG_COLUMNS)
+        if dmod._label(raw["label"]) not in {c.value for c in allow}:
+            row["context"] = None
+            row["context_artifact"] = None
+            row["context_hidden"] = True
+        outs = [dmod._export_row(dict(zip(dmod.EXPORT_OUTCOME_COLUMNS, tuple(o))), dmod.EXPORT_OUTCOME_COLUMNS)
+                for o in conn.execute(f"SELECT {','.join(dmod.EXPORT_OUTCOME_COLUMNS)} FROM decision_outcomes "
+                                      "WHERE decision_id = ? ORDER BY id", (a.id,)).fetchall()]
+        for k, v in row.items():
+            print(f"{k}: {v if isinstance(v, str) else dmod.canonical(v)}")
+        print(f"outcomes: {len(outs)}")
+        for o in outs:
+            print("  " + dmod.canonical(o))
+        if row.get("context_hidden"):
+            print(f"context: not shown (class {raw['label']} not allowed); state_hash {raw['state_hash']}")
+        return 0
+    finally:
+        conn.close()
+
+
+# -- hera exp (docs/EXPERIMENTS.md section 9, W2.4) -----------------------------------------------------
+def _exp_parser(sub) -> None:
+    from .experiments import store as xstore
+    ex = sub.add_parser("exp", help="the experiment ledger: list, show, lineage, promote, rollback")
+    esub = ex.add_subparsers(dest="ecmd", required=True)
+    el = esub.add_parser("list", help="experiments (`*` marks incumbents); with --target, its promotion history")
+    el.add_argument("--kind", choices=xstore.KINDS, help="only this kind")
+    el.add_argument("--target", help="a target such as adapter:<name>: print its decisions in order")
+    es = esub.add_parser("show", help="one experiment: links, evaluations, decisions, metrics, chain head")
+    es.add_argument("id")
+    ey = esub.add_parser("lineage", help="the chain from an experiment or artifact hash back to base model, "
+                                         "dataset, config and code commit")
+    ey.add_argument("key", metavar="HASH|ID")
+    ey.add_argument("--json", action="store_true", help="print the tree as JSON")
+    ep = esub.add_parser("promote", help="promote an experiment to be the incumbent of its target (exit 3 if refused)")
+    ep.add_argument("id")
+    ep.add_argument("--by", help="who decides: human:<name> (a rule: actor is never accepted here)")
+    ep.add_argument("--override", action="store_true", help="a human promotes a candidate the rule holds")
+    ep.add_argument("--note", help="short reason, stored with the decision")
+    er = esub.add_parser("rollback", help="restore an earlier incumbent of a target (exit 3 if refused)")
+    er.add_argument("target")
+    er.add_argument("--to", metavar="ID", help="experiment to restore (default: the previous incumbent)")
+    er.add_argument("--by", help="who decides: human:<name> (a rule: actor is never accepted here)")
+    er.add_argument("--note", help="short reason, stored with the decision")
+
+
+def _exp_status(xstore, conn, experiment_id: str) -> str:
+    row = conn.execute("SELECT type FROM experiment_events WHERE experiment_id=? AND type IN "
+                       "('started','finished','failed','censored') ORDER BY seq DESC LIMIT 1",
+                       (experiment_id,)).fetchone()
+    return row[0] if row else "created"
+
+
+def _exp_producers(conn, content_hash: str, exclude: str | None = None) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT experiment_id FROM experiment_artifacts WHERE role='output' AND hash=? "
+        "ORDER BY experiment_id", (content_hash,)) if r[0] != exclude]
+
+
+def _exp_artifact_node(conn, content_hash: str) -> dict:
+    row = conn.execute("SELECT kind, label FROM artifacts WHERE hash=?", (content_hash,)).fetchone()
+    return {"hash": content_hash, "kind": row[0] if row else None, "label": row[1] if row else None}
+
+
+def _exp_lineage_node(xstore, conn, experiment_id: str, depth: int, path: tuple) -> dict:
+    """One experiment with its parent chain and every hash it names, each followed back to the
+    experiments that output it; a hash nobody produced is a root. Depth is capped (section 8)."""
+    row = xstore.get(conn, experiment_id)
+    node: dict = {"experiment": experiment_id, "kind": row["kind"], "target": row["target"],
+                  "code_commit": row["code_commit"], "parent": row["parent"],
+                  "status": _exp_status(xstore, conn, experiment_id), "inputs": []}
+    if row["target"] is not None:
+        node["decisions"] = [{"id": d["id"], "action": d["action"], "experiment": d["experiment_id"],
+                              "actor": d["actor"]} for d in _exp_records().decisions(conn, row["target"])]
+    refs = [("base_model", row["base_model_hash"]), ("dataset", row["dataset_hash"]),
+            ("config", row["config_hash"]), ("heldout", row["heldout_hash"])]
+    refs += [(f"input:{lk['name']}", lk["hash"]) for lk in xstore.links(conn, experiment_id, "input")]
+    seen: set = set()
+    for role, h in refs:
+        if h is None or (role, h) in seen:
+            continue
+        seen.add((role, h))
+        item = {"role": role, **_exp_artifact_node(conn, h), "produced_by": []}
+        producers = _exp_producers(conn, h, exclude=experiment_id)
+        item["root"] = not producers
+        if depth < xstore.MAX_DEPTH:
+            for pid in producers:
+                if pid not in path:
+                    item["produced_by"].append(_exp_lineage_node(xstore, conn, pid, depth + 1, path + (pid,)))
+        node["inputs"].append(item)
+    if row["parent"] is not None and depth < xstore.MAX_DEPTH and row["parent"] not in path:
+        node["parent_node"] = _exp_lineage_node(xstore, conn, row["parent"], depth + 1, path + (row["parent"],))
+    return node
+
+
+def _exp_records():
+    from .experiments import records
+    return records
+
+
+def _exp_print_node(node: dict, indent: int) -> None:
+    pad = "  " * indent
+    print(f"{pad}experiment {node['experiment']} kind={node['kind']} target={node['target'] or '-'} "
+          f"status={node['status']}")
+    print(f"{pad}  code commit: {node['code_commit']}")
+    for d in node.get("decisions", []):
+        print(f"{pad}  decision #{d['id']}: {d['action']} {d['experiment']} by {d['actor']}")
+    for item in node["inputs"]:
+        print(f"{pad}  {item['role']}: {item['hash']} kind={item['kind']} label={item['label']}"
+              + (" (root)" if item["root"] else ""))
+        for sub in item["produced_by"]:
+            print(f"{pad}    produced by:")
+            _exp_print_node(sub, indent + 3)
+    if "parent_node" in node:
+        print(f"{pad}  parent:")
+        _exp_print_node(node["parent_node"], indent + 2)
+    elif node["parent"] is not None:
+        print(f"{pad}  parent: {node['parent']} (not expanded)")
+
+
+def _exp(a) -> int:
+    import json
+    import time
+    from .artifacts.store import LocalArtifactStore
+    from .experiments import store as xstore
+    records = _exp_records()
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        if a.ecmd == "list":
+            if a.target is not None:
+                rows = [d for d in records.decisions(conn, a.target)
+                        if a.kind is None or xstore.get(conn, d["experiment_id"])["kind"] == a.kind]
+                last = records.incumbent(conn, a.target)
+                print(f"promotion history of {a.target}: {len(rows)} decisions")
+                for i, d in enumerate(rows):
+                    mark = "*" if i == len(rows) - 1 and d["experiment_id"] == last and a.kind is None else " "
+                    print(f"{mark} #{d['id']} {d['action']} {d['experiment_id']} previous={d['previous_id'] or '-'} "
+                          f"by {d['actor']} overridden={d['overridden']}")
+                return 0
+            sql, args = "SELECT id, kind, target, created FROM experiments", ()
+            if a.kind is not None:
+                sql, args = sql + " WHERE kind=?", (a.kind,)
+            incumbents = {r[0] for r in conn.execute(
+                "SELECT d.experiment_id FROM decisions d WHERE d.id = (SELECT MAX(id) FROM decisions "
+                "WHERE target = d.target)")}
+            for r in conn.execute(sql + " ORDER BY created DESC, id", args).fetchall():
+                print(f"{'*' if r[0] in incumbents else ' '} {r[0]} {r[1]} {r[2] or '-'} "
+                      f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(r[3]))} {_exp_status(xstore, conn, r[0])}")
+            return 0
+        if a.ecmd == "show":
+            row = xstore.get(conn, a.id)
+            if row is None:
+                print(f"error: no such experiment {a.id}", file=sys.stderr)
+                return 1
+            for col in row.keys():
+                print(f"{col}: {row[col] if row[col] is not None else '-'}")
+            print(f"status: {_exp_status(xstore, conn, a.id)}")
+            if row["target"] is not None:
+                print(f"incumbent of target: {'yes' if records.incumbent(conn, row['target']) == a.id else 'no'}")
+            print("links:")
+            for lk in xstore.links(conn, a.id):
+                print(f"  {lk['role']} {lk['name']} {lk['hash']}")
+            print("contributions:")
+            for c in records.contributions(conn, a.id):
+                print(f"  #{c['id']} worker={c['worker_id']} role={c['role']} input={c['input_hash']} "
+                      f"output={c['output_hash'] or '-'}")
+            print("evaluations:")
+            for e in records.evaluations(conn, a.id):
+                print(f"  #{e['id']} {e['purpose']} task={e['task_id']} receipt={e['receipt_id']} "
+                      f"verdict={e['verdict'] or '-'}")
+            print("decisions:")
+            for d in conn.execute("SELECT * FROM decisions WHERE experiment_id=? ORDER BY id", (a.id,)):
+                print(f"  #{d['id']} {d['action']} {d['target']} by {d['actor']} overridden={d['overridden']}")
+            first: dict = {}
+            lastv: dict = {}
+            for ev in xstore.events(conn, a.id):
+                if ev["type"] == "metric":
+                    m = json.loads(ev["payload_json"])
+                    first.setdefault(m["name"], m["value"])
+                    lastv[m["name"]] = m["value"]
+            print("metrics:")
+            for name in sorted(first):
+                print(f"  {name}: first={first[name]} last={lastv[name]}")
+            ok, bad = xstore.verify(conn)
+            print(f"chain: {'ok' if ok else 'BROKEN' + (f' at seq {bad}' if bad is not None else '')}")
+            print(f"chain head: {xstore.head(conn)}")
+            return 0 if ok else 1
+        if a.ecmd == "lineage":
+            exp_ids = [a.key] if xstore.get(conn, a.key) is not None else (
+                _exp_producers(conn, a.key) if xstore._is_hash(a.key) else [])
+            if not exp_ids and not (xstore._is_hash(a.key) and conn.execute(
+                    "SELECT 1 FROM artifacts WHERE hash=?", (a.key,)).fetchone()):
+                print(f"error: no such experiment or artifact {a.key}", file=sys.stderr)
+                return 1
+            trees = [_exp_lineage_node(xstore, conn, e, 0, (e,)) for e in exp_ids]
+            if a.json:
+                print(json.dumps({"key": a.key, "artifact": _exp_artifact_node(conn, a.key)
+                                  if xstore._is_hash(a.key) else None, "experiments": trees},
+                                 indent=2, sort_keys=True))
+                return 0
+            if xstore._is_hash(a.key):
+                n = _exp_artifact_node(conn, a.key)
+                print(f"artifact {a.key} kind={n['kind']} label={n['label']}"
+                      + ("" if trees else " (root: no experiment produced it)"))
+            for t in trees:
+                _exp_print_node(t, 0)
+            return 0
+        # promote / rollback: only through records.add_decision, human actors only
+        action = "promote" if a.ecmd == "promote" else "rollback"
+        try:
+            if not isinstance(a.by, str) or not a.by.startswith("human:"):
+                raise xstore.LedgerError("refused: --by human:<name> is required (the CLI records only human decisions)")
+            kw = dict(actor=a.by, note=a.note, objects=LocalArtifactStore())
+            if action == "promote":
+                row = records.add_decision(conn, "promote", experiment_id=a.id, override=a.override, **kw)
+            else:
+                row = records.add_decision(conn, "rollback", target=a.target, experiment_id=a.to, **kw)
+        except (xstore.LedgerError, OSError) as exc:
+            print(f"refused: {str(exc).removeprefix('refused: ')}", file=sys.stderr)
+            return 3
+        res = json.loads(row["rule_result_json"])
+        print(f"recorded: {action} {row['experiment_id']} for {row['target']} by {row['actor']} "
+              f"(previous: {row['previous_id'] or '-'}, overridden: {row['overridden']})")
+        print(f"decide: {res.get('action', 'rollback_due=' + str(res.get('rollback_due')))}")
+        for reason in res.get("reasons", []):
+            print(f"  reason: {reason}")
+        print(f"thresholds: {row['thresholds_json']}")
+        return 0
+    finally:
+        conn.close()
+
+
+# -- hera tool (docs/TOOLS.md section 5, TP.3) ------------------------------------------------------------
+def _tool_parser(sub) -> None:
+    tl = sub.add_parser("tool", help="tool packs: draft, import, show, approve, reject, list")
+    tsub = tl.add_subparsers(dest="tlcmd", required=True)
+    td = tsub.add_parser("draft", help="print a draft pack (nothing is stored or approved); put options "
+                                       "before --argv, which takes the rest of the line")
+    td.add_argument("name")
+    td.add_argument("--url", help="print an http skeleton for this https URL; nothing is sent")
+    td.add_argument("--method", choices=("GET", "POST"), default="GET")
+    td.add_argument("--allow-unsandboxed", action="store_true",
+                    help="run the probe with NO network or filesystem isolation if no sandbox mechanism exists")
+    td.add_argument("--argv", nargs=argparse.REMAINDER, metavar="PROG [ARG ...]",
+                    help="probe PROG --help and --version in the sandbox, print a command draft")
+    ti = tsub.add_parser("import", help="store a pack file; print its hash and the approval screen")
+    ti.add_argument("file")
+    ts = tsub.add_parser("show", help="the approval screen of a stored pack")
+    ts.add_argument("hash", nargs="?", help="full hash or a unique prefix of at least 8 characters")
+    ts.add_argument("--name", help="the latest imported pack of this name")
+    ta = tsub.add_parser("approve", help="a person approves a stored pack")
+    ta.add_argument("hash")
+    ta.add_argument("--by", help="human:<name>")
+    ta.add_argument("--may-leave-machine", dest="leave", help="yes or no (no default; http needs yes)")
+    tr = tsub.add_parser("reject", help="a person rejects a stored pack")
+    tr.add_argument("hash")
+    tr.add_argument("--by", help="human:<name>")
+    tr.add_argument("--note", help="why (required)")
+    tlst = tsub.add_parser("list", help="stored packs: hash, name, kind, host, state, decider")
+    tlst.add_argument("--name")
+
+
+def _tool_clean(raw: bytes) -> str:
+    text = raw[:1500].decode("utf-8", "replace")
+    return "".join(ch if ch == "\n" or ch.isprintable() else "?" for ch in text)
+
+
+def _tool_probe(argv: list, allow_unsandboxed: bool) -> str:
+    """Run argv + --help and argv + --version in the sandbox, in an empty temporary directory."""
+    import dataclasses
+    import tempfile
+    from . import sandbox
+    base = sandbox.Limits()
+    parts = []
+    for flag in ("--help", "--version"):
+        with tempfile.TemporaryDirectory() as tmp:
+            limits = dataclasses.replace(base, wall_s=10)
+            try:
+                r = sandbox.run([*argv, flag], cwd=tmp, limits=limits, allow_unsandboxed=allow_unsandboxed)
+            except sandbox.SandboxUnavailable:
+                raise
+            except (ValueError, OSError):
+                parts.append(f"{flag}: the program could not be started")
+                continue
+        head = f"{flag}: exit code {r.returncode}" if r.returncode is not None else f"{flag}: timed out"
+        out = r.stdout + (b"\n" if r.stdout and r.stderr else b"") + r.stderr
+        parts.append(head + "\n" + _tool_clean(out))
+    return "\n".join(parts)
+
+
+def _tool_draft(a) -> int:
+    import json
+    import os
+    import sys as _sys
+    from . import sandbox
+    from .toolpacks import pack as P
+    if (a.url is None) == (not a.argv):
+        print("error: give exactly one of --argv PROG [ARG ...] or --url URL", file=sys.stderr)
+        return 2
+    try:
+        P._name(a.name)
+        q = json.dumps
+        head = [f"name = {q(a.name)}", f'kind = "{"http" if a.url else "command"}"', 'description = ""',
+                'usage = "Say what to pass and what comes back."', ""]
+        if a.url:
+            P.HttpSpec(method=a.method, url=a.url)
+            body = ["[http]", f"method = {q(a.method)}", f"url = {q(a.url)}", "params = []",
+                    "# key_env = \"EXAMPLE_API_KEY\"", "# key_header = \"Authorization\"", ""]
+            print("\n".join([*head, *body]).rstrip("\n"))
+            return 0
+        argv = list(a.argv)
+        P.CommandSpec(argv=argv, max_args=10, timeout_s=30)
+        if argv[0] == "{node}":
+            print("error: draft cannot probe {node}; write the pack by hand", file=sys.stderr)
+            return 2
+        real = [_sys.executable if argv[0] == "{python}" else argv[0], *argv[1:]]
+        probe = _tool_probe(real, a.allow_unsandboxed)
+    except sandbox.SandboxUnavailable:
+        print("error: no sandbox is available; pass --allow-unsandboxed to probe without isolation",
+              file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    lines = ["# Probe output (edit the description and usage below; delete these comments)."]
+    lines += [("# " + ln).rstrip() for ln in probe.split("\n")]
+    body = ["[command]", f"argv = {q(argv)}", "max_args = 10", "timeout_s = 30", "languages = []",
+            "readable_paths = []"]
+    print("\n".join([*lines, *head, *body]))
+    return 0
+
+
+def _tool_resolve(conn, tps, a) -> str | None:
+    name = getattr(a, "name", None)
+    if (a.hash is None) == (name is None):
+        print("error: give a hash or --name NAME", file=sys.stderr)
+        return None
+    if name is not None:
+        h = tps.latest_imported(conn, name)
+        if h is None:
+            print("error: no imported pack of that name", file=sys.stderr)
+        return h
+    if len(a.hash) == 64:
+        return a.hash
+    hits = [p.hash for p in tps.list_packs(conn) if len(a.hash) >= 8 and p.hash.startswith(a.hash)]
+    if len(hits) != 1:
+        print("error: no single stored pack matches that hash prefix", file=sys.stderr)
+        return None
+    return hits[0]
+
+
+def _tool_screen(conn, tps, P, h: str) -> str:
+    _, d = tps.state(conn, h)
+    return P.render(tps.get_pack(conn, h), d.to_pack_decision() if d else None)
+
+
+def _tool(a) -> int:
+    if a.tlcmd == "draft":
+        return _tool_draft(a)
+    from .toolpacks import pack as P
+    from .toolpacks import store as tps
+    conn = _open_db()
+    if conn is None:
+        return 2
+    try:
+        if a.tlcmd == "import":
+            try:
+                h = tps.import_pack(conn, P.load_pack(a.file))
+                print(f"hash: {h}")
+                print(_tool_screen(conn, tps, P, h))
+            except (ValueError, OSError, tps.PackCorrupt) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            return 0
+        if a.tlcmd == "list":
+            for sp in tps.list_packs(conn, a.name):
+                st, d = tps.state(conn, sp.hash)
+                print("  ".join([sp.hash[:12], sp.name, sp.kind, sp.host or "-",
+                                 {"none": "not approved"}.get(st, st), d.decider if d else "-"]))
+            return 0
+        h = _tool_resolve(conn, tps, a)
+        if h is None:
+            return 2
+        try:
+            if a.tlcmd == "show":
+                print(_tool_screen(conn, tps, P, h))
+                return 0
+            by = a.by if a.by is not None else ""
+            if a.tlcmd == "approve":
+                if a.leave not in ("yes", "no"):
+                    raise ValueError("--may-leave-machine: say yes or no (there is no default)")
+                tps.decide(conn, h, P.APPROVED, by, may_leave_machine=a.leave == "yes")
+            else:
+                if not a.note:
+                    raise ValueError("--note: a rejection needs a reason")
+                tps.decide(conn, h, P.REJECTED, by, note=a.note)
+            print(_tool_screen(conn, tps, P, h))
+            return 0
+        except (ValueError, tps.PackCorrupt) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    finally:
+        conn.close()

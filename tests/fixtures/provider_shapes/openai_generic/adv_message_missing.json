@@ -1,0 +1,33 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_message_missing",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body": {
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "malformed",
+  "had_reply": true,
+  "usage_reported": true,
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ]
+ }
+}

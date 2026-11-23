@@ -1,0 +1,19 @@
+{
+ "dialect": "mlx_lm",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "https://raw.githubusercontent.com/ml-explore/mlx-lm/main/mlx_lm/SERVER.md",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

@@ -1,0 +1,34 @@
+{
+ "dialect": "anthropic",
+ "case": "adv_content_is_a_string",
+ "provenance": "adversarial",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "msg_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "example-model",
+  "content": "not a list",
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+   "input_tokens": 20,
+   "output_tokens": 7
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "malformed",
+  "had_reply": true,
+  "usage_reported": true,
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ]
+ }
+}

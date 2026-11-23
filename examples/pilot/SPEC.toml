@@ -1,0 +1,90 @@
+# SPEC.toml for the toy task "toy-slugify": the requirements and the checks that decide PASS.
+# `hera checks freeze --spec SPEC.toml` reads this. File names in `file = ...` are relative to THIS
+# file's folder and must be inside it. Every requirement here must also be in SUMMARY.toml with
+# exactly the same id and text, character for character, or freeze refuses.
+
+# adapter = "pytest"      # optional; "pytest" is the default. "node" is for JavaScript/TypeScript repos.
+
+# ---- requirements -------------------------------------------------------------------------------------
+# id:   R-1, R-2 ... (letters R and a dash, then 1 to 4 digits)
+# text: one sentence a person can judge as true or false of the finished code.
+[[requirement]]
+id = "R-1"
+text = "slugify('Hello, World!') returns 'hello-world'"
+
+[[requirement]]
+id = "R-2"
+text = "Space/symbol runs become one hyphen, none at the ends"
+
+[[requirement]]
+id = "R-3"
+text = "slugify raises ValueError when no letter or digit is left"
+
+[[requirement]]
+id = "R-4"
+text = "word_count is unchanged"
+
+# ---- checks -------------------------------------------------------------------------------------------
+# id:           name of this check, unique, letters digits . _ -
+# requirements: which requirement(s) it covers. A requirement with no check is reported as uncovered.
+# visibility:   "visible" = the implementer model may see it. "hidden" = never shown to it.
+#               One file may hold checks of ONE visibility and ONE runner only.
+# file:         the check file. test_*.py for pytest, *.contract.toml for a contract check.
+# node:         pytest: the test function name (test_...). contract: the `node` name inside the file.
+# kind:         "new" (default) must FAIL before the change. "regression" must PASS before and after.
+# runner:       "pytest" (default) or "contract" (or "node" with adapter = "node").
+# author_role / author_model: optional bookkeeping; default to the visibility and "human".
+
+[[check]]
+id = "chk-r1-basic"
+requirements = ["R-1"]
+visibility = "visible"
+file = "test_slugify_visible.py"
+node = "test_basic"
+
+[[check]]
+id = "chk-r2-collapse"
+requirements = ["R-2"]
+visibility = "visible"
+file = "test_slugify_visible.py"
+node = "test_runs_collapse"
+
+[[check]]
+id = "chk-r3-empty"
+requirements = ["R-3"]
+visibility = "visible"
+file = "test_slugify_visible.py"
+node = "test_nothing_left_raises"
+
+[[check]]
+id = "chk-r4-word-count"
+requirements = ["R-4"]
+visibility = "visible"
+file = "test_word_count_unchanged.py"
+node = "test_word_count_unchanged"
+kind = "regression"
+
+# Hidden checks, as contract checks: one [[check]] per `node` of the contract file, none left out.
+[[check]]
+id = "hid-r1-digits"
+requirements = ["R-1"]
+visibility = "hidden"
+file = "slugify_hidden.contract.toml"
+node = "r1_digits_kept"
+runner = "contract"
+
+[[check]]
+id = "hid-r2-symbols"
+requirements = ["R-2"]
+visibility = "hidden"
+file = "slugify_hidden.contract.toml"
+node = "r2_symbols_between_words"
+runner = "contract"
+
+[[check]]
+id = "hid-r3-symbols-only"
+requirements = ["R-3"]
+visibility = "hidden"
+file = "slugify_hidden.contract.toml"
+node = "r3_symbols_only_raises"
+runner = "contract"

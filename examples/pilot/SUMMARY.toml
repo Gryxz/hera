@@ -1,0 +1,72 @@
+# SUMMARY.toml: the one screen a PERSON reads and approves before any check is frozen.
+# `hera summary import SUMMARY.toml` prints it. Edit the file and import again to change anything:
+# new content is a new hash and needs a new approval. Unknown keys are refused. At most 64 KB.
+# Every text is ONE printable line of at most 200 characters.
+
+# task: the task id you will use in every command (letters, digits, . _ -, at most 64, no leading dot).
+task = "toy-slugify"
+
+# outcomes (1 to 5): what should be true for a user when this is done, in everyday words.
+outcomes = [
+  "A piece of text can be turned into a clean web-address-style slug",
+]
+
+# constraints (up to 5): things that must stay as they are.
+constraints = [
+  "word_count keeps working exactly as before",
+]
+
+# assumptions (up to 5, riskiest first): what you decided without asking anyone.
+assumptions = [
+  "Only a-z and 0-9 count as letters and digits; accents count as symbols",
+]
+
+# not_verifiable (up to 5): things you care about that no automatic check can judge.
+not_verifiable = [
+  "Whether the code is easy to read",
+]
+
+# out_of_scope (up to 3): things nobody should do in this task.
+out_of_scope = [
+  "A command-line interface, packaging or documentation changes",
+]
+
+# behaviour (up to 6): examples, as given (input or action) and expect (what is seen).
+[[behaviour]]
+given = "slugify('Hello, World!')"
+expect = "'hello-world'"
+
+[[behaviour]]
+given = "slugify('?!?')"
+expect = "ValueError"
+
+# questions (up to 3): open points. Each needs an `answer` before approval is allowed.
+[[questions]]
+q = "Should accented letters be kept?"
+answer = "No, they count as symbols for now"
+
+# requirements (1 to 6): MUST equal SPEC.toml's [[requirement]] tables exactly (same id, same text).
+#   confidence: how sure you are that the checks will really test it: "high", "medium" or "low".
+#   outcome:    optional number of the outcome above (counting from 1) that it serves.
+[[requirements]]
+id = "R-1"
+text = "slugify('Hello, World!') returns 'hello-world'"
+confidence = "high"
+outcome = 1
+
+[[requirements]]
+id = "R-2"
+text = "Space/symbol runs become one hyphen, none at the ends"
+confidence = "high"
+outcome = 1
+
+[[requirements]]
+id = "R-3"
+text = "slugify raises ValueError when no letter or digit is left"
+confidence = "high"
+outcome = 1
+
+[[requirements]]
+id = "R-4"
+text = "word_count is unchanged"
+confidence = "medium"

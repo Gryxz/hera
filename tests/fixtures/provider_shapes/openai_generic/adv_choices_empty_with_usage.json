@@ -1,0 +1,28 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_choices_empty_with_usage",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body": {
+  "choices": [],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "no_reply",
+  "had_reply": true,
+  "usage_reported": true,
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ]
+ }
+}

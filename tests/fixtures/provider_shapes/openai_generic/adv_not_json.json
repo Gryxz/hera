@@ -1,0 +1,22 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_not_json",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body_text": "not json at all",
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "not_json",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}

@@ -1,0 +1,20 @@
+{
+ "dialect": "llamacpp",
+ "case": "error_context_length",
+ "provenance": "from-documented-fields",
+ "source": "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md, .../docs/function-calling.md",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 400,
+ "body": {
+  "error": {
+   "message": "This model's maximum context length is exceeded",
+   "type": "invalid_request_error",
+   "code": "context_length_exceeded"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "context_length"
+ }
+}

@@ -1,0 +1,50 @@
+{
+ "dialect": "anthropic",
+ "case": "no_argument_tool_call",
+ "provenance": "from-documented-fields",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "msg_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "example-model",
+  "content": [
+   {
+    "type": "tool_use",
+    "name": "list_files",
+    "input": {},
+    "id": "toolu_01"
+   }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {
+   "input_tokens": 20,
+   "output_tokens": 7
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "",
+  "end_reason": "tool_calls",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [
+   {
+    "name": "list_files",
+    "arguments": {}
+   }
+  ],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

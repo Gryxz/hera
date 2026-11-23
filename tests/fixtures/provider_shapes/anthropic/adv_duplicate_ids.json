@@ -1,0 +1,64 @@
+{
+ "dialect": "anthropic",
+ "case": "adv_duplicate_ids",
+ "provenance": "adversarial",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "msg_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "example-model",
+  "content": [
+   {
+    "type": "tool_use",
+    "name": "read_file",
+    "input": {
+     "path": "a"
+    },
+    "id": "t1"
+   },
+   {
+    "type": "tool_use",
+    "name": "list_files",
+    "input": {},
+    "id": "t1"
+   }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {
+   "input_tokens": 20,
+   "output_tokens": 7
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "",
+  "end_reason": "tool_calls",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [
+   {
+    "name": "read_file",
+    "arguments": {
+     "path": "a"
+    }
+   },
+   {
+    "name": "list_files",
+    "arguments": {}
+   }
+  ],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

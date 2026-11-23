@@ -1,0 +1,19 @@
+{
+ "dialect": "openrouter",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "https://openrouter.ai/docs/api-reference/overview, .../api-reference/errors, .../guides/best-practices/reasoning-tokens",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

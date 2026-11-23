@@ -1,0 +1,45 @@
+{
+ "dialect": "together",
+ "case": "plain",
+ "provenance": "from-documented-fields",
+ "source": "https://docs.together.ai/reference/chat-completions-1",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "ready"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "ready",
+  "end_reason": "stop",
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

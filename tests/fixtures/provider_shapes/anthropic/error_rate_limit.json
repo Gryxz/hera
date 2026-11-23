@@ -1,0 +1,20 @@
+{
+ "dialect": "anthropic",
+ "case": "error_rate_limit",
+ "provenance": "from-documented-fields",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 429,
+ "body": {
+  "type": "error",
+  "error": {
+   "type": "rate_limit_error",
+   "message": "x"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "rate_limit"
+ }
+}

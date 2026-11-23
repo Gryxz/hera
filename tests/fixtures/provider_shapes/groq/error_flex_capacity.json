@@ -1,0 +1,19 @@
+{
+ "dialect": "groq",
+ "case": "error_flex_capacity",
+ "provenance": "from-documented-fields",
+ "source": "https://console.groq.com/docs/openai, .../docs/reasoning, .../docs/errors, .../docs/api-reference",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 498,
+ "body": {
+  "error": {
+   "message": "capacity",
+   "type": "service_unavailable"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "rate_limit"
+ }
+}

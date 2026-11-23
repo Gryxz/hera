@@ -1,0 +1,129 @@
+# Copy to <HERA_HOME>/hera.toml (default HERA_HOME is ~/.hera). Never commit the real file.
+
+[budget]                       # first values; tune after the pilot
+per_task_usd = 3.00
+per_day_usd = 4.00
+per_month_usd = 45.00
+month_reserve_fraction = 0.10  # held back for disputes and escalations
+strong_tier_max_share = 0.35
+
+[prices]                       # USD per million tokens; dated so a stale table is visible
+as_of = "2026-11-14"
+
+[prices.tiers.cheap]
+input = 0.10
+output = 0.50
+cache_read = 0.01
+cache_write = 0.125
+
+[prices.tiers.default]
+input = 2.00
+output = 10.00
+cache_read = 0.10
+cache_write = 2.50
+
+[prices.tiers.strong]
+input = 8.00
+output = 40.00
+cache_read = 0.20
+cache_write = 10.00
+
+[prices.tiers.local]
+input = 0.0
+output = 0.0
+cache_read = 0.0
+cache_write = 0.0
+
+[recovery]                     # hard limits of the recovery ladder (the defaults); see docs/AGENT.md
+max_retries = 2                # retries of one candidate in the same conversation
+max_candidates_per_tier = 2    # fresh candidates per tier
+max_turns = 30                 # model turns in one attempt
+max_tokens = 4096              # per model reply
+
+[models]                       # fill in the exact dated model identifiers you use
+cheap = ""
+default = ""
+strong = ""
+local = "mlx-community/Qwen3.5-9B-OptiQ-4bit"
+
+[local_model]
+host_memory_limit_gb = 9.0
+max_context_tokens = 12000
+enable_thinking = false        # the model thinks by default; off for short local contexts
+# Supervised local model host (docs/MODELHOST.md). Without `command` nothing is started by HERA.
+# command = ["/path/to/your/model-server", "--port", "{port}", "--context", "{context}"]
+# port = 8091                  # a provider of tier "local" at http://127.0.0.1:8091/... uses the host
+# fixed_overhead_gb = 8.0      # peak memory = overhead + kv_kb_per_token x context tokens
+# kv_kb_per_token = 81
+# min_context_tokens = 2048
+# reserve_gb = 0.5
+# idle_evict_seconds = 60
+# evict_before_sandbox = true
+# startup_timeout_s = 60
+# health_timeout_s = 2
+# health_failures_to_restart = 3
+# max_restarts = 3
+# restart_window_s = 600
+#
+# Runtime ports (docs/MODELHOST.md, "Runtime ports"): instead of a raw `command`, name the runtime and
+# HERA builds the command, the readiness probe and the thinking-off setting from a recorded port.
+# Not together with `command`. Nothing here has been run against a real runtime yet: run
+# `hera host runtimes`, then `hera host check`, on each machine.
+# runtime = "mlx"              # mlx | llama.cpp | ollama | vllm | external | auto
+# model = "mlx-community/Qwen3.5-9B-OptiQ-4bit"   # llama.cpp: the path of a local .gguf file (never downloaded)
+# model_format = "mlx"         # mlx | gguf | hf | ollama | auto
+# model_thinks = true          # a runtime that cannot turn thinking off is refused for a model that thinks
+# host = "127.0.0.1"           # the only value accepted
+# [local_model.runtimes."llama.cpp"]     # optional per-port overrides (the port name is quoted)
+# executable = "/opt/llama.cpp/build/bin/llama-server"
+# extra_args = ["-ngl", "99"]            # --host, --port and --uds are refused here
+
+# ---- model providers ---------------------------------------------------------------------------
+# One section per provider. The API key is NEVER written here: `key_env` is the NAME of an
+# environment variable that holds it. A provider whose variable is unset (or whose model is empty)
+# is left out; `hera providers list` shows why. Test one with `hera providers check <name>`.
+[providers.default]
+kind = "anthropic"            # anthropic | openai_compat | grok
+url = "https://api.anthropic.com/v1/messages"
+model = ""                    # exact dated model id
+key_env = "ANTHROPIC_API_KEY" # name of the environment variable; the key itself is never in a file
+tier = "default"              # must have a price under [prices.tiers]
+extra_headers = { "anthropic-version" = "2023-06-01" }
+# dialect = "anthropic"       # optional: how this server speaks (see docs/PROVIDERS.md "Dialects"); left out
+#                             # means the default for the kind, byte for byte what HERA always sent.
+#                             # Names: openai openai_generic anthropic grok openrouter gemini deepseek
+#                             # mistral groq together llamacpp ollama vllm mlx_lm. Every dialect is built
+#                             # from documentation and has never been run against the real service:
+#                             # try `hera providers check <name> --full` before a real task.
+
+# Optional extra roles the ladder uses by NAME: `default_alt` (a second default-tier provider for a
+# fresh candidate after OVERFIT or TAMPER) and `strong` (diagnosis and escalation; tier "strong").
+# [providers.default_alt]
+# [providers.strong]
+
+# An OpenAI-compatible endpoint on this machine (llama-server and similar): loopback only, tier
+# "local" (free, exempt from spending caps), no key.
+# [providers.local-llm]
+# kind = "openai_compat"
+# dialect = "llamacpp"        # or ollama / vllm / mlx_lm
+# url = "http://127.0.0.1:8080/v1/chat/completions"
+# model = "your-local-model"
+# local = true
+# tier = "local"
+
+# xAI Grok (OpenAI-compatible; url defaults to https://api.x.ai/v1/chat/completions).
+# An OpenAI-compatible vendor: name its dialect (a real OpenAI reasoning model rejects max_tokens;
+# the "openai" dialect sends max_completion_tokens instead).
+# [providers.cheap-openrouter]
+# kind = "openai_compat"
+# dialect = "openrouter"
+# url = "https://openrouter.ai/api/v1/chat/completions"
+# model = ""
+# key_env = "OPENROUTER_API_KEY"
+# tier = "cheap"
+
+# [providers.grok]
+# kind = "grok"
+# model = ""
+# key_env = "XAI_API_KEY"
+# tier = "cheap"

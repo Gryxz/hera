@@ -1,0 +1,20 @@
+{
+ "dialect": "openai_generic",
+ "case": "error_rate_limit",
+ "provenance": "from-documented-fields",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 429,
+ "body": {
+  "error": {
+   "message": "slow down",
+   "type": "rate_limit_error",
+   "code": "rate_limit_exceeded"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "rate_limit"
+ }
+}

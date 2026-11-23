@@ -1,0 +1,21 @@
+{
+ "dialect": "anthropic",
+ "case": "error_overloaded",
+ "provenance": "documented-example",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 529,
+ "body": {
+  "type": "error",
+  "error": {
+   "type": "overloaded_error",
+   "message": "Overloaded"
+  },
+  "request_id": "req_x"
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "overloaded"
+ }
+}

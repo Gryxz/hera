@@ -1,0 +1,20 @@
+{
+ "dialect": "vllm",
+ "case": "error_rate_limit",
+ "provenance": "from-documented-fields",
+ "source": "https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html, .../features/reasoning_outputs.html",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 429,
+ "body": {
+  "error": {
+   "message": "slow down",
+   "type": "rate_limit_error",
+   "code": "rate_limit_exceeded"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "rate_limit"
+ }
+}

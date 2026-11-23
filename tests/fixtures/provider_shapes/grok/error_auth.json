@@ -1,0 +1,19 @@
+{
+ "dialect": "grok",
+ "case": "error_auth",
+ "provenance": "from-documented-fields",
+ "source": "https://docs.x.ai/docs/guides/reasoning, .../guides/function-calling, .../api-reference",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 401,
+ "body": {
+  "error": {
+   "message": "bad key",
+   "type": "authentication_error"
+  }
+ },
+ "expect": {
+  "kind": "http_error",
+  "error_kind": "auth"
+ }
+}

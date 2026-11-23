@@ -1,0 +1,42 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_tool_calls_is_a_string",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "resp-0001",
+  "object": "chat.completion",
+  "model": "example-model",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": "oops"
+    },
+    "finish_reason": "tool_calls"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 7,
+   "total_tokens": 27
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "malformed",
+  "had_reply": true,
+  "usage_reported": true,
+  "usage": [
+   20,
+   7,
+   0,
+   0
+  ]
+ }
+}

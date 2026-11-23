@@ -1,0 +1,141 @@
+"""Artifact garbage collection (docs/ARTIFACTS.md section 8).
+
+``plan()`` only reads. ``apply()`` deletes the candidates ``plan()`` found: the index row first, in its
+own transaction (a foreign-key or trigger refusal skips that candidate), then the file.
+
+Roots, never removed: pinned artifacts; artifacts named by any ``index.REFERENCING_TABLES`` column; any
+object or ``*.tmp`` / ``*.part`` file whose mtime is younger than the grace period; and every member
+of a root tree, recursively through members that are themselves manifests.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import stat
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import index, manifest
+from .store import LocalArtifactStore
+
+GRACE_SECONDS = 24 * 3600
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_HEX62 = re.compile(r"[0-9a-f]{62}")
+
+
+@dataclass
+class Candidate:
+    kind: str                 # "indexed" | "unindexed" | "temp"
+    ident: str                # hash, or the file name for a temp file
+    path: Path
+    size: int
+
+
+@dataclass
+class Plan:
+    candidates: list[Candidate] = field(default_factory=list)
+    kept_roots: int = 0
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(c.size for c in self.candidates)
+
+
+def _referenced(conn: sqlite3.Connection) -> set[str]:
+    out: set[str] = set()
+    for table, column in index.REFERENCING_TABLES:
+        if not (_NAME.fullmatch(table) and _NAME.fullmatch(column)):
+            raise ValueError(f"bad REFERENCING_TABLES entry: {(table, column)!r}")
+        # an unreadable table raises: gc must not run with an incomplete root set
+        for (h,) in conn.execute(f'SELECT DISTINCT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL'):
+            out.add(h)
+    return out
+
+
+def _members(store: LocalArtifactStore, h: str) -> list[str]:
+    """Member identifiers if ``h`` is a stored tree manifest, else []. Reads the object without re-hashing."""
+    try:
+        path = store.object_path(h)
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > manifest.MAX_MANIFEST_BYTES:
+            return []
+        data = path.read_bytes()
+    except (OSError, ValueError):
+        return []
+    if b"hera-tree/" not in data:
+        return []
+    try:
+        return [e["sha256"] for e in manifest.parse_manifest(data)]
+    except manifest.TreeError:
+        return []
+
+
+def _objects(store: LocalArtifactStore):
+    """(hash, path, lstat) of every regular object file on disk."""
+    for fan in sorted(store.objects_dir.iterdir()):
+        if len(fan.name) != 2 or not fan.is_dir() or fan.is_symlink():
+            continue
+        for f in sorted(fan.iterdir()):
+            if _HEX62.fullmatch(f.name):
+                st = os.lstat(f)
+                if stat.S_ISREG(st.st_mode):
+                    yield fan.name + f.name, f, st
+
+
+def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | None = None,
+         grace: float = GRACE_SECONDS) -> Plan:
+    now = time.time() if now is None else now
+    on_disk = {h: (p, st) for h, p, st in _objects(store)}
+    indexed = {r[0]: r[1] for r in conn.execute("SELECT hash, size FROM artifacts")}
+    roots = {r[0] for r in conn.execute("SELECT DISTINCT hash FROM artifact_pins")}
+    roots |= _referenced(conn)
+    roots |= {h for h, (_, st) in on_disk.items() if now - st.st_mtime < grace}
+    stack = list(roots)
+    while stack:
+        for m in _members(store, stack.pop()):
+            if m not in roots:
+                roots.add(m)
+                stack.append(m)
+    result = Plan(kept_roots=len(roots))
+    for h in sorted(set(indexed) | set(on_disk)):
+        if h in roots:
+            continue
+        if h in on_disk:
+            path, st = on_disk[h]
+            result.candidates.append(Candidate("indexed" if h in indexed else "unindexed", h, path, st.st_size))
+        else:   # indexed, file already gone: drop the stale row
+            result.candidates.append(Candidate("indexed", h, store.object_path(h), indexed[h]))
+    for f in sorted(store.tmp_dir.iterdir()):
+        if f.suffix not in (".tmp", ".part"):
+            continue
+        st = os.lstat(f)
+        if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= grace:
+            result.candidates.append(Candidate("temp", f.name, f, st.st_size))
+    return result
+
+
+def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
+    """Delete the planned candidates; return (removed, skipped with reason)."""
+    removed, skipped = [], []
+    for c in plan_.candidates:
+        if c.kind == "indexed":
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM artifacts WHERE hash=?", (c.ident,))
+                conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                skipped.append((c, str(exc)))
+                continue
+        try:
+            os.unlink(c.path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            skipped.append((c, str(exc)))
+            continue
+        removed.append(c)
+    return removed, skipped

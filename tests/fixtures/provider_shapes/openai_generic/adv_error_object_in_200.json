@@ -1,0 +1,27 @@
+{
+ "dialect": "openai_generic",
+ "case": "adv_error_object_in_200",
+ "provenance": "adversarial",
+ "source": "(none: this is HERA's historical behaviour, not a vendor)",
+ "checked": "not tied to a vendor",
+ "note": "",
+ "status": 200,
+ "body": {
+  "error": {
+   "message": "x",
+   "code": 500
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "error_body",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}

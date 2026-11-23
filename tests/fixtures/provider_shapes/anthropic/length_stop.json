@@ -1,0 +1,43 @@
+{
+ "dialect": "anthropic",
+ "case": "length_stop",
+ "provenance": "from-documented-fields",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "id": "msg_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "example-model",
+  "content": [
+   {
+    "type": "text",
+    "text": "The answer begins and"
+   }
+  ],
+  "stop_reason": "max_tokens",
+  "stop_sequence": null,
+  "usage": {
+   "input_tokens": 20,
+   "output_tokens": 8
+  }
+ },
+ "expect": {
+  "kind": "reply",
+  "text": "The answer begins and",
+  "end_reason": "length",
+  "usage": [
+   20,
+   8,
+   0,
+   0
+  ],
+  "usage_reported": true,
+  "reasoning_seen": false,
+  "calls": [],
+  "invalid_calls": 0,
+  "unusable": ""
+ }
+}

@@ -1,0 +1,117 @@
+"""W3b.2: `hera dataset build/show` and its ledger record. All data here is invented."""
+import json
+
+import pytest
+
+from hera import cli, paths
+from hera.artifacts.store import LocalArtifactStore
+from hera.experiments import store as xs
+from hera.store import db
+
+COMMIT = "a" * 40
+
+
+@pytest.fixture
+def home(hera_home):
+    assert cli.main(["init"]) == 0
+    return hera_home
+
+
+def _attempt(conn, task, repo, cls):
+    conn.execute("INSERT OR IGNORE INTO repo_policy(repo_id,class,set_at) VALUES(?,?,1)", (repo, cls))
+    conn.execute("INSERT INTO tasks(id,repo_id,objective,status,created_at,updated_at)"
+                 " VALUES(?,?,'invented objective','new',1,1)", (task, repo))
+    aid = f"{task}-a1"
+    conn.execute("INSERT INTO attempts(id,task_id,seq,status,tier,provider,model_id) VALUES(?,?,1,'submitted',"
+                 "'default','prov-x','model-x')", (aid, task))
+    conn.execute("INSERT INTO turns(attempt_id,seq,request_sha256,reply_json) VALUES(?,1,'s1',?)",
+                 (aid, json.dumps({"text": "done", "calls": []})))
+    cs, rid = f"cs-{aid}", f"rc-{aid}"
+    conn.execute("INSERT INTO checksets(hash,task_id,runner_cmd,manifest_json,frozen_at) VALUES(?,?,'run','{}',1)",
+                 (cs, task))
+    conn.execute("INSERT INTO receipts(id,task_id,candidate_commit,checkset_hash,receipt_json,created_at)"
+                 " VALUES(?,?,'c0ffee',?,?,1)", (rid, task, cs, json.dumps({"evidence": {"in_process_only": []}})))
+    conn.execute("INSERT INTO verdicts(receipt_id,verdict,reasons_json) VALUES(?,'PASS','[]')", (rid,))
+    conn.execute("INSERT INTO task_events(task_id,seq,at,kind,detail_json) VALUES(?,1,1,'verified',?)",
+                 (task, json.dumps({"attempt": 1, "receipt_id": rid, "verdict": "PASS"})))
+
+
+@pytest.fixture
+def seeded(home):
+    conn = db.connect(paths.db_path())
+    for i in range(6):
+        _attempt(conn, f"t-pub-{i}", "repo-pub", "public")
+    _attempt(conn, "t-pers", "repo-pers", "personal")
+    conn.commit()
+    conn.close()
+    return home
+
+
+def build(capsys, *args):
+    code = cli.main(["dataset", "build", "--commit", COMMIT, *args])
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def field(out, name):
+    return next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith(name + ":"))
+
+
+def ledger():
+    conn = db.connect(paths.db_path())
+    rows = conn.execute("SELECT id FROM experiments ORDER BY created, id").fetchall()
+    return conn, [r[0] for r in rows]
+
+
+def test_build_prints_and_records_one_ledger_entry(seeded, capsys):
+    code, out, _ = build(capsys, "--heldout-fraction", "0.5")
+    assert code == 0
+    ds_id, held = field(out, "dataset id"), field(out, "heldout_hash")
+    assert len(ds_id) == 64 and len(held) == 64 and "exported=6" in out
+    conn, ids = ledger()
+    assert len(ids) == 1
+    row = xs.get(conn, ids[0])
+    assert (row["kind"], row["dataset_hash"], row["heldout_hash"], row["code_commit"]) == (
+        "dataset", ds_id, held, COMMIT)
+    cfg = json.loads(LocalArtifactStore().get(row["config_hash"]))
+    assert cfg["allow_classes"] == ["public"] and cfg["heldout_fraction"] == 0.5
+    assert {l["name"] for l in xs.links(conn, ids[0], "output")} == {"train-split", "heldout", "heldout-tasks"}
+    assert [e["type"] for e in xs.events(conn, ids[0])] == ["created", "linked", "linked", "linked", "finished"]
+    assert xs.verify(conn) == (True, None)
+
+
+def test_second_build_same_id_new_record(seeded, capsys):
+    a = build(capsys)[1]
+    b = build(capsys)[1]
+    assert field(a, "dataset id") == field(b, "dataset id")
+    conn, ids = ledger()
+    assert len(ids) == 2
+    assert {xs.get(conn, i)["dataset_hash"] for i in ids} == {field(a, "dataset id")}
+    assert all(len(xs.events(conn, i)) == 5 for i in ids)
+
+
+def test_non_public_only_with_allow_class(seeded, capsys):
+    plain = build(capsys)[1]
+    assert "exported=6" in plain and "class_not_allowed=1" in plain
+    both = build(capsys, "--allow-class", "public", "--allow-class", "personal")[1]
+    assert "exported=7" in both and field(both, "label") == "personal"
+    assert field(both, "dataset id") != field(plain, "dataset id")
+
+
+def test_show_prints_counts_and_filters(seeded, capsys):
+    out = build(capsys, "--heldout-fraction", "0.5")[1]
+    ds_id = field(out, "dataset id")
+    assert cli.main(["dataset", "show", ds_id]) == 0
+    shown = capsys.readouterr().out
+    assert "exported=6" in shown and "heldout_fraction=0.5" in shown and "allow_classes=public" in shown
+    assert f"code commit: {COMMIT}" in shown and "ledger builds: 1" in shown
+    assert field(shown, "heldout_hash") == field(out, "heldout_hash")
+
+
+def test_show_unknown_id_and_bad_inputs(seeded, capsys):
+    assert cli.main(["dataset", "show", "0" * 64]) == 1
+    assert "no such dataset" in capsys.readouterr().err
+    assert build(capsys, "--heldout-fraction", "2")[0] == 1
+    assert cli.main(["dataset", "build", "--commit", "main"]) == 1
+    capsys.readouterr()
+    assert ledger()[1] == []

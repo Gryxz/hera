@@ -1,0 +1,28 @@
+{
+ "dialect": "anthropic",
+ "case": "adv_error_object_in_200",
+ "provenance": "adversarial",
+ "source": "https://platform.claude.com/docs/en/api/messages, .../api/errors, .../api/versioning",
+ "checked": "2026-11-18",
+ "note": "",
+ "status": 200,
+ "body": {
+  "type": "error",
+  "error": {
+   "type": "overloaded_error",
+   "message": "x"
+  }
+ },
+ "expect": {
+  "kind": "rejected",
+  "error_kind": "error_body",
+  "had_reply": false,
+  "usage_reported": false,
+  "usage": [
+   0,
+   0,
+   0,
+   0
+  ]
+ }
+}
