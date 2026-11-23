@@ -34,6 +34,18 @@ def artifacts_dir() -> Path:
     return hera_home() / "artifacts"
 
 
+def certs_dir() -> Path:
+    """This computer's DHCA client certificate and key (coordinator.crt, coordinator.key); the key
+    must be readable by its owner only."""
+    return hera_home() / "certs"
+
+
+def dhca_staging_dir() -> Path:
+    """Worker outputs downloaded by the DHCA dispatcher, one folder per job, until the result is accepted
+    (then copied into the artifact store and indexed) or rejected (then deleted)."""
+    return hera_home() / "dhca-staging"
+
+
 def ensure_layout() -> Path:
     home = hera_home()
     for p in (home, policy_dir(), checks_dir(), artifacts_dir(), artifacts_dir() / "sha256",

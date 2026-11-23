@@ -15,7 +15,10 @@ Authority stays outside this module:
   it); nothing reads a mode from config, environment, ``state``, ``Advice`` or model output;
 - this package imports nothing from ``privacy/``, ``oracle/``, ``experiments/promotion``,
   ``providers/``, ``modelhost`` or ``runtimes``; a non-rules backend reaches a model only through
-  ``InferenceBackend`` (``InferenceDecisionBackend`` below).
+  ``InferenceBackend`` (``InferenceDecisionBackend`` below);
+- from the ledger it imports only ``experiments.read`` (``incumbent``, ``usable``), which imports
+  ``experiments.store`` only: no import chain from this package names ``experiments.records`` (the
+  ``add_decision`` recorder) or ``experiments.promotion`` (SEC.1b, tests/test_authority_isolation.py).
 
 Pure functions (``check``, ``propensities``, ``draw``, ``decision_id``, ``state_bytes``,
 ``cache_key``, ``parse_policy``, ``probs_from_ppm``, ``probs_from_floats``, ``advice_record``) read
@@ -40,7 +43,7 @@ from fractions import Fraction
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
-from ..experiments import records
+from ..experiments import read
 from ..interfaces import Advice, Question
 from . import rules
 from .rules import ACTING_MODES, MODES, RULES, rules_policy_id
@@ -199,7 +202,7 @@ def load_policy(conn: sqlite3.Connection, objects, question: Question, *, key: b
     """The policy of ``question.decision_type``, read from the ledger only.
 
     The incumbent experiment of ``routing:decide.<decision_type>`` must have exactly one output
-    link named ``policy.json`` that ``records.usable`` accepts (incumbent and a passed held-out
+    link named ``policy.json`` that ``read.usable`` accepts (incumbent and a passed held-out
     evaluation); its experiment id is the ``policy_id``. No incumbent → ``rules``. Anything else
     uncertain (unreadable or invalid file, version or type mismatch, a mode the decision type or
     ``role`` may not run in, an acting mode without a draw ``key``) → ``rules`` with
@@ -210,7 +213,7 @@ def load_policy(conn: sqlite3.Connection, objects, question: Question, *, key: b
     if role is not None and type(role) is not str:
         raise TypeError("role must be a string or None")
     try:
-        exp_id = records.incumbent(conn, policy_target(question.decision_type))
+        exp_id = read.incumbent(conn, policy_target(question.decision_type))
     except sqlite3.Error:
         return rules_policy(question, "policy_unreadable", role=role)
     if exp_id is None:
@@ -227,7 +230,7 @@ def _ledger_policy(conn, objects, question: Question, exp_id: str, key, role) ->
         (exp_id, POLICY_LINK))]
     if len(hashes) != 1:
         raise PolicyUnreadable("the incumbent has no single policy.json output")
-    if objects is None or not records.usable(conn, hashes[0], "decide", exp_id, objects=objects):
+    if objects is None or not read.usable(conn, hashes[0], "decide", exp_id, objects=objects):
         raise PolicyUnreadable("the policy file is not usable")
     doc = parse_policy(objects.get(hashes[0]))
     if doc["decision_type"] != question.decision_type or doc["question_version"] != question.version:

@@ -512,8 +512,9 @@ def _persist(conn, receipt, receipt_id, env_hash, stored, v, reasons, attributio
                              " VALUES (?,?,?,?,?)",
                              (receipt_id, rec.label.value, rec.confidence, rec.rule,
                               json.dumps(rec.evidence, sort_keys=True)))
-        mint_receipt_labels(conn)
-        checkstore.mint_hidden_check_labels(conn)
+        # scoped to this receipt, in this transaction; the full rescan is checkstore.backfill_never_leaving,
+        # which a verdict write never calls
+        mint_receipt_labels(conn, receipt_id)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -525,22 +526,27 @@ def _persist(conn, receipt, receipt_id, env_hash, stored, v, reasons, attributio
 RECEIPT_LABEL_PREFIX = "receipt:"
 
 
-def mint_receipt_labels(conn: sqlite3.Connection) -> None:
+def mint_receipt_labels(conn: sqlite3.Connection, receipt_id: str | None = None) -> None:
     """Write a sensitive ``receipt:<id>`` label row (content hash = SHA-256 of the stored
-    ``receipt_json`` as UTF-8, no findings, no parents) for every stored receipt that has none or
-    has a looser one, so anything labelled as derived from a receipt is refused by the gateway and
-    by transfer. Covers every receipt, so it also backfills receipts stored before labels were
-    minted; idempotent (a row already sensitive is left as it is). Runs in the caller's transaction
+    ``receipt_json`` as UTF-8, no findings, no parents) for a stored receipt that has none, has a
+    looser one, or has a stale content hash, so anything labelled as derived from a receipt is
+    refused by the gateway and by transfer. With ``receipt_id`` it looks at that receipt only; with
+    none it covers every receipt (the backfill). Idempotent. Runs in the caller's transaction
     (``_persist`` calls it inside its own). The ids never start with ``artifact:``, so the labels
     mirror triggers do not apply to them."""
-    rows = conn.execute(
-        "SELECT r.id, r.receipt_json FROM receipts r LEFT JOIN labels l ON l.artefact_id = ? || r.id "
-        "WHERE r.id IS NOT NULL AND (l.artefact_id IS NULL OR l.repo_class IS NOT 'sensitive') ORDER BY r.id",
-        (RECEIPT_LABEL_PREFIX,)).fetchall()
-    for rid, text in rows:
+    sql = ("SELECT r.id, r.receipt_json, l.artefact_id, l.repo_class, l.content_hash FROM receipts r "
+           "LEFT JOIN labels l ON l.artefact_id = ? || r.id WHERE r.id IS NOT NULL")
+    args: tuple = (RECEIPT_LABEL_PREFIX,)
+    if receipt_id is not None:
+        sql += " AND r.id = ?"
+        args += (receipt_id,)
+    for rid, text, lid, cls, old in conn.execute(sql + " ORDER BY r.id", args).fetchall():
         data = text.encode("utf-8") if isinstance(text, str) else bytes(text or b"")
+        h = _sha(data)
+        if lid is not None and cls == "sensitive" and old == h:
+            continue
         conn.execute(
             "INSERT INTO labels(artefact_id, repo_class, content_hash, findings_json, derived_from_json) "
             "VALUES (?, 'sensitive', ?, '[]', '[]') "
             "ON CONFLICT(artefact_id) DO UPDATE SET repo_class = 'sensitive', content_hash = excluded.content_hash",
-            (f"{RECEIPT_LABEL_PREFIX}{rid}", _sha(data)))
+            (f"{RECEIPT_LABEL_PREFIX}{rid}", h))

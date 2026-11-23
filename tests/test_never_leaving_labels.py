@@ -103,8 +103,9 @@ def test_existing_rows_are_backfilled_and_backfill_is_idempotent(conn, checkset)
     conn.execute("DELETE FROM labels")
     add_receipt(conn, "old1", RECEIPT)
     add_receipt(conn, "old2", RECEIPT + " ")
-    labels.put(Label("receipt:old2", RepoClass.PUBLIC, "00" * 32))
-    labels.put(Label(hid, RepoClass.PUBLIC, "00" * 32, ("term:invented",), ("task",)))
+    for aid, found, parents in (("receipt:old2", "[]", "[]"), (hid, '["term:invented"]', '["task"]')):
+        conn.execute("INSERT OR REPLACE INTO labels(artefact_id,repo_class,content_hash,findings_json,"
+                     "derived_from_json) VALUES(?,?,?,?,?)", (aid, "public", "00" * 32, found, parents))
     assert derive(labels, artefact_id="x", inputs=[hid], data=b"x").repo_class is RepoClass.PUBLIC
 
     for _ in range(2):
@@ -127,6 +128,7 @@ def test_existing_rows_are_backfilled_and_backfill_is_idempotent(conn, checkset)
 def test_storing_a_new_receipt_backfills_older_ones(conn):
     add_receipt(conn, "old", RECEIPT)
     _persist(conn, "new", {"receipt": {"task_id": "t-invented"}, "evidence": {}})
+    checkstore.backfill_never_leaving(conn)
     assert [r[0] for r in label_rows(conn, "receipt:")] == ["receipt:new", "receipt:old"]
 
 
@@ -147,7 +149,8 @@ def test_a_gzipped_copy_declaring_its_parent_is_refused_before_blob_has_and_befo
         parent, inner = f"hidden-check:{checkset.hash}:{HIDDEN_ID}", HIDDEN_NEW.encode()
     else:
         add_receipt(env.conn, "r9", RECEIPT)
-        _persist(env.conn, "r10", {"receipt": {}, "evidence": {}})     # stores r10 and backfills r9
+        _persist(env.conn, "r10", {"receipt": {}, "evidence": {}})     # stores r10
+        checkstore.backfill_never_leaving(env.conn)                    # and the backfill labels r9
         parent, inner = "receipt:r9", RECEIPT.encode()
     assert env.labels.get(parent).repo_class is RepoClass.SENSITIVE
     gz = gzip.compress(inner, mtime=0)
@@ -198,7 +201,7 @@ def test_verdict_output_is_byte_identical_with_and_without_minting(toy, monkeypa
         minted = _outcome(with_labels, toy, commit)
         with monkeypatch.context() as m:
             m.setattr(checkstore, "mint_hidden_check_labels", lambda conn: None)
-            m.setattr(V, "mint_receipt_labels", lambda conn: None)
+            m.setattr(V, "mint_receipt_labels", lambda *a, **k: None)
             plain = _outcome(without, toy, commit)
         assert minted == plain
         assert repr(minted).encode() == repr(plain).encode()

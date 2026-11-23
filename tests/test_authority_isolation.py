@@ -3,10 +3,22 @@
 Two static rules over the source tree, read with ``ast`` (nothing is imported):
 
 1. Advice code (``decide/``, ``inference/``, ``learn/`` when present) imports nothing from ``privacy/``, ``oracle/``
-   or ``experiments/promotion``. This rule is about direct imports: it draws the line at the package, not at
-   everything reachable. ``inference/adapters/openai.py`` reaches ``privacy.gateway`` through ``providers`` (the
-   gateway is the only way out of the machine, rule 3), and ``decide/core.py`` reaches ``oracle.model`` through
-   ``interfaces``; neither can call a privacy, verdict or promotion decision by name.
+   or ``experiments/promotion``, nor the ``experiments`` package root (it re-exports ``promotion.decide``). For
+   ``privacy/`` and ``oracle/`` this reads each advice file's own imports only, not everything reachable:
+   ``inference/adapters/openai.py`` reaches ``privacy.gateway`` through ``providers`` (the gateway is the only way
+   out of the machine, rule 3), and ``decide/core.py`` reaches ``oracle.model`` through ``interfaces``. This test
+   says nothing about what those reachable modules let a caller do.
+
+   Ledger (SEC.1b): ``decide/`` imports from ``experiments`` only ``experiments.read`` (``incumbent``, ``usable``),
+   and the rule is transitive for ``experiments.records`` and ``experiments.promotion``: no import chain from
+   ``decide/`` reaches either. The chain follows every import edge below through the whole tree, plus the package
+   ``__init__`` each imported module runs, with one stated exception: importing ``experiments.read`` runs
+   ``experiments/__init__.py``, which loads ``records`` and ``promotion`` for its re-exports. That parent run is
+   not followed (``PARENT_RUNS_NOT_FOLLOWED``; it binds no name in ``decide/``, and importing the package root is
+   refused above), so both modules are in ``sys.modules`` at runtime and this rule does not claim they cannot be
+   reached through ``sys.modules``, ``gc`` or the like. A second check imports ``hera.decide`` in a fresh process
+   and walks what its modules hold (module attributes, and the modules of the functions, classes and objects they
+   hold): neither module, nor the package root, is among them.
 2. Authority code (``privacy/``, ``oracle/``) imports no model, decision or learning module. This rule is
    default-deny and transitive: outside its own package each may import only ``AUTHORITY_ALLOWED``, and the whole
    import closure of the package must stay inside its own package plus that list.
@@ -22,8 +34,11 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,9 +50,17 @@ SRC = Path(hera.__file__).resolve().parent
 # Rule 1 -------------------------------------------------------------------------------------------------------------
 ADVICE_PACKAGES = ("decide", "inference", "learn")         # learn/ is checked when it exists
 ADVICE_FORBIDDEN_PREFIXES = ("hera.privacy", "hera.oracle", "hera.experiments.promotion")
-# ``hera.experiments`` itself re-exports ``promotion.decide`` and ``rollback_due``; importing a submodule such as
-# ``experiments.records`` (decide/core.py does) is allowed, importing names from the package root is not.
+# ``hera.experiments`` itself re-exports ``promotion.decide`` and ``rollback_due``; importing names from the package
+# root is refused (decide/ is further limited to ``LEDGER_READ`` below).
 ADVICE_FORBIDDEN_EXACT = ("hera.experiments",)
+
+# Rule 1, ledger (SEC.1b) ------------------------------------------------------------------------------------------
+LEDGER_READ_PACKAGES = ("decide",)                     # advice packages held to the read-only ledger accessor
+LEDGER_READ = ("hera.experiments.read",)               # the only experiments module they may import
+LEDGER_UNREACHABLE = ("hera.experiments.records", "hera.experiments.promotion")   # by any import chain
+# Package runs not followed in that chain: importing ``experiments.read`` runs ``experiments/__init__.py``, which
+# imports ``records`` and ``promotion`` for its re-exports (see the docstring; making the root lazy needs that file).
+PARENT_RUNS_NOT_FOLLOWED = ("hera.experiments",)
 
 # Rule 2 -------------------------------------------------------------------------------------------------------------
 AUTHORITY_PACKAGES = ("privacy", "oracle")
@@ -187,7 +210,9 @@ def _graph(root: Path) -> dict[str, set[str]]:
     return graph
 
 
-def _closure(start: set[str], graph: dict[str, set[str]]) -> set[str]:
+def _closure(start: set[str], graph: dict[str, set[str]], skip_parent_runs: tuple[str, ...] = ()) -> set[str]:
+    """Every module ``start`` loads. A package in ``skip_parent_runs`` is followed only when it is imported itself,
+    not when it runs as the parent of an imported submodule."""
     seen: set[str] = set()
     todo = list(start)
     while todo:
@@ -195,6 +220,8 @@ def _closure(start: set[str], graph: dict[str, set[str]]) -> set[str]:
         parts = m.split(".")
         for i in range(1, len(parts) + 1):           # importing a.b.c also runs a and a.b
             p = ".".join(parts[:i])
+            if i < len(parts) and p in skip_parent_runs:
+                continue
             if p not in seen:
                 seen.add(p)
                 todo.extend(graph.get(p, ()))
@@ -208,9 +235,26 @@ def advice_violations(root: Path) -> dict[str, list[str]]:
         for p in _files(root, pkg):
             bad = sorted(m for m in _edges(p, root)
                          if any(_under(m, f) for f in ADVICE_FORBIDDEN_PREFIXES) or m in ADVICE_FORBIDDEN_EXACT)
+            if pkg in LEDGER_READ_PACKAGES:
+                bad += sorted(m for m in _edges(p, root)
+                              if _under(m, "hera.experiments") and m not in ADVICE_FORBIDDEN_EXACT and m not in bad
+                              and not any(_under(m, r) for r in LEDGER_READ))
             if bad:
-                found[str(p.relative_to(root))] = bad
+                found[str(p.relative_to(root))] = sorted(bad)
+    graph = _graph(root)
+    for pkg in LEDGER_READ_PACKAGES:
+        reached = ledger_reach(root, pkg, graph)
+        leaked = sorted(m for m in reached if any(_under(m, u) for u in LEDGER_UNREACHABLE))
+        if leaked:
+            found[f"closure of {pkg}/"] = leaked
     return found
+
+
+def ledger_reach(root: Path, pkg: str, graph: dict[str, set[str]] | None = None, *,
+                 skip_parent_runs: tuple[str, ...] = PARENT_RUNS_NOT_FOLLOWED) -> set[str]:
+    """The import closure of ``pkg`` used by the ledger rule."""
+    graph = _graph(root) if graph is None else graph
+    return _closure({".".join(_module_parts(p, root)) for p in _files(root, pkg)}, graph, skip_parent_runs)
 
 
 def authority_violations(root: Path) -> dict[str, list[str]]:
@@ -241,6 +285,56 @@ def authority_violations(root: Path) -> dict[str, list[str]]:
 def test_advice_packages_import_nothing_from_privacy_oracle_or_promotion():
     assert _files(SRC, "decide") and _files(SRC, "inference"), "advice packages not found: the check would be vacuous"
     assert advice_violations(SRC) == {}
+
+
+def test_decide_reaches_the_ledger_only_through_the_read_accessor():
+    _module_set.cache_clear()
+    assert _files(SRC, "decide") and _is_module("hera.experiments.read", SRC)
+    reach = ledger_reach(SRC, "decide")
+    assert "hera.experiments.read" in reach, "decide/ no longer reads the ledger: the check would be vacuous"
+    assert not any(_under(m, u) for m in reach for u in LEDGER_UNREACHABLE)
+    # the read accessor imports experiments.store only (and nothing else from hera)
+    edges = {_normalise(e, SRC) for e in _edges(SRC / "experiments" / "read.py", SRC)}
+    assert edges == {"hera.experiments.store"}, edges
+
+
+def test_the_parent_run_exception_hides_exactly_the_package_root_re_exports():
+    # If experiments/__init__.py stops loading records/promotion, drop PARENT_RUNS_NOT_FOLLOWED; if it starts
+    # loading more, the exception must not silently cover it.
+    _module_set.cache_clear()
+    graph = _graph(SRC)
+    hidden = ledger_reach(SRC, "decide", graph, skip_parent_runs=()) - ledger_reach(SRC, "decide", graph)
+    assert hidden == {"hera.experiments", *LEDGER_UNREACHABLE}, hidden
+
+
+_WALK = """
+import json, sys, types
+import hera.decide
+todo = [m for n, m in list(sys.modules.items()) if n == "hera.decide" or n.startswith("hera.decide.")]
+seen = set()
+while todo:
+    mod = todo.pop()
+    if mod.__name__ in seen:
+        continue
+    seen.add(mod.__name__)
+    for v in list(vars(mod).values()):
+        try:
+            name = v.__name__ if isinstance(v, types.ModuleType) else getattr(v, "__module__", None)
+        except Exception:
+            continue
+        if isinstance(name, str) and (name == "hera" or name.startswith("hera.")) and name in sys.modules:
+            todo.append(sys.modules[name])
+print(json.dumps({"reach": sorted(seen), "loaded": sorted(sys.modules)}))
+"""
+
+
+def test_loaded_decide_modules_hold_nothing_from_records_or_promotion():
+    out = subprocess.run([sys.executable, "-c", _WALK], capture_output=True, text=True, timeout=120, check=True)
+    result = json.loads(out.stdout)
+    reach = set(result["reach"])
+    assert {"hera.decide.core", "hera.experiments.read"} <= reach, reach       # the walk saw the ledger read
+    assert "hera.experiments.records" in result["loaded"]                      # loaded (package root), see docstring
+    assert not reach & {"hera", "hera.experiments", *LEDGER_UNREACHABLE}, sorted(reach)
 
 
 def test_privacy_and_oracle_import_no_model_decision_or_learning_module():
@@ -300,7 +394,38 @@ ADVICE_CASES = [
 @pytest.mark.parametrize("rel,code", ADVICE_CASES)
 def test_rule_1_detector_catches_a_planted_import(tree, rel, code):
     _plant(tree, rel, code)
+    # a decide/ import of promotion is also a chain: the closure key comes with it
+    assert [k for k in advice_violations(tree) if not k.startswith("closure of ")] == [rel]
+
+
+LEDGER_DIRECT_CASES = [
+    ("decide/rules.py", "from ..experiments import store"),                      # not the read accessor
+    ("decide/core.py", "def f():\n    import hera.experiments.store"),
+]
+
+
+@pytest.mark.parametrize("rel,code", LEDGER_DIRECT_CASES)
+def test_rule_1_ledger_detector_catches_a_direct_import_other_than_read(tree, rel, code):
+    _plant(tree, rel, code)
     assert list(advice_violations(tree)) == [rel]
+
+
+LEDGER_CHAIN_CASES = [
+    ("decide/core.py", "from ..experiments import records", "decide/core.py"),     # direct, and the chain
+    ("experiments/read.py", "from . import records", None),                       # through the accessor
+    ("experiments/store.py", "def f():\n    from .promotion import decide", None),  # one more hop
+    ("types.py", "from .experiments.records import incumbent", None),             # decide -> interfaces -> types
+    ("oracle/__init__.py", "from ..experiments import promotion", None),           # a parent run that is followed
+    ("__init__.py", "import importlib\nimportlib.import_module('hera.experiments.records')", None),
+]
+
+
+@pytest.mark.parametrize("rel,code,direct", LEDGER_CHAIN_CASES)
+def test_rule_1_ledger_detector_catches_a_planted_chain(tree, rel, code, direct):
+    _plant(tree, rel, code)
+    found = advice_violations(tree)
+    assert "closure of decide/" in found, found
+    assert [k for k in found if k != "closure of decide/"] == ([direct] if direct else [])
 
 
 AUTHORITY_CASES = [

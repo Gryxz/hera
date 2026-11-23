@@ -16,23 +16,20 @@ Both write through ``store.insert_row``, so each row and its event land in one t
 """
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 import time
 
 from . import promotion, store
+# the read-only half (incumbent, usable and what they need) lives in read.py; re-exported here so
+# records.incumbent, records.usable and the rest keep working (SEC.1b)
+from .read import (EVALUATION_CALLERS, EVALUATION_PURPOSE, HELDOUT_FORMAT, NEWEST_PER_TASK_SQL, _passed_heldout,
+                   _rows, heldout_tasks, incumbent, is_finished, newest_per_task, usable)
 from .store import LedgerError
 
 CONTRIBUTION_ROLES = ("rollout", "train-shard", "eval-run", "inference")
 PURPOSES = ("heldout", "live")
-HELDOUT_FORMAT = "hera-heldout/1"
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
-
-NEWEST_PER_TASK_SQL = (
-    "SELECT e.*, v.verdict AS verdict FROM evaluations e LEFT JOIN verdicts v ON v.receipt_id = e.receipt_id "
-    "WHERE e.experiment_id = ? AND e.id = (SELECT MAX(e2.id) FROM evaluations e2 "
-    "WHERE e2.experiment_id = e.experiment_id AND e2.task_id = e.task_id) ORDER BY e.task_id")
 
 
 def _short_id(value: object, field: str, *, max_len: int = 128) -> str:
@@ -46,12 +43,6 @@ def _time(value: object, field: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         raise LedgerError(f"{field} must be a finite Unix time")
     return float(value)
-
-
-def _rows(conn: sqlite3.Connection, sql: str, args: tuple) -> list[sqlite3.Row]:
-    cur = conn.execute(sql, args)
-    cur.row_factory = sqlite3.Row
-    return cur.fetchall()
 
 
 def _need_experiment(conn: sqlite3.Connection, experiment_id: str) -> sqlite3.Row:
@@ -105,20 +96,6 @@ def contributions(conn: sqlite3.Connection, experiment_id: str) -> list[sqlite3.
 
 
 # -- evaluations -----------------------------------------------------------------------------------
-def heldout_tasks(objects, heldout_hash: str) -> frozenset[str]:
-    """Task ids of a frozen held-out list ``{"format":"hera-heldout/1","tasks":[...]}`` (section 7).
-    ``objects.get`` verifies the content against its hash; anything malformed is refused."""
-    try:
-        doc = json.loads(objects.get(heldout_hash).decode("utf-8"))
-    except Exception as exc:                                # missing, corrupt or not JSON: deny
-        raise LedgerError(f"cannot read the held-out list {heldout_hash}: {type(exc).__name__}") from None
-    tasks = doc.get("tasks") if isinstance(doc, dict) else None
-    if (not isinstance(doc, dict) or doc.get("format") != HELDOUT_FORMAT or not isinstance(tasks, list)
-            or not all(isinstance(t, str) and t for t in tasks)):
-        raise LedgerError(f"the held-out list {heldout_hash} is not a {HELDOUT_FORMAT} document")
-    return frozenset(tasks)
-
-
 def add_evaluation(conn: sqlite3.Connection, experiment_id: str, *, subject_hash: str, purpose: str,
                    task_id: str, receipt_id: str, objects=None) -> sqlite3.Row:
     """Record that ``receipt_id`` judged ``subject_hash`` (an ``output`` of the experiment) on
@@ -176,12 +153,6 @@ def evaluations(conn: sqlite3.Connection, experiment_id: str) -> list[sqlite3.Ro
                        "ON v.receipt_id = e.receipt_id WHERE e.experiment_id=? ORDER BY e.id", (experiment_id,))
 
 
-def newest_per_task(conn: sqlite3.Connection, experiment_id: str) -> list[sqlite3.Row]:
-    """The newest evaluation per ``(experiment, task)`` (section 3, dispute supersession), with the
-    verdict of its receipt. ``decide`` reads only these rows."""
-    return _rows(conn, NEWEST_PER_TASK_SQL, (experiment_id,))
-
-
 def disputed_tasks(conn: sqlite3.Connection, experiment_id: str) -> list[str]:
     """Tasks whose newest receipt is ``ORACLE_DISPUTED`` (the section 6 "hold" rule); a task that
     was re-verified after a dispute is not listed."""
@@ -193,34 +164,15 @@ _STATUS_EVENTS = ("started", "finished", "failed", "censored")
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
-def incumbent(conn: sqlite3.Connection, target: str) -> str | None:
-    """The experiment of the target's newest decision; no other table says so (section 3)."""
-    row = conn.execute("SELECT experiment_id FROM decisions WHERE target=? ORDER BY id DESC LIMIT 1",
-                       (target,)).fetchone()
-    return row[0] if row else None
-
-
 def decisions(conn: sqlite3.Connection, target: str | None = None) -> list[sqlite3.Row]:
     if target is None:
         return _rows(conn, "SELECT * FROM decisions ORDER BY id", ())
     return _rows(conn, "SELECT * FROM decisions WHERE target=? ORDER BY id", (target,))
 
 
-def is_finished(conn: sqlite3.Connection, experiment_id: str) -> bool:
-    """A ``finished`` event and no ``failed`` or ``censored`` one (default-deny)."""
-    types = {r[0] for r in conn.execute(
-        "SELECT DISTINCT type FROM experiment_events WHERE experiment_id=? AND type IN ('finished','failed','censored')",
-        (experiment_id,))}
-    return types == {"finished"}
-
-
 def _has_output(conn: sqlite3.Connection, experiment_id: str) -> bool:
     return conn.execute("SELECT 1 FROM experiment_artifacts WHERE experiment_id=? AND role='output' LIMIT 1",
                         (experiment_id,)).fetchone() is not None
-
-
-def _passed_heldout(conn: sqlite3.Connection, experiment_id: str) -> bool:
-    return any(r["purpose"] == "heldout" and r["verdict"] == "PASS" for r in newest_per_task(conn, experiment_id))
 
 
 def meets_floor(conn: sqlite3.Connection, experiment_id: str) -> bool:
@@ -373,51 +325,3 @@ def _rollback_values(conn, *, actor, experiment_id, target, override, thresholds
     return {"target": target, "experiment_id": to, "previous_id": current,
             "rule_result_json": store._canon(result), "evidence_json": store._canon(sorted(new_ids + prev_ids)),
             "overridden": 0 if result["rollback_due"] else 1}
-
-
-# -- usable (section 5 rule 6) ---------------------------------------------------------------------
-EVALUATION_PURPOSE = "evaluation"
-# the only module allowed to pass purpose="evaluation" (W5.B3; a static test checks every caller)
-EVALUATION_CALLERS = ("src/hera/train/evaluate.py",)
-
-
-def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment_id: str | None = None,
-           task_id: str | None = None, *, objects=None) -> bool:
-    """May ``content_hash`` (an adapter, prompt or rule table) be loaded for ``purpose``? Never raises;
-    anything uncertain is False (README rule 4).
-
-    - ``purpose="evaluation"`` (only from the W5.B3 evaluation module, in a scratch worktree whose
-      output is never applied): ``content_hash`` is an ``output`` of ``experiment_id``, that
-      experiment is ``finished``, and ``task_id`` is in its frozen held-out list (read through
-      ``objects``).
-    - any other purpose: ``content_hash`` is an ``output`` of an experiment (``experiment_id`` if
-      given) that is the incumbent of its target and meets the floor (a passed held-out evaluation)."""
-    try:
-        if not isinstance(purpose, str) or not purpose or not store._is_hash(content_hash):
-            return False
-        if purpose == EVALUATION_PURPOSE:
-            if not isinstance(experiment_id, str) or not isinstance(task_id, str) or objects is None:
-                return False
-            exp = store.get(conn, experiment_id)
-            if exp is None or exp["heldout_hash"] is None or not is_finished(conn, experiment_id):
-                return False
-            if conn.execute("SELECT 1 FROM experiment_artifacts WHERE experiment_id=? AND role='output' AND hash=?",
-                            (experiment_id, content_hash)).fetchone() is None:
-                return False
-            return task_id in heldout_tasks(objects, exp["heldout_hash"])
-        if experiment_id is not None and not isinstance(experiment_id, str):
-            return False
-        producers = [r[0] for r in conn.execute(
-            "SELECT DISTINCT a.experiment_id FROM experiment_artifacts a WHERE a.role='output' AND a.hash=?",
-            (content_hash,))]
-        for exp_id in sorted(producers):
-            if experiment_id is not None and exp_id != experiment_id:
-                continue
-            exp = store.get(conn, exp_id)
-            if exp is None or exp["target"] is None:
-                continue
-            if incumbent(conn, exp["target"]) == exp_id and _passed_heldout(conn, exp_id):
-                return True
-        return False
-    except (LedgerError, sqlite3.Error):
-        return False

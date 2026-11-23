@@ -549,11 +549,11 @@ def _imports(path: Path) -> set[str]:
 
 def test_decide_imports_nothing_with_authority_or_a_model():
     files = sorted(DECIDE.glob("*.py"))
-    assert {p.name for p in files} == {"__init__.py", "core.py", "rules.py"}
+    assert {p.name for p in files} == {"__init__.py", "calibrate.py", "core.py", "rules.py"}
     for path in files:
         for mod in _imports(path):
             assert not any(mod == f or mod.startswith(f + ".") for f in FORBIDDEN), (path.name, mod)
-    assert "hera.experiments.records" in _imports(DECIDE / "core.py")      # the walk resolves relative imports
+    assert "hera.experiments.read" in _imports(DECIDE / "core.py")         # the walk resolves relative imports
 
 
 def test_a_model_is_reached_only_through_inference_backend():

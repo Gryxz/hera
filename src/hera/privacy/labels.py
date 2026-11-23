@@ -10,6 +10,10 @@ _STRICTNESS = {RepoClass.PUBLIC: 0, RepoClass.PERSONAL: 1,
                RepoClass.PROPRIETARY: 2, RepoClass.SENSITIVE: 3}
 
 
+# Same texts as oracle.checkstore.HIDDEN_CHECK_LABEL_PREFIX and oracle.verify.RECEIPT_LABEL_PREFIX.
+_NEVER_LEAVING_PREFIXES = ("hidden-check:", "receipt:")
+
+
 def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -19,6 +23,8 @@ class LabelStore:
         self.conn = conn
 
     def put(self, label: Label) -> None:
+        if label.artefact_id.startswith(_NEVER_LEAVING_PREFIXES) and label.repo_class is not RepoClass.SENSITIVE:
+            raise ValueError("a hidden-check or receipt label must be sensitive")
         self.conn.execute(
             "INSERT OR REPLACE INTO labels(artefact_id,repo_class,content_hash,findings_json,"
             "derived_from_json) VALUES(?,?,?,?,?)",

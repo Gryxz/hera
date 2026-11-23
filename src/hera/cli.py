@@ -38,6 +38,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--no-hidden", action="store_true", help="run visible checks only")
     v.add_argument("--allow-unsandboxed", action="store_true",
                    help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+    v.add_argument("--worker", metavar="NAME",
+                   help="first run the visible checks on this worker (advice only), then verify here as usual; "
+                        "hidden checks never leave this computer")
     ck = sub.add_parser("checks", help="author and freeze check sets")
     cksub = ck.add_subparsers(dest="ccmd", required=True)
     cf = cksub.add_parser("freeze", help="validate a hand-written check set on the base commit and freeze it")
@@ -150,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     _decisions_parser(sub)
     _exp_parser(sub)
     _tool_parser(sub)
+    _worker_parser(sub)
+    _jobs_parser(sub)
+    _sim_parser(sub)
     a = ap.parse_args(argv)
     if a.cmd == "doctor":
         from . import doctor
@@ -168,6 +174,12 @@ def main(argv: list[str] | None = None) -> int:
         return _exp(a)
     if a.cmd == "tool":
         return _tool(a)
+    if a.cmd == "worker":
+        return _worker(a)
+    if a.cmd == "jobs":
+        return _jobs(a)
+    if a.cmd == "sim":
+        return _sim(a)
     if a.cmd == "host":
         return _host(a)
     if a.cmd == "verify":
@@ -190,7 +202,11 @@ def main(argv: list[str] | None = None) -> int:
         return _report(a)
     if a.cmd == "init":
         home = paths.ensure_layout()
-        db.connect(paths.db_path()).close()
+        conn = db.connect(paths.db_path())
+        try:
+            _backfill_never_leaving(conn)
+        finally:
+            conn.close()
         print(f"initialised {home}")
         return 0
     if a.cmd == "status":
@@ -1242,9 +1258,14 @@ def _verify(a) -> int:
         print("not initialised; run `hera init`", file=sys.stderr)
         return 2
     conn = db.connect(paths.db_path())
+    advisory = None
     try:
         repo = TaskRepo.open(a.task)
         cs = checkstore.load(conn, a.checkset)
+        if getattr(a, "worker", None):
+            advisory = _verify_on_worker(conn, repo, cs, a)
+            if advisory is None:
+                return 2
         out = verify(conn, repo, cs, a.commit, adapter=get_adapter(cs.adapter), include_hidden=not a.no_hidden,
                      allow_unsandboxed=a.allow_unsandboxed)
     except Exception as e:                      # store, workspace, sandbox or argument problems
@@ -1271,7 +1292,74 @@ def _verify(a) -> int:
     print(f"receipt: {out.receipt_id}")
     print("--- feedback for the implementer ---")
     print(render_feedback(out))
+    if advisory:
+        mine = {r.check_id: r.status for r in out.receipt.results}
+        differ = sorted(c.check_id for c in advisory if c.status is not None and mine.get(c.check_id) is not c.status)
+        print("--- worker results (advice only; the verdict above is this computer's own) ---")
+        print("the worker and this computer disagree on: " + (", ".join(differ) if differ else "nothing"))
     return 0 if out.verdict.value == "PASS" else 3
+
+
+def _backfill_never_leaving(conn) -> None:
+    """`hera init`: label hidden checks and receipts stored before labels were minted, when the oracle
+    offers it (`checkstore.backfill_never_leaving`, added by unit W4.5c); without it, nothing to do."""
+    from .oracle import checkstore
+    backfill = getattr(checkstore, "backfill_never_leaving", None)
+    if callable(backfill):
+        backfill(conn)
+
+
+def _verify_on_worker(conn, repo, cs, a):
+    """`hera verify --worker NAME`, the worker half: the visible checks as worker jobs (through the
+    privacy gateway only), compared with their expectations here. Prints them and returns them (an
+    empty tuple when the worker part could not run); None after an error that stops the command.
+    Nothing here is a verdict: the caller then verifies exactly as `hera verify` does."""
+    from .dhca import dispatch
+    from .privacy.gateway import Gateway
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore
+    from .privacy.policy import load_policy
+    from .privacy.scanners import BLOCKING, default_scanners
+    from .artifacts.store import LocalArtifactStore
+    name = a.worker
+    row = conn.execute("SELECT enabled FROM workers WHERE worker_id=?", (name,)).fetchone()
+    if row is None:
+        print("error: no worker with that name; see `hera worker list`", file=sys.stderr)
+        return None
+    if not row[0]:
+        print("error: that worker is switched off", file=sys.stderr)
+        return None
+    try:
+        cert, key = dispatch.coordinator_credentials(warn=lambda m: print(f"warning: {m}", file=sys.stderr))
+    except dispatch.CredentialError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return None
+    print(f"worker {name}: visible checks (advice only; they never count toward the verdict)")
+    try:                                        # advice only: whatever fails here, the local verification follows
+        task = conn.execute("SELECT repo_id FROM tasks WHERE id=?", (repo.task_id,)).fetchone()
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        repo_class = policy.repo_class((task[0] if task else "") or "")
+        if repo_class.value == "sensitive":
+            print("  skipped: this task's repository has no class in policy.toml, or is sensitive, so its code "
+                  "never goes to a worker")
+            return ()
+        labels = LabelStore(conn)
+        gateway = Gateway(conn, labels, GrantStore(conn),
+                          {name: dispatch.worker_destination(conn, name, client_cert=cert, client_key=key)},
+                          scanners=default_scanners(policy), blocking=BLOCKING, **_WORKER_SEAMS)
+        store = LocalArtifactStore()
+        # No local fallback here: the verification that follows runs every check on this computer anyway.
+        dispatcher = dispatch.Dispatcher(conn, gateway, store)
+        results = dispatch.run_visible_checks(dispatcher, repo, cs, a.commit, repo_class=repo_class)
+    except Exception as e:
+        print(f"  the worker part stopped: {type(e).__name__}: {e}")
+        return ()
+    for r in results:
+        print(f"  {r.check_id}: {r.status.name if r.status else 'not run'} ({r.worker_id or '-'})"
+              + (f" {r.note}" if r.note else ""))
+    if not results:
+        print("  no visible contract checks to run on a worker")
+    return results
 
 
 if __name__ == "__main__":
@@ -1971,3 +2059,317 @@ def _tool(a) -> int:
             return 2
     finally:
         conn.close()
+
+
+# -- hera worker / jobs / sim (docs/DHCA-v2.md sections 3, 4; W4.C) --------------------------------------
+# This is the ONLY code that writes the `workers` table: its address, pinned certificate fingerprint, allowed
+# labels and enabled flag are trust fields, set by a person here and never taken from a probe reply.
+_WORKER_ID_RE = r"[a-z0-9-]{1,32}"
+_WORKER_LABELS = ("public", "personal", "proprietary")
+_FP_SHOWN = 12               # characters of a fingerprint ever printed
+_WORKER_SEAMS: dict = {}     # tests only: Gateway(resolver=..., worker_connector=...) for `worker probe`
+
+
+def _worker_parser(sub) -> None:
+    wk = sub.add_parser("worker", help="the other computers that may run jobs for you: add, list, probe, remove",
+                        description="A worker is another computer on your own network that runs jobs for HERA. "
+                                    "You add each one by hand, with the fingerprint of its certificate, so HERA "
+                                    "only ever talks to the machine you named.")
+    wsub = wk.add_subparsers(dest="wcmd", required=True)
+    wa = wsub.add_parser("add", help="register a worker (needs its address and certificate fingerprint)",
+                         description="Register one worker. Give it a short name (lowercase letters, digits and "
+                                     "dashes, up to 32), its https address on your network, and the fingerprint "
+                                     "of its certificate (64 hex characters; colons are fine). HERA refuses "
+                                     "addresses that point back at this computer. Nothing is sent to the "
+                                     "worker until you run `hera worker probe`.")
+    wa.add_argument("worker_id", metavar="NAME", help="short name, for example pc-1")
+    wa.add_argument("--url", required=True, help="the worker's https address, for example https://192.168.1.20:8443/v1/dhca")
+    wa.add_argument("--fingerprint", required=True, metavar="HEX",
+                    help="SHA-256 fingerprint of the worker's certificate (required)")
+    wa.add_argument("--labels", default="public",
+                    help="what the worker may ever receive, comma separated, from: public, personal, "
+                         "proprietary (default: public; sensitive data never goes to a worker)")
+    wa.add_argument("--by", default="human:owner", help="who is adding it: human:<name> (default human:owner)")
+    wl = wsub.add_parser("list", help="show every registered worker (the fingerprint is shortened)")
+    wl.add_argument("--json", action="store_true", help="print the list as JSON")
+    wp = wsub.add_parser("probe", help="ask one worker what it can do (a real connection through the privacy gateway)",
+                         description="Connects to the worker, checks that its certificate is the one you pinned, "
+                                     "and prints what it says about itself. What it says is a claim and is never "
+                                     "trusted for privacy or results.")
+    wp.add_argument("worker_id", metavar="NAME")
+    wp.add_argument("--client-cert", help="this computer's certificate file (default: <HERA home>/certs/coordinator.crt)")
+    wp.add_argument("--client-key", help="this computer's private key file (default: <HERA home>/certs/coordinator.key)")
+    wp.add_argument("--timeout", type=float, default=15.0, help="seconds to wait in total (default 15)")
+    wp.add_argument("--json", action="store_true", help="print the worker's answer as JSON")
+    wr = wsub.add_parser("remove", help="forget a worker (if it already ran jobs it is switched off instead)")
+    wr.add_argument("worker_id", metavar="NAME")
+
+
+def _worker_fingerprint(text: str) -> str | None:
+    """A pasted fingerprint (colons, spaces, upper case, `sha256:` prefix are fine) as 64 lower-case hex."""
+    t = text.strip().lower()
+    if t.startswith("sha256:"):
+        t = t[7:]
+    t = t.replace(":", "").replace(" ", "")
+    return t if len(t) == 64 and all(c in "0123456789abcdef" for c in t) else None
+
+
+def _worker_add(a) -> int:
+    import json
+    import re
+    import sqlite3
+    import time
+    from .privacy.gateway import worker_url_problem
+    wid = a.worker_id
+    if not re.fullmatch(_WORKER_ID_RE, wid) or wid == "local":
+        print("error: the worker name must be 1 to 32 lowercase letters, digits or dashes, and not 'local'",
+              file=sys.stderr)
+        return 2
+    fp = _worker_fingerprint(a.fingerprint)
+    if fp is None:
+        print("error: the fingerprint must be 64 hex characters (the SHA-256 of the worker's certificate)",
+              file=sys.stderr)
+        return 2
+    problem = worker_url_problem(a.url)
+    if problem is not None:
+        why = {"loopback host": "that address points at this same computer; a worker must be another machine",
+               "scheme must be https": "the address must start with https://"}.get(problem, problem)
+        print(f"error: not an acceptable worker address: {why}", file=sys.stderr)
+        return 2
+    labels = [x.strip() for x in a.labels.split(",") if x.strip()]
+    bad = [x for x in labels if x not in _WORKER_LABELS]
+    if bad or not labels or len(set(labels)) != len(labels):
+        print("error: --labels must be a list from: " + ", ".join(_WORKER_LABELS)
+              + " (sensitive data can never go to a worker)", file=sys.stderr)
+        return 2
+    if not a.by.startswith("human:") or len(a.by) == 6:
+        print("error: --by must look like human:<name>", file=sys.stderr)
+        return 2
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        with conn:
+            conn.execute("INSERT INTO workers (worker_id, name, endpoint_url, cert_fingerprint, allowed_labels_json, "
+                         "enabled, added_by, added_at) VALUES (?,?,?,?,?,1,?,?)",
+                         (wid, wid, a.url, fp, json.dumps(sorted(labels)), a.by, time.time()))
+    except sqlite3.IntegrityError as exc:
+        reason = "a worker with that name already exists" if "never replaced" in str(exc) or "UNIQUE" in str(exc) \
+            else "the store refused it"
+        print(f"error: {reason}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    print(f"added worker {wid} (certificate {fp[:_FP_SHOWN]}...). Run `hera worker probe {wid}` to check it.")
+    return 0
+
+
+def _worker_rows(conn) -> list[dict]:
+    from .dhca import scheduler
+    busy = scheduler.in_flight_counts(conn)
+    return [{"worker_id": c.worker_id, "url": c.endpoint_url, "fingerprint_prefix": c.cert_fingerprint[:_FP_SHOWN],
+             "labels": list(c.allowed_labels), "enabled": c.enabled, "jobs_running": busy.get(c.worker_id, 0)}
+            for c in scheduler.load_worker_configs(conn)]
+
+
+def _worker_list(a) -> int:
+    import json
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        rows = _worker_rows(conn)
+    finally:
+        conn.close()
+    if a.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("no workers registered; add one with `hera worker add`")
+        return 0
+    for r in rows:
+        print("  ".join([r["worker_id"], "on" if r["enabled"] else "off", r["url"], r["fingerprint_prefix"] + "...",
+                         ",".join(r["labels"]) or "-", f"running={r['jobs_running']}"]))
+    return 0
+
+
+def _worker_probe(a) -> int:
+    import dataclasses
+    import json
+    from .dhca import protocol as P
+    from .privacy.gateway import Destination, Gateway, Segment, WorkerEndpoint
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        row = conn.execute("SELECT endpoint_url, cert_fingerprint, enabled FROM workers WHERE worker_id=?",
+                           (a.worker_id,)).fetchone()
+        if row is None:
+            print("error: no worker with that name; see `hera worker list`", file=sys.stderr)
+            return 2
+        if not row[2]:
+            print("error: that worker is switched off", file=sys.stderr)
+            return 2
+        from .dhca.dispatch import CredentialError, coordinator_credentials
+        try:                                    # the same checks as every coordinator request (key not readable by others)
+            cert, key = coordinator_credentials(cert=a.client_cert or None, key=a.client_key or None,
+                                                warn=lambda m: print(f"warning: {m}", file=sys.stderr))
+        except CredentialError as e:
+            hint = "" if (a.client_cert or a.client_key) else " (or pass --client-cert and --client-key)"
+            print(f"error: {e}{hint}", file=sys.stderr)
+            return 2
+        if not a.timeout > 0:
+            print("error: --timeout must be above 0", file=sys.stderr)
+            return 2
+        dest = Destination(a.worker_id, row[0], worker=WorkerEndpoint(fingerprint=row[1], client_cert=cert,
+                                                                      client_key=key, timeout_s=a.timeout))
+        labels = LabelStore(conn)
+        gateway = Gateway(conn, labels, GrantStore(conn), {a.worker_id: dest}, **_WORKER_SEAMS)
+        header = P.encode(P.ProbeRequest(worker_id=a.worker_id))
+        label = P.label_control(labels, header, allowed_hashes=set())
+        res = gateway.send(a.worker_id, [Segment(label.artefact_id, header)], purpose="dhca:probe",
+                           envelope=P.envelope)
+        if not res.sent:
+            print(f"error: the worker was not reached: {res.reason}", file=sys.stderr)
+            return 1
+        if res.status != 200:
+            print(f"error: the worker answered with an error (status {res.status})", file=sys.stderr)
+            return 1
+        try:
+            msg, _ = P.unframe(res.body)
+        except P.ProtocolError:
+            print("error: the worker's answer was not understood", file=sys.stderr)
+            return 1
+        if not isinstance(msg, P.ProbeReply) or msg.worker_id != a.worker_id:
+            print("error: the worker's answer did not match the name you registered", file=sys.stderr)
+            return 1
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    if a.json:
+        print(json.dumps(dataclasses.asdict(msg), indent=2, sort_keys=True))
+        return 0
+    gpus = ", ".join(f"{g.vendor} ({g.vram_bytes // 2**30} GiB)" for g in msg.gpus) or "none"
+    print(f"worker {msg.worker_id} answered (this is what it claims; HERA does not take its word for results):")
+    print(f"  system: {msg.os} {msg.arch}, {msg.cpu_cores} cores, {msg.total_ram_bytes // 2**30} GiB memory")
+    print(f"  sandbox: {msg.sandbox_mechanism}, self-test {'passed' if msg.sandbox_ok else 'FAILED'}")
+    print(f"  backends: {', '.join(msg.backends) or 'none'}; graphics cards: {gpus}")
+    print(f"  mode: {msg.mode}; program version {msg.worker_program_version}; protocol {msg.protocol_version}")
+    return 0
+
+
+def _worker_remove(a) -> int:
+    import sqlite3
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        if conn.execute("SELECT 1 FROM workers WHERE worker_id=?", (a.worker_id,)).fetchone() is None:
+            print("error: no worker with that name; see `hera worker list`", file=sys.stderr)
+            return 2
+        try:
+            with conn:
+                conn.execute("DELETE FROM workers WHERE worker_id=?", (a.worker_id,))
+            print(f"removed worker {a.worker_id}")
+        except sqlite3.IntegrityError:      # it has job history: keep the rows, stop using it
+            with conn:
+                conn.execute("UPDATE workers SET enabled=0 WHERE worker_id=?", (a.worker_id,))
+            print(f"worker {a.worker_id} already ran jobs, so its history is kept and it is switched off instead")
+    finally:
+        conn.close()
+    return 0
+
+
+def _worker(a) -> int:
+    return {"add": _worker_add, "list": _worker_list, "probe": _worker_probe,
+            "remove": _worker_remove}[a.wcmd](a)
+
+
+def _jobs_parser(sub) -> None:
+    jb = sub.add_parser("jobs", help="jobs sent to workers")
+    jsub = jb.add_subparsers(dest="jcmd", required=True)
+    jl = jsub.add_parser("list", help="the newest jobs: job, task, worker, state, attempt (no secrets are shown)")
+    jl.add_argument("--task", help="only the jobs of this task")
+    jl.add_argument("--limit", type=int, default=50, help="how many to show (default 50)")
+    jl.add_argument("--json", action="store_true", help="print the list as JSON")
+
+
+def _jobs(a) -> int:
+    import json
+    if a.limit < 1:
+        print("error: --limit must be at least 1", file=sys.stderr)
+        return 2
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        q = "SELECT job_id, task_id, worker_id, state, attempt_no, epoch, granted_at FROM job_leases"
+        args: tuple = ()
+        if a.task:
+            q, args = q + " WHERE task_id=?", (a.task,)
+        rows = [dict(zip(("job_id", "task_id", "worker_id", "state", "attempt", "epoch", "granted_at"), r))
+                for r in conn.execute(q + " ORDER BY granted_at DESC, job_id LIMIT ?", (*args, a.limit))]
+    finally:
+        conn.close()
+    if a.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("no jobs yet")
+    for r in rows:
+        print("  ".join([r["job_id"], r["task_id"], r["worker_id"] or "-", r["state"], f"attempt={r['attempt']}"]))
+    return 0
+
+
+def _sim_parser(sub) -> None:
+    sm = sub.add_parser("sim", help="try the job scheduler on invented workers (simulated numbers, nothing real runs)",
+                        description="Runs the scheduler simulator on made-up scenarios and prints how long each "
+                                    "scheduling policy takes. The numbers are SIMULATED, not measured. The same "
+                                    "seed always gives the same answer.")
+    sm.add_argument("--scenario", default="all", help="a scenario name, or 'all' (default)")
+    sm.add_argument("--seed", type=int, default=None, help="random seed (default: each scenario's own)")
+    sm.add_argument("--list", action="store_true", help="list the scenarios and stop")
+    sm.add_argument("--json", action="store_true", help="print the results as JSON")
+
+
+def _sim_secs(ms: int | None) -> str:
+    return "did not finish" if ms is None else f"{ms // 1000}.{(ms % 1000) // 100} s"
+
+
+def _sim(a) -> int:
+    import json
+    from .dhca import sim
+    if a.list:
+        for s in sim.SCENARIOS.values():
+            print(f"{s.name:<16} {s.description}")
+        return 0
+    names = list(sim.SCENARIOS) if a.scenario == "all" else [a.scenario]
+    if any(n not in sim.SCENARIOS for n in names):
+        print(f"error: unknown scenario; known: {', '.join(sim.SCENARIOS)}", file=sys.stderr)
+        return 2
+    out = []
+    for n in names:
+        sc = sim.SCENARIOS[n]
+        seed = sc.seed if a.seed is None else a.seed
+        res = {pol: sim.simulate(sc, pol, seed) for pol in sim.POLICIES}
+        done = {p: r.makespan_ms for p, r in res.items() if r.makespan_ms is not None}
+        best = min(done, key=lambda p: (done[p], sim.POLICIES.index(p))) if done else None
+        out.append({"scenario": n, "description": sc.description, "seed": seed, "fastest": best,
+                    "policies": {p: {"makespan_ms": r.makespan_ms, "lost_attempts": r.lost_attempts,
+                                     "backups": r.backups} for p, r in res.items()}})
+    if a.json:
+        print(json.dumps(out, indent=2))
+        return 0
+    for k, o in enumerate(out):
+        if k:
+            print()
+        print(f"{o['scenario']}: {o['description']} (simulated, seed {o['seed']})")
+        for p, r in o["policies"].items():
+            print(f"  {p:<11} all jobs done in {_sim_secs(r['makespan_ms'])}; "
+                  f"{r['lost_attempts']} lost attempts, {r['backups']} backup runs")
+        print(f"  fastest: {o['fastest'] or 'none finished'}")
+    return 0

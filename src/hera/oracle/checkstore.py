@@ -278,6 +278,20 @@ def mint_hidden_check_labels(conn: sqlite3.Connection) -> None:
         (HIDDEN_CHECK_LABEL_PREFIX,))
 
 
+def backfill_never_leaving(conn: sqlite3.Connection) -> None:
+    """Run both never-leaving mints over everything recorded, in one transaction. Idempotent; safe
+    with no check sets or receipts. The only full rescan (``verify`` mints just the new receipt)."""
+    from . import verify                      # late: verify imports this module
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        mint_hidden_check_labels(conn)
+        verify.mint_receipt_labels(conn)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def summary_hash_of(conn: sqlite3.Connection, checkset_hash: str) -> str | None:
     """Hash of the requirements summary a check set was frozen against, or None (frozen before schema 6,
     or without one)."""

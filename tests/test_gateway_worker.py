@@ -553,7 +553,8 @@ def test_a_label_under_a_hidden_check_id_never_leaves_even_declassified(conn, ce
 
 def test_anything_derived_from_a_receipt_never_leaves_at_any_depth(conn, certs, monkeypatch):
     e, leaks = hidden_env(conn, certs, monkeypatch)
-    e.labels.put(Label("receipt:r1", RepoClass.PUBLIC, content_hash(RECEIPT_JSON.encode())))
+    conn.execute("INSERT OR REPLACE INTO labels(artefact_id,repo_class,content_hash,findings_json,derived_from_json) "
+                 "VALUES(?,?,?,?,?)", ("receipt:r1", "public", content_hash(RECEIPT_JSON.encode()), "[]", "[]"))
     e.label("task", "pub", b"task text")
     derive(e.labels, artefact_id="summary", inputs=["receipt:r1", "task"], data=b"summary " + MARKER)
     prompt = b"prompt built on the summary " + MARKER
@@ -601,7 +602,8 @@ def test_receipt_bytes_are_recognised_whatever_their_label(conn, certs, monkeypa
 def test_send_tool_refuses_hidden_content_too(conn, certs, monkeypatch):
     e, leaks = hidden_env(conn, certs, monkeypatch)
     payload = json.dumps({"q": MARKER.decode()}, separators=(",", ":")).encode()
-    e.labels.put(Label("hidden-check:t1:c8", RepoClass.PUBLIC, content_hash(payload)))
+    conn.execute("INSERT OR REPLACE INTO labels(artefact_id,repo_class,content_hash,findings_json,derived_from_json) "
+                 "VALUES(?,?,?,?,?)", ("hidden-check:t1:c8", "public", content_hash(payload), "[]", "[]"))
     r = e.gw.send_tool("tool:pack", [Segment("hidden-check:t1:c8", payload)],
                        params={"q": MARKER.decode()}, purpose="tool")
     assert not r.sent and r.reason == G.NEVER_LEAVES
