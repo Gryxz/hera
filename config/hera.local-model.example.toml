@@ -1,0 +1,59 @@
+# HERA settings for ONE model running on this computer (Qwen or any other), no API key, no cost.
+# Copy to ~/.hera/hera.toml, then change the two lines marked CHANGE. See START-HERE.md.
+#
+# Works with any server that speaks the OpenAI chat API on this machine: Ollama, LM Studio,
+# llama.cpp (llama-server), MLX (mlx_lm.server) or vLLM. The server must run on THIS computer
+# (127.0.0.1): HERA refuses a "local" model at any other address.
+
+[budget]                       # caps for paid models; a local model costs $0 and is exempt
+per_task_usd = 3.00
+per_day_usd = 4.00
+per_month_usd = 45.00
+month_reserve_fraction = 0.10
+strong_tier_max_share = 0.35
+
+[prices]
+as_of = "2026-11-23"
+
+[prices.tiers.local]           # free
+input = 0.0
+output = 0.0
+cache_read = 0.0
+cache_write = 0.0
+
+[recovery]
+max_retries = 2
+max_candidates_per_tier = 2
+max_turns = 30
+max_tokens = 4096
+
+[local_model]
+max_context_tokens = 12000
+enable_thinking = false        # Qwen "thinks" by default; HERA wants short, direct replies
+
+# The model HERA uses for the work. It is named "default" so HERA picks it for every task.
+[providers.default]
+kind = "openai_compat"
+local = true
+tier = "local"
+#
+# CHANGE 1: the exact model name your server lists (Ollama: `ollama list`;
+#           any server: curl http://127.0.0.1:PORT/v1/models).
+model = "qwen-CHANGE-ME"
+#
+# CHANGE 2: keep ONE pair (url + dialect) for the server you run, delete or comment out the rest.
+# Ollama (default port 11434)
+url = "http://127.0.0.1:11434/v1/chat/completions"
+dialect = "ollama"
+# LM Studio (default port 1234)
+# url = "http://127.0.0.1:1234/v1/chat/completions"
+# dialect = "openai_generic"
+# llama.cpp llama-server (default port 8080)
+# url = "http://127.0.0.1:8080/v1/chat/completions"
+# dialect = "llamacpp"
+# MLX mlx_lm.server on a Mac (default port 8080)
+# url = "http://127.0.0.1:8080/v1/chat/completions"
+# dialect = "mlx_lm"
+# vLLM (default port 8000)
+# url = "http://127.0.0.1:8000/v1/chat/completions"
+# dialect = "vllm"
