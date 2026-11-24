@@ -30,7 +30,7 @@ if ! out="$(git pull --ff-only "$B" integration 2>&1)"; then
 fi
 ok "Code updated to $(git rev-parse --short HEAD)"
 
-[ -x .venv/bin/python ] || fail "No .venv found." "./scripts/setup-mac.sh"
+[ -x .venv/bin/python ] || fail "No .venv found." "./scripts/setup-mac.sh (Mac) or ./scripts/setup-linux.sh (Linux)"
 echo "Reinstalling HERA (this can take a few minutes)..."
 if ! out="$(.venv/bin/python -m pip install -q -e . 2>&1)"; then
   echo "  pip said:"; printf '%s\n' "$out" | tail -n 10 | sed 's/^/    /'

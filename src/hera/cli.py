@@ -156,10 +156,14 @@ def main(argv: list[str] | None = None) -> int:
     _worker_parser(sub)
     _jobs_parser(sub)
     _sim_parser(sub)
+    from . import setup_wizard
+    setup_wizard.add_parser(sub)
     a = ap.parse_args(argv)
     if a.cmd == "doctor":
         from . import doctor
         return doctor.run(as_json=a.json, report=a.report)
+    if a.cmd == "setup":
+        return setup_wizard.run(a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
             or (a.cmd == "checks" and not a.skip_validation)) and compat.is_native_windows():
         print(f"error: SandboxUnavailable: {compat.WSL2_MESSAGE}", file=sys.stderr)    # before any model call
@@ -1923,18 +1927,64 @@ def _tool_clean(raw: bytes) -> str:
     return "".join(ch if ch == "\n" or ch.isprintable() else "?" for ch in text)
 
 
+def _tool_probe_files(argv: list) -> tuple[list, list, list]:
+    """The probe argv with each existing regular file named by a path (one containing a separator)
+    replaced by its real path, and those real paths, to be made readable (never writable) inside
+    the sandbox. Only the files themselves are exposed, not their directories. A file whose real
+    path is on or under an entry of the sandbox's deny list (or is the same file, e.g. a hard
+    link) is never exposed and is passed on as given, so it stays unreadable inside. Nor is any
+    file with more than one hard link (it may be a link to a file inside a denied folder); a
+    note naming its argument position is returned for it.
+    The program (argv[0]) is run as given and only its real path is exposed: a program reached
+    through a link (e.g. another venv's python) outside the paths the sandbox already shows
+    cannot start under bwrap; write that pack by hand."""
+    import os
+    from . import sandbox
+    deny = sandbox._default_deny(())
+
+    def denied(real: str) -> bool:
+        for d in deny:
+            if sandbox._is_under(real, d):
+                return True
+            try:
+                if os.path.isfile(d) and os.path.samefile(real, d):
+                    return True
+            except OSError:
+                pass
+        return False
+
+    out, files, notes = [], [], []
+    for i, a in enumerate(argv):
+        if os.sep in a and os.path.isfile(a):
+            real = os.path.realpath(a)
+            try:
+                linked = os.stat(real).st_nlink > 1
+            except OSError:
+                linked = True
+            if linked:                       # a hard link may be a file inside a denied folder
+                notes.append(f"note: argument {i} is a file with more than one hard link; "
+                             "it was not made readable inside the sandbox")
+            elif not denied(real):
+                files.append(real)
+                a = a if i == 0 else real
+        out.append(a)
+    return out, list(dict.fromkeys(files)), notes
+
+
 def _tool_probe(argv: list, allow_unsandboxed: bool) -> str:
     """Run argv + --help and argv + --version in the sandbox, in an empty temporary directory."""
     import dataclasses
     import tempfile
     from . import sandbox
+    argv, files, notes = _tool_probe_files(argv)
     base = sandbox.Limits()
-    parts = []
+    parts = list(notes)
     for flag in ("--help", "--version"):
         with tempfile.TemporaryDirectory() as tmp:
             limits = dataclasses.replace(base, wall_s=10)
             try:
-                r = sandbox.run([*argv, flag], cwd=tmp, limits=limits, allow_unsandboxed=allow_unsandboxed)
+                r = sandbox.run([*argv, flag], cwd=tmp, limits=limits, read_only=files,
+                                allow_unsandboxed=allow_unsandboxed)
             except sandbox.SandboxUnavailable:
                 raise
             except (ValueError, OSError):

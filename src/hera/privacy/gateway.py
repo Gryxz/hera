@@ -27,6 +27,7 @@ from . import translog
 from .gate import LOCAL, permitted_destinations
 from .grants import GrantStore
 from .labels import LabelStore, content_hash
+from . import control_scan as _control
 
 
 @dataclass(frozen=True)
@@ -737,10 +738,13 @@ class Gateway:
             if not self.scanners:
                 raise _Blocked("no scanners configured")
         found: dict[str, list[str]] = {}
+        views = [self._scan_view(dest, envelope, i, seg, labels[i], tool) for i, seg in enumerate(segments)]
+        typed_view = views[0] is not segments[0].data
+        views += [seg.data for seg in tool_scan or ()]
         for scanner in self.scanners:
-            for seg in list(segments) + list(tool_scan or ()):
+            for seg, view in zip(list(segments) + list(tool_scan or ()), views):
                 try:
-                    names = [str(n) for n in scanner(seg.data)]
+                    names = [str(n) for n in scanner(view)]
                 except Exception:
                     raise _Blocked("scanner error") from None
                 if names:
@@ -771,10 +775,37 @@ class Gateway:
             raise _Blocked("envelope error") from None
         if not isinstance(payload, bytes):
             raise _Blocked("envelope error")
+        if typed_view and (len(segments) > 2 or payload != segments[0].data + b"\n"
+                           + (segments[1].data if len(segments) == 2 else b"")):
+            # the typed view was scanned, so what leaves must be exactly that header framed
+            # (header, LF, optional slice), as the DHCA envelope frames it
+            raise _Blocked("envelope error")
         if len(payload) > self.max_payload_bytes:
             raise _Blocked("oversize payload")
         self._refuse_never_leaving([], [payload])
         return payload
+
+    @staticmethod
+    def _scan_view(dest: Destination, envelope: Envelope | None, index: int, seg: Segment,
+                   label: Label, tool: bool) -> bytes:
+        """The bytes the scanners read for one segment (units W4.G, W4.G2). Always `seg.data`,
+        except for a DHCA control header on the worker path: a worker destination, an envelope
+        given, segment 1, labelled public under `control_scan.CONTROL_ID_PREFIX + sha256 of these
+        bytes` and derived from `control_scan.CONTROL_ORIGIN` only. Then the scanners read
+        `control_scan.scan_copy`, the header with every field typed as a hash, UUID or nonce
+        replaced by a fixed placeholder; the real header is what is sent, and `_decide` then requires
+        the payload to be exactly that header framed. The copy logic is this package's own: no
+        caller supplies it. Slices and every other send are scanned in full."""
+        if (tool or dest.worker is None or envelope is None or index != 0
+                or seg.artefact_id != _control.CONTROL_ID_PREFIX + content_hash(seg.data)
+                or label.artefact_id != seg.artefact_id or label.repo_class is not RepoClass.PUBLIC
+                or tuple(label.derived_from) != (_control.CONTROL_ORIGIN,)):
+            return seg.data
+        try:
+            copy = _control.scan_copy(seg.data)
+        except Exception:
+            raise _Blocked("scanner error") from None
+        return copy
 
     def _refuse_never_leaving(self, labels: Sequence[Label], blobs: Sequence[bytes]) -> None:
         """Hidden checks and oracle receipts never go to a non-local destination, whatever the

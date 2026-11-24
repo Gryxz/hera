@@ -65,7 +65,7 @@ You can pick the place: `hera doctor --report ~/Documents`.
 |---|---|---|
 | FAIL `sandbox-exec is missing` | The Mac's built-in sandbox program is gone. Very rare. | Use a standard macOS install. |
 | FAIL `bubblewrap is not installed` (Linux) | Linux needs bubblewrap. | `sudo apt install bubblewrap` |
-| FAIL `bubblewrap ... cannot start` (Linux) | The system blocks it. | Run the `sysctl` command shown. |
+| FAIL `bubblewrap ... cannot start` (Linux) | The system blocks it. | See "bwrap is blocked on Ubuntu 24.04" below. It is your decision. |
 
 ### `node` (optional)
 | What you see | What it means | What to do |
@@ -124,6 +124,29 @@ Never paste a key into a chat, an email or any file. Type or paste it only into 
 | FAIL `model file ... was not found` | The model path in `hera.toml` is wrong. | Correct `model = ...` under `[local_model]`. |
 
 `hera doctor` never starts the model. To test it really works: `hera host check`.
+
+## Setup problems
+
+**"Setup refused my folder path"** (unsafe characters). Setup writes the folder's path into your shell settings,
+so it only accepts letters, digits, spaces and `. _ - /`. Quotes, `$`, backticks, `;`, `&` and similar are refused.
+Move or rename the folder, for example to `~/hera`, then run the setup command again. Nothing was changed.
+
+**"bwrap is blocked on Ubuntu 24.04".** bubblewrap (HERA's Linux sandbox) is installed, but Ubuntu 24.04 and
+newer stop ordinary programs from using "user namespaces" by default. Setup stops and does not change this itself.
+It is an owner decision, because the fix lowers a protection for the whole computer. If you decide to allow it,
+an administrator can run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (it lasts until the next
+reboot; making it permanent is a separate step we do not cover). Debian's equivalent is
+`sudo sysctl -w kernel.unprivileged_userns_clone=1`. If you would rather not, HERA's sandboxed commands will not
+run on that machine. WSL2 is believed not to be affected, but that is not confirmed.
+
+**"Ollama not found from WSL".** Ollama or LM Studio is running on Windows, but Ubuntu in WSL2 looks at its own
+`127.0.0.1`. Either install and run Ollama inside Ubuntu (recommended), or turn on Windows 11 22H2+ mirrored
+networking. Steps: `docs/SETUP-WINDOWS.md`, section "Your model server and WSL2".
+
+**"`hera setup` found no model server".** HERA looks only on this computer, on ports 11434 (Ollama), 1234 (LM
+Studio) and 8080 (llama.cpp, MLX). Start your server (open the Ollama app or run `ollama serve`; in LM Studio start
+the server in the Developer tab), make sure a model is downloaded or loaded, then run `hera setup` again. On Windows
+with WSL2, see the entry above. Nothing was written.
 
 ## Common Mac problems
 

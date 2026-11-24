@@ -15,6 +15,10 @@ Frame (one HTTP body): header bytes, one LF, then the body bytes. The header is 
 JSON above, which never contains a raw LF; the body is empty except for `blob/put` requests and
 `blob/get` replies, whose header declares its `length`. `frame`/`unframe` and `envelope` are pure.
 
+`scan_copy` is what the gateway scans in place of a control header sent to a worker: the same
+header with every field typed as a hash, UUID or nonce replaced by a fixed placeholder (unit W4.G;
+random hex can hold a digit run the card scanner would refuse). The real header is sent.
+
 `label_control` labels segment 1 (the header) of an outbound request as public under its own id,
 `dhca-control:<sha256>`. It takes no caller id, so it can never write an `artifact:*` row. (The spec
 places it in `privacy/labels.py`; this unit may not touch that file, so it lives here, beside the
@@ -29,6 +33,7 @@ from collections.abc import Set
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar
 
+from ..privacy import control_scan as _cs
 from ..privacy.labels import LabelStore, content_hash
 from ..types import Label, RepoClass
 
@@ -37,8 +42,8 @@ SLICE_BYTES = 1_048_576                 # section 5: 1 MiB slices; last may be s
 REPLY_CAP_BYTES = 64 * 1024             # section 5: the codec caps every header / non-blob reply
 MAX_OUTPUTS = 256                       # result descriptor entries
 MAX_LIST = 32                           # probe lists (backends, gpus, runtimes)
-CONTROL_ID_PREFIX = "dhca-control:"
-CONTROL_ORIGIN = "hera-dhca-control"
+CONTROL_ID_PREFIX = _cs.CONTROL_ID_PREFIX    # owned by privacy/control_scan.py (the gateway's side)
+CONTROL_ORIGIN = _cs.CONTROL_ORIGIN
 _I64 = 2 ** 63 - 1
 
 
@@ -107,10 +112,21 @@ ARTIFACT_HASH = _Kind("artifact_hash", _HEX64)   # checked against allowed_hashe
 SHA256 = _Kind("sha256", _HEX64)                 # a hash that names no artifact (probe, slice bytes)
 NONCE = _Kind("nonce", _HEX64)                   # secrets.token_hex(32)
 UUID = _Kind("uuid", re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII))
+# An offer's task id: UUID-shaped, but it may be the user's own task id carried verbatim
+# (`dispatch.wire_task_id`), so it is deliberately NOT in SCAN_PLACEHOLDERS and is always scanned.
+TASK_ID = _Kind("task_id", UUID.pattern)
 WORKER_ID = _Kind("worker_id", re.compile(r"[a-z0-9-]{1,32}", re.ASCII))
 VERSION = _Kind("version", re.compile(r"b?[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}", re.ASCII))
 INT = _int()
 BOOL = _Kind("bool")
+
+# W4.G: the field types whose values are random or content-derived identifiers (a SHA-256 content
+# hash, a `token_hex(32)` nonce, a UUID) and so can never be personal data, each with the fixed
+# placeholder that stands for it in the copy of a control header the gateway scans (`scan_copy`,
+# owned by privacy/control_scan.py; `_check_scan_table` below keeps its field table equal to this
+# codec's declarations). Keyed on the declared type of a field, never on what its bytes look like.
+SCAN_PLACEHOLDERS: tuple[tuple[_Kind, str], ...] = tuple(
+    (k, _cs.PLACEHOLDERS[k.name][0]) for k in (ARTIFACT_HASH, SHA256, NONCE, UUID))
 
 
 def _f(kind: _Kind, default: Any = None, *, optional: bool = False):
@@ -203,7 +219,7 @@ class OfferRequest(_Message):
     KIND: ClassVar[str] = "offer"
     REQUEST: ClassVar[bool] = True
     job_id: str = _f(UUID)
-    task_id: str = _f(UUID)
+    task_id: str = _f(TASK_ID)          # not placeholdered: may be user text (see TASK_ID)
     worker_id: str = _f(WORKER_ID)
     epoch: int = _f(_int(1))
     lease_nonce: str = _f(NONCE)
@@ -501,6 +517,25 @@ def artifact_hashes(msg: _Message) -> tuple[str, ...]:
                 elif kind.item is ARTIFACT_HASH:
                     out.append(x)
     return tuple(out)
+
+
+# ---------------------------------------------------------------- scanning copy (W4.G)
+
+scan_copy = _cs.scan_copy        # the gateway's own function; re-exported for callers and tests
+
+
+def _check_scan_table() -> None:
+    """privacy/control_scan.py's field table must be exactly this codec's request fields and types,
+    and its patterns this codec's patterns; checked at import, so the two can never drift."""
+    want = {k: {f.name: f.metadata["kind"].name for f in fields(MESSAGES[k])} for k in REQUEST_KINDS}
+    if want != _cs.REQUEST_FIELDS:
+        raise RuntimeError("privacy/control_scan.py REQUEST_FIELDS differs from the DHCA codec")
+    for kind, _ in SCAN_PLACEHOLDERS:
+        if _cs.PLACEHOLDERS[kind.name][1].pattern != kind.pattern.pattern:
+            raise RuntimeError("privacy/control_scan.py PLACEHOLDERS differs from the DHCA codec")
+
+
+_check_scan_table()
 
 
 # ---------------------------------------------------------------- framing (pure)

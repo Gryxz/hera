@@ -12,8 +12,8 @@ Rules (from the measured Mac baseline, docs/MODELHOST.md):
   privacy gate, so whatever listens on the port must be a child HERA spawned itself.
 
 Standard library only. The only network use is `http.client` and `socket` connecting to 127.0.0.1
-(health checks, the model list, the "is the port free" probe, and the one n_probs completion helper
-`ModelHost.n_probs_completion` used by `hera probe local`); `loopback_url` is the one place a URL is
+(health checks, the model list, the "is the port free" probe, the one n_probs completion helper
+`ModelHost.n_probs_completion` used by `hera probe local`, and `list_loopback_models` used by `hera setup`); `loopback_url` is the one place a URL is
 built. No request or response content is ever logged here.
 
 Which runtime runs (MLX, llama.cpp, Ollama, vLLM, an external endpoint) is data: `runtimes.py`. A
@@ -290,6 +290,42 @@ def refuse_unsupported_platform() -> None:
 def loopback_url(port: int, path: str = "") -> str:
     """The only place this module builds a URL: always http://127.0.0.1:<port>."""
     return f"http://{LOOPBACK}:{int(port)}{path}"
+
+
+MAX_LISTED_MODELS = 200
+MAX_MODEL_LIST_BYTES = 1_000_000
+
+
+def list_loopback_models(port: int, *, host: str = LOOPBACK, timeout: float = 2.0) -> list[str]:
+    """`hera setup`: which models does a server the owner already runs on this computer list?
+    One ``GET /v1/models`` on 127.0.0.1:<port>, nothing else: any other host is refused before a
+    connection is made (no name is resolved), no content and no key is sent, no redirect is followed.
+    Returns at most MAX_LISTED_MODELS string ids exactly as the server sent them. They are UNTRUSTED:
+    the caller validates a name before showing or writing it. HostError when nothing answers or the
+    answer is not an OpenAI-style model list (the server's own text is never put in the message)."""
+    if host != LOOPBACK:
+        raise HostError(f"only {LOOPBACK} is probed for a model server")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("port must be an integer from 1 to 65535")
+    conn = http.client.HTTPConnection(LOOPBACK, port, timeout=timeout)
+    try:
+        conn.request("GET", LEGACY_MODELS_PATH, headers={"Accept": "application/json"})
+        resp = conn.getresponse()
+        body = resp.read(MAX_MODEL_LIST_BYTES + 1)
+        if resp.status != 200:
+            raise HostError(f"GET {LEGACY_MODELS_PATH} answered HTTP {int(resp.status)}")
+        if len(body) > MAX_MODEL_LIST_BYTES:
+            raise HostError(f"GET {LEGACY_MODELS_PATH} answered more than {MAX_MODEL_LIST_BYTES} bytes")
+        data = json.loads(body)["data"]
+        if not isinstance(data, list):
+            raise TypeError
+        return [m["id"] for m in data[:MAX_LISTED_MODELS] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    except (OSError, http.client.HTTPException) as e:
+        raise HostError(f"GET {LEGACY_MODELS_PATH} on port {port} failed ({type(e).__name__})") from None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise HostError(f"GET {LEGACY_MODELS_PATH} on port {port} did not return a model list") from None
+    finally:
+        conn.close()
 
 
 def scrubbed_env(environ: Mapping[str, str], port: int, context: int) -> dict[str, str]:

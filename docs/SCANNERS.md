@@ -17,6 +17,10 @@ A scanner is a callable `bytes -> list[str]`. It returns finding **names** only 
 
 `BLOCKING(findings) -> blocking findings` takes every finding of one payload (all segments). Everything blocks, except `term:signal#i` on its own: it is recorded in the transmission log but does not block. A signal together with any `pii:` finding blocks. `term:review#i` blocks and the notice is "held for user review". Non-blocking findings are written to `scanner_json` of the transmission row.
 
+## DHCA control headers on the worker path (W4.G)
+
+About 1 random SHA-256 hex value in 550 holds a digit run that the card or tracking rule reads as personal data. For a DHCA control header sent to a worker (worker destination, `protocol.envelope`, segment 1, labelled by `protocol.label_control`), the gateway's scanners read `protocol.scan_copy(header)` instead of the header itself: the header with every field whose declared codec type is an artifact hash, a SHA-256, a nonce or a UUID (`protocol.SCAN_PLACEHOLDERS`) replaced by a fixed placeholder, after the value is checked against its type. The choice is keyed on the field's type, never on a pattern over the bytes. A header that does not strictly decode, or a value that does not validate (wrong length, upper case, not hex), is scanned as it is. Every other field (worker id, integers, and the offer's `task_id`, typed `protocol.TASK_ID` because a UUID task id is the user's own text carried verbatim) is scanned as sent, so a card-shaped value there still blocks. A task id that is not a UUID is replaced on the wire by a coordinator-made UUID derived from it, derived again while the scanners would block it. The real header is what is sent and logged. File slices and every other send are scanned in full, unchanged. Tests: `tests/test_w4g_scanner_typed_fields.py`.
+
 ## Measured corpus results
 
 From `pytest -s tests/test_scanners_corpus.py`. The corpus is synthetic (seeded, generated at runtime, invented data): 8-13 positives per category, each tried plain and in transformed form, plus 63 benign look-alikes. Recall is the share of samples whose specific expected finding was produced (the `(decoded)` form counts).

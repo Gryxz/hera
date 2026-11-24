@@ -30,6 +30,24 @@ advice to use WSL2, even with `--allow-unsandboxed`; `sandbox.run` refuses on it
 `hera checks freeze --skip-validation` creates a bare repository with git and is untested there.
 WSL1 is not supported (no bubblewrap); `compat.is_wsl2()` does not report it as WSL2.
 
+## Setup scripts
+
+One command per OS (see `START-HERE.md`). Every row except Ubuntu/Debian was **never run on a real machine**: the
+scripts are tested with stand-ins that record what would run, or (Windows) with text checks only.
+
+| Platform | Command | Installs (after one yes, default No) | Tested how |
+|---|---|---|---|
+| macOS Apple Silicon | `./scripts/setup-mac.sh` | Xcode command line tools; Python 3.12 via existing Homebrew, else opens the python.org page | stubs only, never a real Mac |
+| macOS Intel | `./scripts/setup-mac.sh` | refused with a message | stubs only |
+| Debian / Ubuntu | `./scripts/setup-linux.sh` | `python3 python3-venv git bubblewrap` via `apt` | stubs, plus a real `--check-only` run on Linux |
+| Fedora | `./scripts/setup-linux.sh` | `python3 git bubblewrap` via `dnf` | stubs only, never a real Fedora |
+| Other Linux | `./scripts/setup-linux.sh` | nothing: checks and prints the fix | stubs only |
+| Windows 10 (19041+) / 11 | double-click `Setup-Windows.cmd` (run twice) | WSL2 + Ubuntu via `wsl.exe --install -d Ubuntu`, then the Linux script inside | text checks only, never a real Windows PC |
+
+All of them accept a dry run (`--check-only`; Windows `-CheckOnly`) and `--no-install` (Windows `-NoInstall`).
+Never installed by any script: Homebrew, Ollama, LM Studio, Node.js, models. Windows model servers are not at
+`127.0.0.1` inside WSL2 unless Windows 11 22H2+ mirrored networking is on (`docs/SETUP-WINDOWS.md`).
+
 ## Limits and assumptions
 
 - **Python 3.11 or newer.** `tomllib` is imported by `config.py`, `cli.py`, `oracle/summary.py`,

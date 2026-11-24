@@ -989,7 +989,7 @@ def test_a_lease_nonce_the_gateway_would_block_is_drawn_again(one):
     c, *_ = one
     draws = iter([CARD_LIKE_NONCE, "c" * 64])
     blocked_alone = c.dispatcher(FakeClock(), nonce=lambda: CARD_LIKE_NONCE).run_job(c.job())
-    assert blocked_alone.state == "BLOCKED"                       # the scanner itself is unchanged
+    assert blocked_alone.state == "ACCEPTED"   # W4.G: a typed nonce field is scanned as a placeholder (owner-approved edit)
     out = c.dispatcher(FakeClock(), nonce=lambda: next(draws)).run_job(c.job())
     assert out.state == "ACCEPTED"
     assert c.conn.execute("SELECT lease_nonce FROM job_leases WHERE job_id=?", (out.job_id,)).fetchone()[0] == "c" * 64

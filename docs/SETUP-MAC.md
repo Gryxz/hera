@@ -1,5 +1,8 @@
 # Set up HERA on your MacBook (M1)
 
+**Never run for real:** this Mac path has only been tested with stand-ins, never on a real Mac by the authors.
+Your first run is the first real one. If anything looks wrong, send `hera doctor --report`.
+
 You run one command. It shows a tick (✓) or a cross (✗) for each step. If a step shows ✗, the line under it that starts
 with `Fix:` is the exact command to copy and run.
 
@@ -26,6 +29,14 @@ If your Mac says it needs "developer tools", click Install, wait for it to finis
 ```
 cd ~/hera && ./scripts/setup-mac.sh
 ```
+
+Setup checks for two things and, if one is missing, **shows the exact command and asks once** (`[y/N]`, default No):
+
+- **Xcode command line tools** (they include git). After your yes it runs `xcode-select --install`. Apple opens
+  a window: click **Install**, wait, then run the setup command again.
+- **Python 3.11 or newer.** If Homebrew is already on your Mac, after your yes it runs `brew install python@3.12`.
+  If not, it **opens the python.org download page**: download the macOS installer there, run it (it asks for your
+  password), then run the setup command again. Setup does not install Homebrew and does not download Python itself.
 
 It takes a few minutes the first time (the install step alone can take several minutes while it says
 "Installing HERA..."; that is normal, wait for it) and a few seconds after that. Running it again is always safe.
@@ -56,8 +67,9 @@ Terminal windows; `n` is fine too (the shortcut goes in `~/.zshrc`, or `~/.bash_
 3. Still stuck? Run `~/hera/.venv/bin/hera doctor --report` and send the file it creates to the developer.
    More help: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
-The script never installs Homebrew, never asks for your password and never downloads and runs anything unseen.
-To only look without changing anything: `./scripts/setup-mac.sh --check-only`.
+The script never installs Homebrew, Ollama, LM Studio or models, never uses `sudo` and never downloads and runs
+anything. To only look without changing anything: `./scripts/setup-mac.sh --check-only`. To report problems but never
+install: `./scripts/setup-mac.sh --no-install`.
 
 ## 6. Updating when you get a new bundle
 
@@ -69,6 +81,9 @@ cd ~/hera && ./scripts/update-from-bundle.sh ~/Downloads/hera-full.bundle
 
 It checks the file, updates the code, reinstalls and runs the doctor. If it says you have local changes, run
 `git status` and send the developer the output; do not delete anything.
+
+When setup ends and you have no settings yet, it runs `hera setup` to connect your local model (Ollama or LM
+Studio). You can also run `~/hera/.venv/bin/hera setup` any time.
 
 ## 7. The hardware check form (gate G2)
 

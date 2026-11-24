@@ -976,3 +976,56 @@ def test_every_url_the_module_builds_is_on_127_0_0_1():
             assert (isinstance(first, ast.Name) and first.id == "LOOPBACK") or \
                    (isinstance(first, ast.Tuple) and isinstance(first.elts[0], ast.Name)
                     and first.elts[0].id == "LOOPBACK")
+
+
+# ---- list_loopback_models (`hera setup`, OPS-X.1) -----------------------------------------------------------------
+def _serve_fake(tmp_path, mode):
+    import subprocess
+    port = free_port()
+    proc = subprocess.Popen([sys.executable, "-I", str(FAKE), "--port", str(port), "--mode", mode,
+                             "--record", str(tmp_path / f"{mode}.jsonl")],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return port, proc
+        except OSError:
+            assert time.monotonic() < deadline and proc.poll() is None
+            time.sleep(0.05)
+
+
+def test_list_loopback_models_reads_the_fake_servers_list_and_sends_nothing(tmp_path):
+    from hera.modelhost import list_loopback_models
+    started = [_serve_fake(tmp_path, m) for m in ("normal", "empty_models", "no_models_route")]
+    try:
+        (p_normal, _), (p_empty, _), (p_404, _) = started
+        assert list_loopback_models(p_normal) == ["fake-9b"]
+        assert list_loopback_models(p_empty) == []
+        with pytest.raises(modelhost.HostError, match="HTTP 404"):
+            list_loopback_models(p_404)
+        assert requests_seen(tmp_path / "normal.jsonl") == []      # GET only: no body was ever posted
+    finally:
+        for _, proc in started:
+            proc.kill()
+            proc.wait()
+
+
+def test_list_loopback_models_refuses_any_other_host_before_connecting(monkeypatch):
+    from hera.modelhost import list_loopback_models
+
+    def no_connection(*a, **k):
+        raise AssertionError("a connection was built")
+    monkeypatch.setattr(modelhost.http.client, "HTTPConnection", no_connection)
+    for host in ("localhost", "0.0.0.0", "::1", "127.0.0.2", "192.168.1.20", "example.invalid", ""):
+        with pytest.raises(modelhost.HostError, match="only 127.0.0.1"):
+            list_loopback_models(11434, host=host)
+    for port in (0, 65536, -1, True, "11434", 1.5):
+        with pytest.raises(ValueError):
+            list_loopback_models(port)
+
+
+def test_list_loopback_models_with_nothing_listening_is_a_host_error():
+    from hera.modelhost import list_loopback_models
+    with pytest.raises(modelhost.HostError, match="failed"):
+        list_loopback_models(free_port(), timeout=1.0)

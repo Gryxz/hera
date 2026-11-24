@@ -217,12 +217,24 @@ def new_job_id() -> str:
 
 
 def wire_task_id(task_id: str) -> str:
-    """The `task_id` an offer carries (a UUID): the task's own id if it is one, else derived from it."""
+    """The `task_id` an offer carries (a UUID): the task's own id if it is one, else derived from it.
+
+    The offer's `task_id` field is typed `protocol.TASK_ID`, which the gateway never replaces by a
+    placeholder (W4.G), because a UUID task id is the user's own text carried verbatim: a card-shaped
+    one is scanned and refused. A derived id is coordinator-made, so it is derived again (with a
+    counter, deterministically) while the default scanners would block it."""
     try:
-        P.UUID.check(task_id, "task_id")
+        P.TASK_ID.check(task_id, "task_id")
         return task_id
     except P.ProtocolError:
-        return str(uuid.UUID(bytes=hashlib.sha256(task_id.encode("utf-8")).digest()[:16], version=4))
+        pass
+    value = ""
+    for n in range(_DRAWS):
+        seed = task_id if n == 0 else f"{task_id}\x00{n}"
+        value = str(uuid.UUID(bytes=hashlib.sha256(seed.encode("utf-8")).digest()[:16], version=4))
+        if not _blocked_by(value, default_scanners(), BLOCKING):
+            break
+    return value
 
 
 @dataclass(frozen=True)

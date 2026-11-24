@@ -35,8 +35,13 @@ HARD_MIN_GIT = (2, 13)     # `rev-parse --absolute-git-dir`; below this HERA can
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 GB = 1024 ** 3
 DISK_WARN_GB, DISK_FAIL_GB = 20, 2   # local models are 5-10 GB each; artifacts grow over time
+BWRAP_BLOCKED_FIX = (
+    "Ubuntu 24.04+ blocks the sandbox by default. To allow it, an administrator can run "
+    "`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; this weakens a system protection, so decide "
+    "first (see docs/TROUBLESHOOTING.md). Debian: `sudo sysctl -w kernel.unprivileged_userns_clone=1`")
 SETUP_FIX_MAC = "from the HERA folder, run `./scripts/setup-mac.sh` (it offers a `hera` shortcut)"
-SETUP_FIX = ("from the HERA folder, run `python3 -m venv .venv && . .venv/bin/activate && pip install -e .`")
+SETUP_FIX = ("from the HERA folder, run `./scripts/setup-linux.sh` (on Windows, use WSL2 and run it inside Ubuntu); "
+             "by hand: `python3 -m venv .venv && . .venv/bin/activate && pip install -e .`")
 
 # Rows of docs/COMPATIBILITY.md: how much of each is backed by a real run (CI) rather than reading code.
 _ROW_NOTE = {
@@ -98,7 +103,8 @@ def check_git() -> Check:
     exe, ver = _git_version()
     if exe is None:
         return Check("git", FAIL, "git was not found on PATH",
-                     "install git (macOS: `xcode-select --install`; Debian/Ubuntu: `sudo apt install git`)")
+                     "install git (macOS: `xcode-select --install`; Linux: run `./scripts/setup-linux.sh`, "
+                     "or `sudo apt install git` on Debian/Ubuntu)")
     if ver is None:
         return Check("git", FAIL, "git is on PATH but `git --version` could not be read",
                      "reinstall git and check that `git --version` works")
@@ -125,10 +131,10 @@ def check_sandbox(info: compat.PlatformInfo) -> Check:
         if shutil.which("bwrap"):
             return Check("sandbox", FAIL, "bubblewrap is installed but cannot start (unprivileged user namespaces "
                          "are probably blocked, or this is a restricted container)",
-                         "Ubuntu 24.04+: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; "
-                         "Debian: `sudo sysctl -w kernel.unprivileged_userns_clone=1`")
+                         BWRAP_BLOCKED_FIX)
         return Check("sandbox", FAIL, "no sandbox mechanism: bubblewrap (bwrap) is not installed",
-                     "install bubblewrap: `sudo apt install bubblewrap` (Fedora: `sudo dnf install bubblewrap`)")
+                     "install bubblewrap: run `./scripts/setup-linux.sh`, or `sudo apt install bubblewrap` "
+                     "(Fedora: `sudo dnf install bubblewrap`)")
     return Check("sandbox", FAIL, f"no sandbox mechanism exists for {sys.platform}", "use macOS, Linux or WSL2")
 
 
