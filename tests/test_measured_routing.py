@@ -145,9 +145,16 @@ def _art(conn, objects, kind, data):
 
 
 def plant_table(conn, data: bytes, *, kind="baseline", verdicts=("PASS", "PASS", "PASS"), promote_by="human:alex",
-                override=True, thresholds=None, report_bytes=b"{}\n"):
+                override=True, thresholds=None, report_bytes=None):
     """A routing experiment of ``routing:stage-a`` whose ``rules`` output is ``data``, graded on the held-out
-    list and (if ``promote_by``) promoted; returns its id."""
+    list and (if ``promote_by``) promoted; returns its id. Its ``report`` input is ``report_bytes``, by
+    default an invented report that recomputes to ``data`` (W5.A2c), or ``{}`` if ``data`` is no table."""
+    if report_bytes is None:
+        try:
+            ev = json.loads(data)["evidence"]["retries.success_rate"]
+            report_bytes = (json.dumps({"summary": summary(ev["num"], ev["den"] - ev["num"])}) + "\n").encode()
+        except Exception:
+            report_bytes = b"{}\n"
     objects = LocalArtifactStore()
     config = _art(conn, objects, "config", b"invented routing config\n")
     heldout = _art(conn, objects, "dataset", json.dumps({"format": "hera-heldout/1", "tasks": TASKS},
@@ -246,7 +253,7 @@ def test_the_table_is_read_through_experiments_read_only():
     assert ledger_imports == {"experiments.read"}
     calls = {f"{n.func.value.id}.{n.func.attr}" for n in ast.walk(tree) if isinstance(n, ast.Call)
              and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.value.id == "read"}
-    assert calls == {"read.incumbent", "read.usable"}
+    assert calls == {"read.incumbent", "read.usable", "read.output_hash"}
 
 
 # -- (4) the ladder state machine is still pure --------------------------------------------------------

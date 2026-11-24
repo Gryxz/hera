@@ -154,8 +154,10 @@ def main(argv: list[str] | None = None) -> int:
     _exp_parser(sub)
     _tool_parser(sub)
     _worker_parser(sub)
+    _pair_parser(sub)
     _jobs_parser(sub)
     _sim_parser(sub)
+    _model_parser(sub)
     from . import setup_wizard
     setup_wizard.add_parser(sub)
     a = ap.parse_args(argv)
@@ -180,10 +182,14 @@ def main(argv: list[str] | None = None) -> int:
         return _tool(a)
     if a.cmd == "worker":
         return _worker(a)
+    if a.cmd == "pair":
+        return _pair(a)
     if a.cmd == "jobs":
         return _jobs(a)
     if a.cmd == "sim":
         return _sim(a)
+    if a.cmd == "model":
+        return _model(a)
     if a.cmd == "host":
         return _host(a)
     if a.cmd == "verify":
@@ -2121,7 +2127,7 @@ _WORKER_SEAMS: dict = {}     # tests only: Gateway(resolver=..., worker_connecto
 
 
 def _worker_parser(sub) -> None:
-    wk = sub.add_parser("worker", help="the other computers that may run jobs for you: add, list, probe, remove",
+    wk = sub.add_parser("worker", help="the other computers that may run jobs for you: pair, add, list, probe, remove",
                         description="A worker is another computer on your own network that runs jobs for HERA. "
                                     "You add each one by hand, with the fingerprint of its certificate, so HERA "
                                     "only ever talks to the machine you named.")
@@ -2153,6 +2159,17 @@ def _worker_parser(sub) -> None:
     wp.add_argument("--json", action="store_true", help="print the worker's answer as JSON")
     wr = wsub.add_parser("remove", help="forget a worker (if it already ran jobs it is switched off instead)")
     wr.add_argument("worker_id", metavar="NAME")
+    wq = wsub.add_parser("pair", help="run ON THE WORKER: turn on pairing for 10 minutes and print the line to paste "
+                                      "into `hera pair` on the coordinator",
+                         description="Run this on the worker computer, not the coordinator. It makes this "
+                                     "computer's own key and certificate once (the key never leaves it), turns on "
+                                     "pairing mode in the running worker program for 10 minutes, and prints one "
+                                     "line. Paste that line into `hera pair NAME '<line>'` on the coordinator. "
+                                     "The code in it works once, for 10 minutes, and 3 wrong tries lock it.")
+    wq.add_argument("--address", help="this computer's address as the coordinator reaches it: its Tailscale name "
+                                      "(for example my-pc.tailnet-name.ts.net) or 100.x.y.z address; never "
+                                      "localhost. Without it the line has a placeholder you must replace.")
+    wq.add_argument("--port", type=int, default=8443, help="the worker program's port (its `port` setting; default 8443)")
 
 
 def _worker_fingerprint(text: str) -> str | None:
@@ -2164,11 +2181,32 @@ def _worker_fingerprint(text: str) -> str | None:
     return t if len(t) == 64 and all(c in "0123456789abcdef" for c in t) else None
 
 
-def _worker_add(a) -> int:
+def _check_worker_labels(text: str) -> list[str] | None:
+    labels = [x.strip() for x in text.split(",") if x.strip()]
+    bad = [x for x in labels if x not in _WORKER_LABELS]
+    if bad or not labels or len(set(labels)) != len(labels):
+        return None
+    return labels
+
+
+def _insert_worker(conn, wid: str, url: str, fp: str, labels: list[str], by: str) -> str | None:
+    """The one write of a new `workers` row (`hera worker add` and `hera pair`); an error text or None."""
     import json
-    import re
     import sqlite3
     import time
+    try:
+        with conn:
+            conn.execute("INSERT INTO workers (worker_id, name, endpoint_url, cert_fingerprint, allowed_labels_json, "
+                         "enabled, added_by, added_at) VALUES (?,?,?,?,?,1,?,?)",
+                         (wid, wid, url, fp, json.dumps(sorted(labels)), by, time.time()))
+    except sqlite3.IntegrityError as exc:
+        return ("a worker with that name already exists" if "never replaced" in str(exc) or "UNIQUE" in str(exc)
+                else "the store refused it")
+    return None
+
+
+def _worker_add(a) -> int:
+    import re
     from .privacy.gateway import worker_url_problem
     wid = a.worker_id
     if not re.fullmatch(_WORKER_ID_RE, wid) or wid == "local":
@@ -2186,9 +2224,8 @@ def _worker_add(a) -> int:
                "scheme must be https": "the address must start with https://"}.get(problem, problem)
         print(f"error: not an acceptable worker address: {why}", file=sys.stderr)
         return 2
-    labels = [x.strip() for x in a.labels.split(",") if x.strip()]
-    bad = [x for x in labels if x not in _WORKER_LABELS]
-    if bad or not labels or len(set(labels)) != len(labels):
+    labels = _check_worker_labels(a.labels)
+    if labels is None:
         print("error: --labels must be a list from: " + ", ".join(_WORKER_LABELS)
               + " (sensitive data can never go to a worker)", file=sys.stderr)
         return 2
@@ -2199,17 +2236,12 @@ def _worker_add(a) -> int:
     if conn is None:
         return 1
     try:
-        with conn:
-            conn.execute("INSERT INTO workers (worker_id, name, endpoint_url, cert_fingerprint, allowed_labels_json, "
-                         "enabled, added_by, added_at) VALUES (?,?,?,?,?,1,?,?)",
-                         (wid, wid, a.url, fp, json.dumps(sorted(labels)), a.by, time.time()))
-    except sqlite3.IntegrityError as exc:
-        reason = "a worker with that name already exists" if "never replaced" in str(exc) or "UNIQUE" in str(exc) \
-            else "the store refused it"
-        print(f"error: {reason}", file=sys.stderr)
-        return 2
+        err = _insert_worker(conn, wid, a.url, fp, labels, a.by)
     finally:
         conn.close()
+    if err is not None:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
     print(f"added worker {wid} (certificate {fp[:_FP_SHOWN]}...). Run `hera worker probe {wid}` to check it.")
     return 0
 
@@ -2336,7 +2368,187 @@ def _worker_remove(a) -> int:
 
 def _worker(a) -> int:
     return {"add": _worker_add, "list": _worker_list, "probe": _worker_probe,
-            "remove": _worker_remove}[a.wcmd](a)
+            "remove": _worker_remove, "pair": _worker_pair}[a.wcmd](a)
+
+
+# -- hera worker pair / hera pair (unit R9.3; hera/dhca/pairing.py, docs/TWO-MACHINES.md section 9) ------
+WORKER_CERT_NAME = "worker"          # <HERA_HOME>/certs/worker.{crt,key}: the worker's own pair, made once
+PAIRING_FILE_NAME = "worker-pairing.json"
+
+
+def _own_keypair(name: str):
+    """(key, cert) of this computer's own pair under certs_dir(), made with openssl on first use.
+    Refuses half a pair and a key other users can read."""
+    import os
+    from . import certs
+    root = paths.certs_dir()
+    key, crt = root / f"{name}.key", root / f"{name}.crt"
+    if not key.exists() and not crt.exists():
+        key, crt = certs.make_keypair(name, root)
+        print(f"made this computer's {name} key and certificate in {root} (the key never leaves this computer)",
+              file=sys.stderr)
+    elif not (key.is_file() and crt.is_file()):
+        raise certs.CertError(f"only one of {key.name} and {crt.name} is in {root}; move it away and run this again")
+    if os.name == "posix" and os.stat(key).st_mode & 0o077:
+        raise certs.CertError(f"the key {key} can be read by other users of this computer; fix it with: chmod 600 {key}")
+    return key, crt
+
+
+def _worker_pair(a) -> int:
+    """On the worker: arm pairing mode and print the one line to paste."""
+    import os
+    import time
+    from . import certs
+    from .dhca import pairing as PR
+    host = PR.PLACEHOLDER_HOST
+    try:
+        if a.address is not None:
+            host = PR.check_host(a.address.strip())
+        port = PR.check_port(a.port)
+        _key, crt = _own_keypair(WORKER_CERT_NAME)
+        fingerprint = certs.fingerprint(crt)
+    except (PR.PairingError, certs.CertError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    code = PR.new_code()
+    expires_at = int(time.time()) + PR.TTL_S
+    target = paths.hera_home() / PAIRING_FILE_NAME
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(PR.encode_arm(PR.code_hash(code), expires_at, fingerprint))
+        os.replace(tmp, target)                 # only the code's hash is stored, never the code
+    except OSError as e:
+        print(f"error: could not write {target}: {e.strerror or type(e).__name__}", file=sys.stderr)
+        return 1
+    line = PR.format_line(host, port, fingerprint, code)
+    until = time.strftime("%H:%M", time.localtime(expires_at))
+    print(f"Pairing is on until {until} (10 minutes). On the coordinator, run (NAME is a short name you pick, "
+          "for example pc-1):", file=sys.stderr)
+    print(f"  hera pair NAME '{line}'", file=sys.stderr)
+    if host == PR.PLACEHOLDER_HOST:
+        print(f"Replace {PR.PLACEHOLDER_HOST} with this computer's Tailscale name first (or run again with "
+              "--address); the coordinator refuses the line until you do.", file=sys.stderr)
+    print("The worker program must be running, with \"pairing_file\" set to "
+          f"{target} in its config. The code works once; 3 wrong tries lock it.", file=sys.stderr)
+    print(line, flush=True)
+    return 0
+
+
+def _pair_parser(sub) -> None:
+    pp = sub.add_parser("pair", help="pair this computer (the coordinator) with a worker, using the line "
+                                     "`hera worker pair` printed on the worker",
+                        description="Paste the whole line that `hera worker pair` printed on the worker, in "
+                                    "quotes. HERA connects through the privacy gateway, checks that the worker's "
+                                    "certificate matches the fingerprint in the line BEFORE sending anything, then "
+                                    "sends the one-time code and this computer's public certificate (never its "
+                                    "key). On success the worker is registered here, as `hera worker add` would.")
+    pp.add_argument("worker_id", metavar="NAME", help="short name for the worker, for example pc-1")
+    pp.add_argument("line", metavar="LINE", help="the line from `hera worker pair`, in quotes")
+    pp.add_argument("--labels", default="public",
+                    help="what the worker may ever receive, comma separated, from: public, personal, "
+                         "proprietary (default: public; sensitive data never goes to a worker)")
+    pp.add_argument("--by", default="human:owner", help="who is pairing: human:<name> (default human:owner)")
+    pp.add_argument("--timeout", type=float, default=15.0, help="seconds to wait in total (default 15)")
+
+
+def _pair(a) -> int:
+    """On the coordinator: pair with a worker through the gateway's pinned worker path."""
+    import re
+    from . import certs
+    from .dhca import pairing as PR
+    from .dhca.dispatch import CredentialError, coordinator_credentials
+    from .privacy.gateway import (PAIR_ID_PREFIX, PAIR_ORIGIN, PIN_MISMATCH, Destination, Gateway, Segment,
+                                  WorkerEndpoint, worker_url_problem)
+    from .privacy.grants import GrantStore
+    from .privacy.labels import LabelStore, content_hash
+    from .privacy.policy import load_policy
+    from .privacy.scanners import BLOCKING, default_scanners
+    from .types import Label, RepoClass
+    wid = a.worker_id
+    if not re.fullmatch(_WORKER_ID_RE, wid) or wid == "local":
+        print("error: the worker name must be 1 to 32 lowercase letters, digits or dashes, and not 'local'",
+              file=sys.stderr)
+        return 2
+    try:
+        line = PR.parse_line(a.line)
+    except PR.PairingError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    problem = worker_url_problem(line.url)
+    if problem is not None:
+        print(f"error: not an acceptable worker address: {problem}", file=sys.stderr)
+        return 2
+    labels = _check_worker_labels(a.labels)
+    if labels is None or not a.by.startswith("human:") or len(a.by) == 6 or not a.timeout > 0:
+        print("error: --labels must be a list from: " + ", ".join(_WORKER_LABELS) + "; --by must look like "
+              "human:<name>; --timeout must be above 0", file=sys.stderr)
+        return 2
+    conn = _open_db()
+    if conn is None:
+        return 1
+    try:
+        if conn.execute("SELECT 1 FROM workers WHERE worker_id=?", (wid,)).fetchone() is not None:
+            print("error: a worker with that name already exists; pick another name", file=sys.stderr)
+            return 2
+        try:
+            _own_keypair("coordinator")
+            cert, key = coordinator_credentials(warn=lambda m: print(f"warning: {m}", file=sys.stderr))
+            with open(cert, encoding="ascii") as f:
+                pem = f.read()
+            message = PR.encode_pair_request(line.code, pem)       # the public certificate only
+        except (certs.CertError, CredentialError, PR.PairingError, OSError, ValueError) as e:
+            print(f"error: this computer's certificate: {e}", file=sys.stderr)
+            return 2
+        digest = content_hash(message)
+        label = Label(PAIR_ID_PREFIX + digest, RepoClass.PUBLIC, digest, (), (PAIR_ORIGIN,))
+        store = LabelStore(conn)
+        store.put(label)
+        policy = load_policy(paths.policy_dir() / "policy.toml")
+        dest = Destination(wid, line.url, worker=WorkerEndpoint(fingerprint=line.fingerprint, client_cert=cert,
+                                                               client_key=key, timeout_s=a.timeout))
+        gateway = Gateway(conn, store, GrantStore(conn), {wid: dest}, scanners=default_scanners(policy),
+                          blocking=BLOCKING, **_WORKER_SEAMS)
+        res = gateway.send(wid, [Segment(label.artefact_id, message)], purpose="dhca:pair",
+                           envelope=PR.envelope)
+        if not res.sent:
+            if res.reason == PIN_MISMATCH:
+                print("error: the worker's certificate does NOT match the fingerprint in the line; nothing was "
+                      "sent. Check you pasted the line from the right computer.", file=sys.stderr)
+            elif res.transport_error:
+                print(f"error: the worker was not reached ({res.reason}). Is the worker program running, and "
+                      "was `hera worker pair` run there in the last 10 minutes?", file=sys.stderr)
+            else:
+                print(f"error: the privacy gateway refused the pair message: {res.reason}", file=sys.stderr)
+            return 1
+        try:
+            status = PR.decode_pair_reply(res.body) if res.status == 200 else None
+        except PR.PairingError:
+            status = None
+        if status != "paired":
+            why = {"wrong_code": "the code was wrong (check the line; tries are limited)",
+                   "locked": "3 wrong codes: pairing is locked; run `hera worker pair` on the worker again",
+                   "expired": "the code expired; run `hera worker pair` on the worker again",
+                   "closed": "pairing mode is not on; run `hera worker pair` on the worker again",
+                   "failed": "the worker could not store this computer's certificate; see its output"}
+            print(f"error: the worker did not pair: {why.get(status, 'its answer was not understood')}",
+                  file=sys.stderr)
+            return 1
+        err = _insert_worker(conn, wid, line.url, line.fingerprint, labels, a.by)
+        if err is not None:
+            print(f"error: the worker paired but could not be registered here: {err}", file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+    print(f"paired with worker {wid} (certificate {line.fingerprint[:_FP_SHOWN]}...). "
+          f"Run `hera worker probe {wid}` to check it.")
+    return 0
 
 
 def _jobs_parser(sub) -> None:
@@ -2422,4 +2634,105 @@ def _sim(a) -> int:
             print(f"  {p:<11} all jobs done in {_sim_secs(r['makespan_ms'])}; "
                   f"{r['lost_attempts']} lost attempts, {r['backups']} backup runs")
         print(f"  fastest: {o['fastest'] or 'none finished'}")
+    return 0
+
+
+# -- hera model add | list | remove (SEC.3b: the models HERA's local runtimes may load, models.lock) -------
+_MODEL_PREFIX_MIN = 6          # hex characters a `remove` prefix needs at least
+
+
+def _model_parser(sub) -> None:
+    md = sub.add_parser("model", help="the models HERA may run on this computer: add, list, remove",
+                        description="HERA only starts a local model whose files you added here. Adding a model "
+                                    "records a fingerprint of each file (no file paths are kept); if a file "
+                                    "changes later, HERA refuses it until you add it again.")
+    msub = md.add_subparsers(dest="mcmd", required=True)
+    ma = msub.add_parser("add", help="allow a model: a .gguf file, or a folder with .safetensors files (MLX)",
+                         description="Allow one model that is already on this computer: a .gguf file, or a "
+                                     "model folder with .safetensors files (for example an MLX model). Older "
+                                     "formats that can run code (.bin, .pt, .pth, .pkl, .ckpt) are refused, "
+                                     "and so are shortcuts (symbolic links) and model names that would need a "
+                                     "download.")
+    ma.add_argument("path", metavar="FILE_OR_FOLDER")
+    msub.add_parser("list", help="show every allowed model file")
+    mr = msub.add_parser("remove", help="stop allowing a model file (by the start of its fingerprint)")
+    mr.add_argument("digest", metavar="FINGERPRINT",
+                    help=f"the start of the fingerprint `hera model list` shows (at least {_MODEL_PREFIX_MIN} "
+                         "characters)")
+    mr.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+
+
+def _model_size(n: int) -> str:
+    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
+        if n >= scale:
+            return f"{n / scale:.1f} {unit}"
+    return f"{n} bytes"
+
+
+def _model(a) -> int:
+    from . import modelpolicy as mp
+    if a.mcmd == "add":
+        try:
+            real, entries = mp.add_model(a.path)
+        except mp.ModelRefused as e:
+            print(f"Not added: {e}", file=sys.stderr)
+            return 2
+        except OSError as e:
+            print(f"Not added: could not save the list of allowed models ({type(e).__name__})", file=sys.stderr)
+            return 2
+        kind = "model folder" if real.is_dir() else "model file"
+        total = sum(e["size"] for _, e in entries)
+        print(f"Added the {kind} {real.name}: {len(entries)} file(s), {_model_size(total)}.")
+        for digest, e in entries:
+            print(f"  name: {e['name']}  format: {e['format']}  size: {_model_size(e['size'])}  "
+                  f"fingerprint: {digest}")
+        print("HERA may now run it. If any of these files changes, add the model again.")
+        return 0
+    try:
+        data = mp.load_lock()
+    except mp.ModelRefused as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    models = (data or {}).get("models", {})
+    if a.mcmd == "list":
+        if not models:
+            print("No models are allowed yet. Add one with: hera model add <model file or folder>")
+            return 0
+        for digest, e in sorted(models.items(), key=lambda kv: (kv[1].get("note", ""), kv[1]["name"], kv[0])):
+            note = f"  ({e['note']})" if e.get("note") else ""
+            print(f"{digest[:19]}  {e['name']}  {e['format']}  {_model_size(e['size'])}{note}")
+        print(f"{len(models)} allowed model file(s). Remove one with: hera model remove <fingerprint start>")
+        return 0
+    want = a.digest.strip().lower()
+    want = want if want.startswith("sha256:") else "sha256:" + want
+    if len(want) - len("sha256:") < _MODEL_PREFIX_MIN or not all(c in "0123456789abcdef" for c in want[7:]):
+        print(f"error: give at least the first {_MODEL_PREFIX_MIN} characters (0-9, a-f) of the fingerprint "
+              "that `hera model list` shows", file=sys.stderr)
+        return 2
+    hits = sorted(d for d in models if d.startswith(want))
+    if not hits:
+        print("error: no allowed model has a fingerprint starting like that (see `hera model list`)",
+              file=sys.stderr)
+        return 2
+    if len(hits) > 1:
+        print("error: more than one model matches; give more of the fingerprint:", file=sys.stderr)
+        for d in hits:
+            print(f"  {d}  {models[d]['name']}", file=sys.stderr)
+        return 2
+    digest = hits[0]
+    name = models[digest]["name"]
+    if not a.yes:
+        try:
+            answer = input(f"Stop allowing {name} ({digest[:19]})? HERA will then refuse to run it. [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing removed.")
+            return 1
+    try:
+        mp.remove_entry(digest)
+    except (mp.ModelRefused, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"Removed {name}. HERA will no longer run it.")
     return 0

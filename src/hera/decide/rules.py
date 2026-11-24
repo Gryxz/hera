@@ -11,13 +11,19 @@ fewer than ``SMALL_N`` observations (the report's ``n<5`` rule) leaves its field
 A table changes nothing until it is the output of the incumbent of ``routing:stage-a``, which only
 a ``human:`` or ``rule:`` actor can promote through ``experiments.promotion``. ``load_routing_table``
 is the one ledger reader here: it reads the incumbent through ``experiments.read`` only (``incumbent``,
-``usable``), like ``core.load_policy``, and imports nothing from ``experiments.promotion`` or
-``experiments.records``.
+``output_hash``, ``usable``) and runs no SQL, like ``core.load_policy``, and imports nothing from
+``experiments.promotion`` or ``experiments.records``.
 
 W5.A2b hardening: promotion alone is not enough. The incumbent must be of kind ``routing`` or
 ``baseline`` (``ROUTING_KINDS``, checked by ``read.usable``; a ``prompt`` experiment promoted at
 ``routing:stage-a`` sets no rule) and the table artifact must be indexed with a label
 (``artifacts.index``; an unindexed object is unlabelled). Anything else runs today's rules.
+
+W5.A2c: the table must also be what its evidence recomputes to. The incumbent's single ``report``
+input link is read back and ``table_from_report`` (the computation that made the table) must give the
+table's bytes exactly, so planted or forged evidence is refused; and the table's label must be exactly
+``derived_class`` of the report's (the strictest input class, as ``privacy.labels.derive`` labels a
+derivation), so a table cannot carry a looser or a different class than the report it came from.
 
 A task's table is fixed by its first run and recorded in its routing event (agent/orchestrator.py),
 so a rollback of ``routing:stage-a`` reaches only tasks started after it: a started task replays its
@@ -35,6 +41,7 @@ from typing import Mapping, Sequence
 from ..artifacts import index
 from ..experiments import read
 from ..interfaces import Advice, Question
+from ..types import RepoClass
 
 MODES = ("rules", "shadow", "canary", "promoted")
 ACTING_MODES = ("canary", "promoted")       # modes in which a candidate's advice can be acted on
@@ -84,6 +91,7 @@ RULES = RulesBackend()
 ROUTING_TARGET = "routing:stage-a"          # docs/EXPERIMENTS.md section 10
 ROUTING_FORMAT = "hera-routing-table/1"
 ROUTING_LINK = "rules"                      # name of the incumbent experiment's output link
+REPORT_LINK = "report"                      # name of its input link: the report the table is computed from
 ROUTING_KINDS = ("routing", "baseline")     # experiment kinds whose output may set the routing rules
 FALLBACK = "unreadable"                     # the one fallback_reason of a table that runs today's rules
 SMALL_N = 5                                 # report.SMALL_N: below this a rate changes nothing (test)
@@ -192,6 +200,39 @@ def parse_routing_table(data: bytes) -> dict:
     return dict(sorted(rules.items()))
 
 
+def table_from_report(data: bytes) -> bytes:
+    """The table bytes a ``hera report --json`` document recomputes to (pure, W5.A2c): ``table_bytes``
+    of ``routing_table`` of its ``summary``, the computation that produced the table. Raises
+    ``ValueError`` for anything that is not such a document."""
+    if not isinstance(data, bytes):
+        raise ValueError("a report is bytes")
+    doc = json.loads(data.decode("utf-8"), object_pairs_hook=_strict)
+    if not isinstance(doc, dict) or not isinstance(doc.get("summary"), dict):
+        raise ValueError("not a report document with a summary")
+    return table_bytes(routing_table(doc["summary"]))
+
+
+def derived_class(classes: Sequence) -> RepoClass:
+    """The class of an artifact computed from inputs of ``classes`` (pure): the strictest of them, as
+    ``privacy.labels.derive`` labels a derivation; no inputs, or a class the index does not rank, raises."""
+    if not classes or any(not isinstance(c, RepoClass) or c not in index.STRICTNESS for c in classes):
+        raise ValueError("no ranked input class")
+    return max(classes, key=index.STRICTNESS.__getitem__)
+
+
+def _evidence_check(conn: sqlite3.Connection, table_hash: str):
+    """The ``read.usable(derived=...)`` check of a table: its linked report is indexed with a label, the
+    table's class is exactly the class derived from the report's, and the report recomputes to the
+    table's bytes exactly (planted or forged evidence is refused)."""
+    def check(report_hash: str, report: bytes, table: bytes) -> bool:
+        if index.get(conn, report_hash) is None:         # unindexed report: unlabelled
+            return False
+        if index.label_of(conn, table_hash) != derived_class([index.label_of(conn, report_hash)]):
+            return False
+        return table_from_report(report) == table
+    return check
+
+
 def _reachable_rules() -> list[dict]:
     """Every ``rules`` value ``measured_rules`` can return (pure): per rate, fewer than ``SMALL_N``
     observations, or a rate at 0, 1, each band threshold and just below it (the bands are constant
@@ -216,6 +257,19 @@ def _reachable_rules() -> list[dict]:
         if rules_ not in out:
             out.append(rules_)
     return out
+
+
+def recorded_table_problem(table: object) -> str | None:
+    """Why a recorded routing table is not one ``load_routing_table`` could have returned (pure,
+    W5.A2c), or None when it is: a table in force that ``valid_recorded_table`` accepts, or the fallback
+    record ``{"experiment_id", "fallback_reason": "unreadable"}``. A fixed reason text, never record data."""
+    if isinstance(table, Mapping) and set(table) == {"experiment_id", "fallback_reason"}:
+        ok = table["fallback_reason"] == FALLBACK and (table["experiment_id"] is None or (
+            isinstance(table["experiment_id"], str) and table["experiment_id"]))
+        return None if ok else "malformed fallback record"
+    if not isinstance(table, Mapping) or set(table) != {"experiment_id", "table_hash", "rules"}:
+        return "not a routing table record"
+    return None if valid_recorded_table(table) is not None else "rules or identifiers not producible"
 
 
 def valid_recorded_table(table: object) -> dict | None:
@@ -244,8 +298,9 @@ def load_routing_table(conn: sqlite3.Connection, objects) -> dict | None:
     No incumbent of ``ROUTING_TARGET`` → ``None``: today's rules, nothing to record. Otherwise the
     incumbent must have exactly one output link named ``rules`` that ``read.usable`` accepts (the
     incumbent, of a kind in ``ROUTING_KINDS``, with a passed held-out evaluation), indexed with a
-    label (an index row, not the unlabelled default of ``index.label_of``), and whose bytes
-    ``parse_routing_table`` accepts: ``{"experiment_id", "table_hash", "rules"}``. Anything
+    label (an index row, not the unlabelled default of ``index.label_of``) of exactly the class
+    derived from its single ``report`` input, which recomputes to its bytes (``_evidence_check``), and
+    whose bytes ``parse_routing_table`` accepts: ``{"experiment_id", "table_hash", "rules"}``. Anything
     uncertain → ``{"experiment_id", "fallback_reason": "unreadable"}`` and today's rules. Never
     raises for a bad ledger or file."""
     try:
@@ -255,18 +310,18 @@ def load_routing_table(conn: sqlite3.Connection, objects) -> dict | None:
     if exp_id is None:
         return None
     try:
-        hashes = [r[0] for r in conn.execute(
-            "SELECT DISTINCT hash FROM experiment_artifacts WHERE experiment_id=? AND role='output' AND name=?",
-            (exp_id, ROUTING_LINK))]
-        if len(hashes) != 1:
+        table_hash = read.output_hash(conn, exp_id, ROUTING_LINK)
+        if table_hash is None:
             raise ValueError("the incumbent has no single rules output")
-        if index.get(conn, hashes[0]) is None:           # unindexed: unlabelled (most sensitive)
+        if index.get(conn, table_hash) is None:           # unindexed: unlabelled (most sensitive)
             raise ValueError("the rules output is not indexed with a label")
-        index.label_of(conn, hashes[0])                  # a class the index rules know, or raises
+        index.label_of(conn, table_hash)                  # a class the index rules know, or raises
         store = objects() if callable(objects) else objects
-        if store is None or not read.usable(conn, hashes[0], "routing", exp_id, objects=store, kinds=ROUTING_KINDS):
+        # W5.A2c: recomputed from the linked report, and labelled exactly the class derived from it
+        if store is None or not read.usable(conn, table_hash, "routing", exp_id, objects=store, kinds=ROUTING_KINDS,
+                                            derived=(REPORT_LINK, _evidence_check(conn, table_hash))):
             raise ValueError("the rules output is not usable")
-        rules_ = parse_routing_table(store.get(hashes[0]))
+        rules_ = parse_routing_table(store.get(table_hash))
     except Exception:                                  # default-deny: anything uncertain runs today's rules
         return {"experiment_id": exp_id, "fallback_reason": FALLBACK}
-    return {"experiment_id": exp_id, "table_hash": hashes[0], "rules": rules_}
+    return {"experiment_id": exp_id, "table_hash": table_hash, "rules": rules_}

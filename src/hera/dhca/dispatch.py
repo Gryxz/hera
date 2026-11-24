@@ -118,6 +118,7 @@ RECORD_KEYS = frozenset({"exit", "stderr", "stdout", "timed_out", "tree", "trunc
 _ORIGIN = "local:dispatch"
 _RELEASE_REASON = {State.ACCEPTED: "accepted", State.EXPIRED: "expired", State.FAILED_ATTEMPT: "failed",
                    State.FAILED: "failed", State.BUDGET_CENSORED: "budget"}
+ABSENT_KIND = "worker_absent"                          # event kind: a worker missed the ready poll (R9.4)
 _SELF_LOGGED = frozenset({"result_accepted", "result_rejected_stale"})   # accept_result writes these
 _HELD = frozenset({State.OFFERED, State.OFFERED_UNSURE, State.RUNNING, State.COLLECTING})
 ADOPTING = "adopting"                       # staging journal: objects being copied into the store
@@ -655,8 +656,14 @@ class Dispatcher:
         configs = list(S.load_worker_configs(self.conn))
         remote = set(self._remote_ids())
         configs = [c for c in configs if c.worker_id in remote]
-        records = {c.worker_id: r for c in configs if c.enabled for r in [self._probe(c.worker_id)]
-                   if r is not None}
+        records = {}
+        for c in configs:
+            if c.enabled:
+                r = self._probe(c.worker_id)
+                if r is not None:
+                    records[c.worker_id] = r
+                else:                                     # asleep is not broken: an event, never an outcome
+                    self._absent(run, c.worker_id, "snapshot")
         if self.local_runtime is not None:
             configs.append(S.WorkerConfig(LOCAL, "", "", S.LABELS, True))
             records[LOCAL] = self._local_record()
@@ -668,6 +675,13 @@ class Dispatcher:
         run.order = tuple(w for w in ranked if w != LOCAL) + ((LOCAL,) if LOCAL in ranked else ())
         run.blocked_reason = assignment.blocked_reason
         run.tried = set()
+
+    def _absent(self, run: _Run, worker_id: str, stage: str) -> None:
+        """Record that `worker_id` did not answer the ready poll. An event only: it is not a lease, not an
+        epoch, and never reaches `reliability.record_outcome` (neither availability nor correctness)."""
+        with S._Tx(self.conn):
+            S._event(self.conn, run.job.task_id, ABSENT_KIND,
+                     {"job_id": run.job.job_id, "worker_id": worker_id, "stage": stage}, self.wall())
 
     def _needed(self, run: _Run) -> set[str]:
         return {*run.job.uploads, run.job.spec_hash}
@@ -684,6 +698,11 @@ class Dispatcher:
             if wid != LOCAL and not self._needed(run) <= self._allowed(wid):
                 run.excluded.add(wid)                     # a privacy rule keeps the job from this worker
                 run.blocked_reason = f"privacy: {wid} may not receive this job's inputs"
+                continue
+            if wid != LOCAL and self._probe(wid) is None:     # the ready poll: the existing probe message
+                run.excluded.add(wid)                          # skipped for this job; no lease, no outcome
+                self._absent(run, wid, "ready_poll")
+                run.blocked_reason = f"no worker ready: {wid} did not answer"
                 continue
             run.local_result = None
             nonce = _draw(self.nonce, self.gateway.scanners, self.gateway.blocking)

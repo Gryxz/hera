@@ -189,3 +189,73 @@ def late_backup(work_units: int, done_units: int, elapsed_ms: int,
     if (work_units - done_units) * elapsed_ms > (e_j + margin_ms) * done_units:
         return wid
     return None
+
+
+# ---------------------------------------------------------------- tier 2 routing (R9 decision section 3, W4.8)
+#
+# Which worker serves one tier 2 chat request. Pure like everything above: the caller passes its own
+# snapshot of each worker and the time (integer ms on its monotonic clock) and keeps the state.
+
+TIER2_COOLDOWN_BASE_MS = 5_000        # the first transport error or 503 cools a worker down for 5 s
+TIER2_COOLDOWN_MAX_MS = 320_000       # doubling on repeats, bounded (5 s x 2**6)
+TIER2_WORKER, TIER2_LOCAL, TIER2_BUSY, TIER2_UNAVAILABLE = "worker", "local", "busy", "unavailable"
+ALL_BUSY, NO_ELIGIBLE = "all_busy", "no_eligible_worker"
+
+
+@dataclass(frozen=True)
+class ServeView:
+    """The coordinator's snapshot of one serve-mode worker for tier 2 routing."""
+    worker_id: str
+    paired: bool                 # a pinned certificate is on file (and the worker is enabled)
+    ready: bool                  # the last ready poll answered
+    models: tuple[str, ...] = () # the models the coordinator knows this worker serves
+    in_flight: int = 0           # requests this coordinator has open on it now
+    slots: int = 1               # requests it serves at once (v1 worker program: 1)
+    cooldown_until_ms: int = 0   # no request before this time (tier2_cooldown)
+
+
+@dataclass(frozen=True)
+class Tier2Route:
+    """`kind` is "worker" (send to `worker_id`), "local" (the configured local fallback; the caller
+    must log it with `reason`), "busy" (every eligible worker is full) or "unavailable" (none is
+    eligible). "busy" and "unavailable" are explicit errors: nothing is queued."""
+    kind: str
+    worker_id: str | None = None
+    reason: str = ""             # "", "all_busy" or "no_eligible_worker"
+
+
+def tier2_eligible(w: ServeView, model: str, now_ms: int) -> bool:
+    """Paired, ready, the model present, not cooling down, and at least one slot."""
+    return (w.paired and w.ready and model in w.models and now_ms >= w.cooldown_until_ms
+            and w.slots >= 1)
+
+
+def tier2_route(workers: tuple[ServeView, ...] | list[ServeView], model: str, now_ms: int, *,
+                local_fallback: bool = False) -> Tier2Route:
+    """R9 decision section 3: among eligible workers with a free slot, the lowest in-flight per slot,
+    tie broken by `worker_id`. No free slot: "busy" if any worker is eligible, else "unavailable";
+    with `local_fallback` (only when configured) "local" instead, carrying the same reason."""
+    eligible = [w for w in workers if tier2_eligible(w, model, now_ms)]
+    free = [w for w in eligible if w.in_flight < w.slots]
+    if free:
+        best = min(free, key=lambda w: (Fraction(max(0, w.in_flight), w.slots), w.worker_id))
+        return Tier2Route(TIER2_WORKER, best.worker_id)
+    reason = ALL_BUSY if eligible else NO_ELIGIBLE
+    if local_fallback:
+        return Tier2Route(TIER2_LOCAL, None, reason)
+    return Tier2Route(TIER2_BUSY if eligible else TIER2_UNAVAILABLE, None, reason)
+
+
+def tier2_should_cool(*, transport_error: bool, status: int | None) -> bool:
+    """A transport error or HTTP 503 cools the worker down and the next one is tried; anything else
+    (a privacy block, another HTTP status, a malformed reply) does not."""
+    return bool(transport_error) or status == 503
+
+
+def tier2_cooldown(strikes: int, now_ms: int) -> tuple[int, int]:
+    """(cooldown_until_ms, strikes after this failure): 5 s after the first failure in a row, doubling
+    on each repeat, at most TIER2_COOLDOWN_MAX_MS. A success resets `strikes` to 0 (the caller's)."""
+    if type(strikes) is not int or strikes < 0:
+        raise ValueError("strikes must be a non-negative integer")
+    delay = min(TIER2_COOLDOWN_BASE_MS << min(strikes, 16), TIER2_COOLDOWN_MAX_MS)
+    return now_ms + delay, strikes + 1

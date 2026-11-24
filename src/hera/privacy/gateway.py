@@ -9,10 +9,13 @@ deadline and a response cap. Hidden checks and oracle receipts never go to any n
 destination, whatever the grants (`_refuse_never_leaving`).
 """
 from __future__ import annotations
+import base64
+import binascii
 import http.client
 import io
 import ipaddress
 import json
+import re
 import select
 import socket
 import ssl
@@ -208,6 +211,79 @@ RECEIPT_PREFIX = "receipt:"
 NEVER_LEAVES_PREFIXES = (HIDDEN_CHECK_PREFIX, RECEIPT_PREFIX)
 NEVER_LEAVES = "hidden checks and receipts never leave"
 _LINEAGE_LIMIT = 4096                     # label rows walked per send; more is refused (fail closed)
+
+
+# Pairing (unit R9.3): the one pair message `hera pair` sends a worker in pairing mode carries a
+# one-time code and the coordinator's PUBLIC certificate. A PEM certificate is base64 and always trips
+# the high-entropy secret rule, so it has a typed scan view (`pair_scan_copy`), given only when the
+# certificate is byte for byte the client certificate this destination already presents in its TLS
+# handshake: then the message sends nothing that the connection does not send anyway. Any other
+# certificate, a second segment, or anything that is not exactly the pair form is scanned in full.
+# These rules are the gateway's own; `dhca/pairing.py` builds the message, and tests pin the two together.
+PAIR_ID_PREFIX = "dhca-pair:"            # label id of a pair message: prefix + sha256 of its bytes
+PAIR_ORIGIN = "hera-dhca-pair"           # the only `derived_from` entry of a pair message's label
+_PAIR_CODE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}", re.ASCII)
+_PAIR_PEM = re.compile(r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/]{64}\n)*[A-Za-z0-9+/=]{1,64}\n)"
+                       r"-----END CERTIFICATE-----\n", re.ASCII)
+_PAIR_MAX_DER = 4096
+
+
+def _pem_der(text: str) -> bytes | None:
+    """DER of `text` if it is exactly one canonical PEM certificate (at most 4 KiB of DER), else None."""
+    m = _PAIR_PEM.fullmatch(text) if type(text) is str else None
+    if m is None:
+        return None
+    body = m.group(1).replace("\n", "")
+    try:
+        der = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if base64.b64encode(der).decode("ascii") != body or not 0 < len(der) <= _PAIR_MAX_DER:
+        return None
+    return der
+
+
+def presented_certificate_der(client_cert: str) -> bytes | None:
+    """DER of the one certificate in a destination's `client_cert` file (what TLS presents), else None."""
+    try:
+        with open(client_cert, encoding="ascii") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError, TypeError, ValueError):
+        return None
+    if text.count("-----BEGIN CERTIFICATE-----") != 1:
+        return None
+    try:
+        return ssl.PEM_cert_to_DER_cert(text.strip())
+    except (ValueError, ssl.SSLError):
+        return None
+
+
+def pair_scan_copy(data: bytes, presented_der: bytes | None) -> bytes:
+    """The bytes the scanners read in place of a pair message `data`, or `data` unchanged.
+
+    Only when `data` is canonical JSON of exactly `{"cert", "code", "kind": "pair", "v": 1}`, the
+    code is the printed one-time code form, and the certificate is exactly one canonical PEM
+    certificate whose DER equals `presented_der` (the destination's own client certificate). Then
+    the code and the certificate become fixed placeholders. Anything else is returned unchanged and
+    scanned as it is (a PEM then blocks): fail closed."""
+    if type(data) is not bytes:
+        raise TypeError("expected bytes")
+    if type(presented_der) is not bytes or not presented_der:
+        return data
+    try:
+        obj = json.loads(data.decode("ascii"))
+        if (type(obj) is not dict or set(obj) != {"cert", "code", "kind", "v"} or obj["kind"] != "pair"
+                or type(obj["v"]) is not int or obj["v"] != 1
+                or json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode() != data
+                or type(obj["code"]) is not str or _PAIR_CODE.fullmatch(obj["code"]) is None):
+            return data
+        der = _pem_der(obj["cert"])
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return data
+    if der is None or len(der) != len(presented_der) or der != presented_der:
+        return data
+    return json.dumps({"cert": "typed-x509-certificate", "code": "typed-pair-code", "kind": "pair", "v": 1},
+                      sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
 def _ipv4_form(ip: ipaddress.IPv4Address | ipaddress.IPv6Address):
@@ -737,6 +813,9 @@ class Gateway:
                 raise _Blocked("tool destinations take public data only")
             if not self.scanners:
                 raise _Blocked("no scanners configured")
+        if len(segments) != 1 and any(isinstance(seg.artefact_id, str) and seg.artefact_id.startswith(PAIR_ID_PREFIX)
+                                      for seg in segments):
+            raise _Blocked("a pair message is sent alone")
         found: dict[str, list[str]] = {}
         views = [self._scan_view(dest, envelope, i, seg, labels[i], tool) for i, seg in enumerate(segments)]
         typed_view = views[0] is not segments[0].data
@@ -795,7 +874,19 @@ class Gateway:
         `control_scan.scan_copy`, the header with every field typed as a hash, UUID or nonce
         replaced by a fixed placeholder; the real header is what is sent, and `_decide` then requires
         the payload to be exactly that header framed. The copy logic is this package's own: no
-        caller supplies it. Slices and every other send are scanned in full."""
+        caller supplies it. Slices and every other send are scanned in full.
+
+        The same gates, with `PAIR_ID_PREFIX` and `PAIR_ORIGIN` in place of the control ones, give a
+        pair message (unit R9.3) the scan view `pair_scan_copy`, and only when its certificate is the
+        destination's own client certificate (`_decide` also requires it to be the only segment)."""
+        if (not tool and dest.worker is not None and envelope is not None and index == 0
+                and seg.artefact_id == PAIR_ID_PREFIX + content_hash(seg.data)
+                and label.artefact_id == seg.artefact_id and label.repo_class is RepoClass.PUBLIC
+                and tuple(label.derived_from) == (PAIR_ORIGIN,)):
+            try:
+                return pair_scan_copy(seg.data, presented_certificate_der(dest.worker.client_cert))
+            except Exception:
+                raise _Blocked("scanner error") from None
         if (tool or dest.worker is None or envelope is None or index != 0
                 or seg.artefact_id != _control.CONTROL_ID_PREFIX + content_hash(seg.data)
                 or label.artefact_id != seg.artefact_id or label.repo_class is not RepoClass.PUBLIC

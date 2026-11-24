@@ -145,8 +145,13 @@ def test_cli_check_through_a_runtime_port_reports_the_runtime(hera_home, tmp_pat
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     port = free_port()
     assert cli.main(["init"]) == 0
+    from hera.modelpolicy import add_entry                    # SEC.3: only a model listed in models.lock
+    header = b'{"__metadata__":{}}'
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + b"\0" * 8)
+    add_entry(tmp_path / "m" / "model.safetensors")
     (hera_home / "hera.toml").write_text(
-        f'[local_model]\nruntime = "mlx"\nmodel = "m"\nport = {port}\nstartup_timeout_s = 20\n'
+        f'[local_model]\nruntime = "mlx"\nmodel = "{tmp_path / "m"}"\nport = {port}\nstartup_timeout_s = 20\n'
         f'[local_model.runtimes.mlx]\nexecutable = "{exe}"\nextra_args = ["--record", "{tmp_path / "r.jsonl"}"]\n'
         f"[providers.local-llm]\nkind = 'openai_compat'\nurl = 'http://127.0.0.1:{port}/v1/chat/completions'\n"
         "model = 'fake-9b'\nlocal = true\ntier = 'local'\n")

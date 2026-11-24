@@ -154,6 +154,33 @@ def check_node() -> Check:
     return Check("node", OK, f"Node.js {_ver(info.version)} ({ts})")
 
 
+def check_openssl() -> Check:
+    """The ``openssl`` program (OpenSSL or macOS's LibreSSL) can make the ECDSA P-256 key pairing needs. No network."""
+    from . import certs
+    fix = ("install openssl (macOS has one at /usr/bin/openssl; Ubuntu or WSL2: `sudo apt install openssl`); "
+           "only needed to pair a second machine")
+    exe = certs.find_openssl()
+    if exe is None:
+        return Check("openssl", WARN, "openssl not found (optional: only needed to pair a second machine)", fix)
+    flavour, text = certs.openssl_version(exe)
+    if text is None:
+        return Check("openssl", WARN, f"openssl is on PATH ({exe}) but did not report a version",
+                     "reinstall openssl and check that `openssl version` works")
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="hera-openssl-") as d:
+            key = os.path.join(d, "probe.key")
+            r = subprocess.run([exe, "ecparam", "-genkey", "-name", certs.CURVE, "-noout", "-out", key],
+                               capture_output=True, timeout=30)
+            ok = r.returncode == 0 and os.path.isfile(key) and b"PRIVATE KEY" in open(key, "rb").read()
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if not ok:
+        return Check("openssl", WARN, f"{text} cannot make an ECDSA P-256 key",
+                     "install a newer openssl (macOS: use /usr/bin/openssl; Ubuntu or WSL2: `sudo apt install openssl`)")
+    return Check("openssl", OK, f"{text} ({flavour}) can make an ECDSA P-256 key")
+
+
 def check_filesystem(label: str, directory: Path, info: compat.PlatformInfo) -> Check:
     mount = compat.is_windows_mount(directory, info.is_wsl2)
     if mount:
@@ -548,7 +575,7 @@ GROUPS = ((FAIL, "Needs fixing"), (WARN, "Worth a look"), (OK, "Good"))
 def collect() -> list[Check]:
     info = compat.platform_info()
     return [check_os(info), check_arch(info), check_python(info), check_install(info), check_git(),
-            check_sandbox(info), check_node(),
+            check_sandbox(info), check_node(), check_openssl(),
             check_filesystem("HERA_HOME", paths.hera_home(), info),
             check_filesystem("current directory", Path.cwd(), info),
             check_home(), check_store(), check_labels(), check_disk(), check_memory(info),

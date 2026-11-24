@@ -72,7 +72,7 @@ not a number), unknown keys are refused, and the error names the key.
 | `host_memory_limit_gb` | 9.0 | memory limit for the host (0 to 1024) |
 | `max_context_tokens` | 12000 | upper bound on the context cap |
 | `enable_thinking` | false | sent as `chat_template_kwargs.enable_thinking` (must be a bool) |
-| `command` | `[]` | argv of the child; `{port}` and `{context}` are replaced. Empty: no supervised host |
+| `command` | `[]` | argv of the child; `{port}` and `{context}` are replaced. Empty: no supervised host. Checked against `models.lock` like a runtime port, as far as HERA can see (below) |
 | `port` | 8091 | 1024 to 65535 |
 | `fixed_overhead_gb` | 8.0 | memory the model needs regardless of context |
 | `kv_kb_per_token` | 81 | memory per context token, in KB |
@@ -86,11 +86,11 @@ not a number), unknown keys are refused, and the error names the key.
 | `max_restarts` | 3 | restarts allowed within the window |
 | `restart_window_s` | 600 | the window |
 | `runtime` | unset | `"mlx"`, `"llama.cpp"`, `"ollama"`, `"vllm"`, `"external"` or `"auto"`: build the command from a runtime port. Not together with `command` |
-| `model` | `""` | what the runtime loads: a Hugging Face repo id or local path (mlx, vllm), the path of a local GGUF file (llama.cpp, never downloaded), or unused (ollama names it per request). Required for `auto` and for every port that takes it on its command line |
+| `model` | `""` | what the runtime loads: the absolute path of a local model folder or file (mlx, vllm), of a local GGUF file (llama.cpp), or unused (ollama names it per request). `~` is expanded; a relative path, a repo id and a URL are refused at start. Every weight file must be in `models.lock` (below). Required for `auto` and for every port that takes it on its command line |
 | `model_format` | `"auto"` | `mlx`, `gguf`, `hf`, `ollama` or `auto`: ports that cannot run that format are incompatible |
 | `model_thinks` | `true` | does the model think by default? A port that cannot turn thinking off is refused for a thinking model, at load. Unknown models are assumed to think |
 | `host` | `"127.0.0.1"` | only that literal value is accepted; anything else is refused at load |
-| `[local_model.runtimes."<port>"]` | none | per-port `executable` (replaces the program name, e.g. an absolute path) and `extra_args` (appended; `--host`, `--port`, `--uds`, `--bind`, `--listen` and `-H` are refused). The port name is quoted for `llama.cpp` |
+| `[local_model.runtimes."<port>"]` | none | per-port `executable` (replaces the program name, e.g. an absolute path) and `extra_args` (appended; `--host`, `--port`, `--uds`, `--bind`, `--listen` and `-H` are refused, and so is every flag that chooses what is loaded: see `models.lock` below). The port name is quoted for `llama.cpp` |
 
 Without `runtime` nothing changes: a raw `command` behaves exactly as before and the new keys are refused.
 `command` and `runtime` together are refused. With `runtime` set, `command` reads as a marker
@@ -219,6 +219,120 @@ nothing else. Importing the module is safe on native Windows (a test removes `os
 `signal.SIGKILL` and imports it). `hera host start`, `check` and a lease there are refused with "run HERA under
 WSL2". macOS and Linux behaviour is unchanged.
 
+### Which model files may be loaded (`models.lock`, SEC.3)
+
+`runtimes.render_launch` checks the model before it returns a command, so the host cannot start a runtime
+port without the check; a raw `command` is checked by `modelpolicy.check_command` at config load and again
+just before it is started (`src/hera/modelpolicy.py`, `tests/test_models_lock.py`).
+
+**What is checked**
+
+- Only `.gguf` and `.safetensors` files. Pickle formats (`.bin`, `.pt`, `.pth`, `.pkl`, `.pickle`, `.ckpt`) are
+  refused by name, without being opened.
+- The file's SHA-256 (streamed, nothing parses it) must be in `<HERA_HOME>/models.lock`. **No lock file means no
+  model is allowed.** Then the first bytes must match the format (`GGUF`; or an 8-byte little-endian header
+  length and `{`) and the entry's format and size.
+- The model is named by an absolute path (`~` is expanded). A relative path, a Hugging Face repo id and a URL
+  are refused: the runtime would download a repo or URL and load it unchecked. Download it first (as real
+  files, not the Hugging Face cache, whose snapshot files are links), then add its files.
+- The path is resolved (links in the path followed) and that real path, the one that was checked, is what
+  goes on the command line, never the configured string.
+- llama.cpp takes one listed file. MLX and vLLM take a listed file or a model folder in which every weight
+  file is listed and nothing is a symbolic link (file or folder), a pickle file, code (`.py`, `.pyc`, `.so`,
+  `.dylib`) or weights in another format (`.npz`, `.npy`, `.h5`, `.onnx`, `.msgpack`, `.ggml`, archives, ...).
+- `extra_args` may not choose what is loaded. Refused in every spelling (`--flag value`, `--flag=value`, `_`
+  for `-`, any case): `-m`/`--model`, adapters (`--adapter-path`, `--lora*`, `--qlora-*`, `--control-vector*`),
+  draft models (`--draft-model`, `-md`, `--model-draft`, `--spec-draft-model`, `-hfd`), projectors and
+  vocoders (`-mm`, `--mmproj*`, `-mv`), tokenizers, every Hugging Face repo, file, revision, token or
+  override flag (`-hf`, `-hfr`, `-hff`, `--hf-*`, `--revision`), URLs (`-mu`, `--model-url`, `-mmu`), Docker
+  repos (`-dr`), model folders and presets (`--models-dir`, `--models-preset`, llama.cpp's `--*-default` /
+  `--*-spec` presets), vLLM's `--config`, `--load-format`, `--download-dir`, `--speculative-config`,
+  `--lora-modules`, `--enable-lora` and its code-importing flags (`--*-plugin`, `--*-cls`,
+  `--logits-processors`, `--middleware`, `--distributed-executor-backend`, `--kv-transfer-config`), and a
+  bare `--`. The rule is a deny-list: any long flag whose name contains `model`, `lora`, `adapter`, `draft`,
+  `mmproj`, `repo`, `url`, `hf-`, `tokenizer`, `revision`, `plugin`, `download`, ... is refused, except
+  `--served-model-name`, `--num-draft-tokens` and `--no-mmproj`, which only name or count. MLX and vLLM parse
+  with Python's argparse, which accepts any unambiguous prefix of a flag (`--mode x` is `mlx_lm.server
+  --model x`), so for them every prefix of a guarded flag, and of `--host`, `--port`, `--uds`, is refused too.
+  This is checked at config load and again inside `render_launch`.
+- llama.cpp's `--rpc` (it sends the model's work to other machines over the network, outside HERA's
+  gateway) is refused in every spelling (`--rpc x`, `--rpc=x`, any case, `_` for `-`; any long flag naming
+  `rpc`), in `extra_args` and anywhere in a raw `command`.
+- A raw `command`: a known runtime executable (`mlx_lm.server` and the other `mlx_lm*` / `mlx_vlm*` names,
+  `llama-server`, `llama-cli`, `vllm`; matched by base name, so `/opt/homebrew/bin/mlx_lm.server` counts) or
+  `python -m` module (any module starting `mlx_` or `vllm`, and `llama_cpp.server`) is found at **any**
+  position: behind `env`, `uv run`, `uvx`, `pipx run`, `nice`, or as `python -m ...`. From there on it gets
+  the same flag rules (with argparse abbreviations for MLX, vLLM and `llama_cpp.server`), must name its model
+  (`--model`, `-m`, or `vllm serve <path>`), and that model must pass the checks above. `llama_cpp.server`
+  takes one file, and no `NAME=VALUE` in front of it may set a setting that chooses what it loads (`MODEL`,
+  `CONFIG_FILE`, ...; it reads them from the environment).
+- After a known runtime (and its subcommand, such as `vllm serve`) no **stray plain argument** is allowed: a
+  plain argument must come straight after a flag (as its value), or be vLLM's model. vLLM lets a plain
+  argument replace `--model`, so `vllm serve` must name its model straight after `serve` (`vllm serve
+  /models/m ...`); `vllm serve --model /locked org/repo` is refused. The same rule applies to `extra_args`
+  and to every rendered MLX, llama.cpp and vLLM launch (`modelpolicy.check_rendered`).
+- In front of a known runtime: no privilege or remote wrapper (`sudo`, `doas`, `su`, `pkexec`, `docker`,
+  `podman`, `kubectl`, `ssh`, `systemd-run`, ...: HERA's checks only cover this computer and this user), no
+  option that fetches code at launch (`uv run --with`, `--with-requirements`, `uvx --from`, `pipx run
+  --spec` and its abbreviations, `--index-url`, `--extra-index-url`, `--find-links`, `--pip-args`, ...), no
+  flag that selects a model, no `env` option (`-i`, `-u`, `--unset`, `-S`, ...: they can clear HERA's
+  offline setting or hide arguments), and no `--env-file`. Any other program: the exact spellings above are
+  refused, `-m`/`--model <value>` must be an absolute local path that passes the checks, and its own flags
+  and plain arguments are left alone. Its argv gets the resolved real path in place of what was written.
+- A raw `command` may not set a variable starting `LLAMA_ARG_`, `HF_`, `HUGGING_FACE_`, `HUGGINGFACE_`,
+  `VLLM_`, `TRANSFORMERS_` or `MLXLM_` (any case): they choose a model, a repo or a download location, or
+  turn the offline setting back off (`env LLAMA_ARG_HF_REPO=... llama-server`). This covers a `NAME=VALUE`
+  token, a name glued into an option (`-eHF_HUB_OFFLINE=0`, `--env=HF_HUB_OFFLINE=0`,
+  `--preserve-env=PATH,HF_HOME`) and a name passed on by `-e`/`--env NAME`, for any program.
+- `trust_remote_code` can never be set: an argv token, environment variable or `extra_args` entry that mentions
+  it (any case, `-` or `_`, any value), or an argparse abbreviation of `--trust-remote-code`, is refused, at
+  config load and at launch.
+- A runtime port's child, and the child of a raw `command` that runs a known runtime (above), gets
+  `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `LLAMA_ARG_OFFLINE=1`,
+  `MLXLM_USE_MODELSCOPE=False` and `VLLM_USE_MODELSCOPE=False`, so a model that vanishes after the check
+  cannot turn into a download (mlx_lm and vLLM download through `huggingface_hub`, which honours
+  `HF_HUB_OFFLINE`).
+
+**What is not checked**
+
+- Non-weight files in a model folder (`config.json`, tokenizer files, chat templates) are not hashed.
+- The check runs just before the start: a file swapped between the check and the runtime's read is not caught.
+- `mlx_lm.server` loads whatever model a request's `model` field names. With `HF_HUB_OFFLINE=1` that can only
+  be a repo already in the Hugging Face cache, but such a cached model is not checked.
+- Ollama names its model per request from its own store, so its models are not covered.
+- **A script bypasses the checks.** Any shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, ...: `-c`, `-s`, a
+  script file such as `bash start.sh`, or standard input), `python -c` and `python -` code, `env -S` (also
+  in a cluster such as `env -vS`, or `--split-string`) and `perl`/`ruby`/`node`/`lua`/`php` code given with
+  `-e` (or `-p`, `--eval`, `-r`) stay allowed as the owner's escape hatch, but HERA cannot see inside the
+  script: none of the model, flag, `--rpc` or variable checks apply to what it starts, and its child is not
+  told to stay offline. A warning is printed every time such a configuration is loaded. Only a runtime
+  written as its own argument after the script (`bash -c 'exec "$0" "$@"' mlx_lm.server ...`) is still checked.
+- `uvx` and `pipx run` without those options still install the named package from the package index if it is
+  not already cached; HERA does not check that code.
+- A raw `command` for an unknown program: HERA cannot know what it loads or which abbreviations it accepts,
+  and its child environment is unchanged (no offline variables). A wrapper HERA does not know can still change
+  the environment in its own ways (only `env` options and `--env-file` are refused). The `executable` override
+  and the program a raw command runs are the owner's choice and are not checked.
+
+The lock is JSON: `{"version": 1, "notes": "...", "models": {"sha256:<hex>": {"name", "format", "size",
+"note"?}}}`. It stores no path. Fill it with the CLI (every write is atomic, and done under an exclusive lock on
+`<HERA_HOME>/.models-lock.guard`, so two `hera model` commands at once cannot lose an entry; the second waits up
+to 10 seconds, then says so). A model file is opened once without following a link (`O_NOFOLLOW`), and the open
+descriptor is what is checked (a regular file) and hashed:
+
+- `hera model add <file or folder>`: allow a `.gguf` file, or a model folder of `.safetensors` files (such as
+  an MLX model; every weight file is added, each noted as part of that folder). It prints each file's name,
+  format, size and fingerprint (its SHA-256). Refused, with a message that says to download the model first
+  as normal files (for example `hf download <repo id> --local-dir ~/models/<name>`) and then add that folder:
+  pickle formats, shortcuts (symbolic links, including a Hugging Face cache folder, whose files are links),
+  Hugging Face model names and web addresses. Nothing is added when any file is refused. Adding a model
+  again after its files changed adds the new fingerprints; remove the old ones.
+- `hera model list`: every allowed file, with the start of its fingerprint.
+- `hera model remove <fingerprint start>`: stop allowing one file (at least 6 characters of the fingerprint;
+  it must match exactly one). It asks for confirmation unless `--yes` is given.
+
+From Python: `hera.modelpolicy.add_entry('/path/to/model.gguf')` adds one file.
+
 ### `hera host runtimes` and `hera host check`
 
 `hera host runtimes [--json]` lists each port as `available`, `not installed` or `incompatible` with the reason,
@@ -240,13 +354,13 @@ full output (they print no prompts or replies) plus, if `check` fails, the last 
 `<HERA_HOME>/logs/modelhost.log` (server output; read it before pasting).
 
 - **Mac, MLX.** Install `mlx-lm` in the Python HERA uses and make `mlx_lm.server` available on `PATH`. In
-  `hera.toml`: `[local_model]` with `runtime = "mlx"`, `model = "<the MLX repo id or path>"`, `model_format = "mlx"`
+  `hera.toml`: `[local_model]` with `runtime = "mlx"`, `model = "<absolute path of the downloaded MLX model folder>"` (add it first: `hera model add <that folder>`), `model_format = "mlx"`
   and a local provider as in the example. Then:
   `hera host runtimes` then `hera host check`.
 - **PC, WSL2.** Inside WSL2 (Ubuntu) with the NVIDIA driver visible (`nvidia-smi` works there). Either
   llama.cpp: `runtime = "llama.cpp"`, `model = "/home/<you>/models/<file>.gguf"`, `model_format = "gguf"`, a
   `llama-server` build with CUDA on `PATH` (or `[local_model.runtimes."llama.cpp"] executable = "..."`); or
-  vLLM: `runtime = "vllm"`, `model = "<Hugging Face repo id or path>"`, `model_format = "hf"`,
+  vLLM: `runtime = "vllm"`, `model = "<absolute path of the downloaded model folder>"` (its weight files in `models.lock`), `model_format = "hf"`,
   `[local_model.runtimes.vllm] extra_args = ["--enable-auto-tool-choice", "--tool-call-parser", "<parser for the model>"]`
   and a larger `startup_timeout_s`. Retune `fixed_overhead_gb` and `kv_kb_per_token` for the card. Then:
   `hera host runtimes` then `hera host check`.

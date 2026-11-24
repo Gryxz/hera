@@ -44,7 +44,7 @@ from .. import compat, decisions, sandbox
 from ..artifacts import LocalArtifactStore
 from ..config import RecoveryLimits
 from ..decide import core as DC
-from ..decide.rules import DECISION_TYPES, load_routing_table, valid_recorded_table
+from ..decide.rules import DECISION_TYPES, load_routing_table, recorded_table_problem, valid_recorded_table
 from ..interfaces import Question
 from ..ledger import BudgetExceeded, Ledger
 from ..modelhost import sandbox_hook
@@ -256,11 +256,16 @@ class View:
     continued: dict | None = None          # the latest `continued` event
 
 
+# W5.A2c: a recorded routing table that is not one ``load_routing_table`` could have returned runs today's
+# rules; a resume or continue that does so says why in this event. It is a notice: ``fold`` reads nothing from it.
+ROUTING_TABLE_INVALID = "routing_table_invalid"
+
+
 def fold(events, limits: RecoveryLimits, rules: Rules) -> View:
     v = View()
     for ev in events:
         k, d = ev["kind"], ev["detail"]
-        if k not in ("stopped", "continued"):
+        if k not in ("stopped", "continued", ROUTING_TABLE_INVALID):     # a notice, not a step
             v.stalled = None
         if k == "routing":
             v.routing = d
@@ -521,6 +526,7 @@ class _Run:
         self._decide_cache = DC.AdviceCache()
         self._decide_store = None
         self.routing_table: dict | None = None     # the measured routing table in force (W5.A2), fixed by the first run
+        self._invalid_table: str | None = None     # why the recorded table runs today's rules (W5.A2c)
 
     # -- small helpers
     def _emit(self, kind: str, detail: dict, *, rows=None) -> dict:
@@ -868,10 +874,19 @@ class _Run:
             table = None
         self.routing_table = table
         # W5.A2b: the table is re-parsed and re-validated every time, the recorded one on continue too;
-        # a record this code could not have produced runs today's rules (``spec.rules``).
+        # a record this code could not have produced runs today's rules (``spec.rules``). W5.A2c: and
+        # says so (``_note_invalid_table``) instead of running silently on today's rules.
+        self._invalid_table = (recorded_table_problem(table)
+                               if first is not None and "routing_table" in first else None)
         measured = valid_recorded_table(table) if table is not None else None
         if measured:
             self.spec = dataclasses.replace(self.spec, rules=P.rules_from_table(measured, self.spec.rules))
+
+    def _note_invalid_table(self, via: str) -> None:
+        """Append ``routing_table_invalid`` (a fixed reason text, never the record) when the recorded table
+        was refused by ``_settle_rules``. Only where the task goes on: a refused continue logs nothing."""
+        if self._invalid_table is not None:
+            self._emit(ROUTING_TABLE_INVALID, {"reason": self._invalid_table, "via": via})
 
     # -- steps
     def route(self) -> dict:
@@ -1092,11 +1107,13 @@ class _Run:
         s = self.spec
         if not any(e["kind"] == "routing" for e in events):
             self.route()
-        steps = [e for e in events if e["kind"] != HUMAN_JUDGEMENT]      # a person's judgement is not a step
+        steps = [e for e in events if e["kind"] not in (HUMAN_JUDGEMENT, ROUTING_TABLE_INVALID)]   # not steps
         if not steps or steps[-1]["kind"] != "stopped":
             self._set_status("running")
             if events and s.summary == SUMMARY_OVERRIDE:        # a resume under the override says so too
                 self._emit("summary_override", {"summary": SUMMARY_OVERRIDE, "via": "resume"})
+            if events:
+                self._note_invalid_table("resume")
         v = fold(events, s.limits, s.rules)
         # a continuation that was cut short resumes under the cap it was given (and only then)
         return self._loop_with_cap(v.continued.get("max_usd") if v.stopped is None and v.continued else None)
@@ -1186,6 +1203,7 @@ class _Run:
             # a continuation that was interrupted: go on with it (the cap it was given still applies)
             if self._override_in_force(events):
                 self._emit("summary_override", {"summary": SUMMARY_OVERRIDE, "via": "continue"})
+            self._note_invalid_table("continue")
             return self._loop_with_cap(max_usd if max_usd is not None else v.continued.get("max_usd"))
         status = v.stopped["status"]
         if status not in CONTINUABLE:
@@ -1243,6 +1261,7 @@ class _Run:
         if self._override_in_force(events):
             detail["summary"] = SUMMARY_OVERRIDE
         self._emit("continued", detail)
+        self._note_invalid_table("continue")
         self._set_status("running")
         return self._loop_with_cap(max_usd)
 

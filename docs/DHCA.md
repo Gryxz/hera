@@ -158,6 +158,27 @@ Deterministic baseline: same inputs, same assignment. No learned component in 0.
 A learned scheduler (BUILD_PLAN, "Later, gated by measurements") is accepted only if, on recorded job traces, it beats this baseline on
 makespan or utilisation with no more failed or re-run jobs.
 
+### 5.1 Absent is not a fault (R9.4)
+Checked against `scheduler.py`, `dispatch.py`, `reliability.py` (the five tier-1 gaps from the R9 research):
+
+1. **No queue or backpressure view: confirmed.** A worker at `max_concurrent` is dropped by the hard filter (`at_max_concurrent`). The
+   dispatcher re-snapshots a few rounds, then falls back to local or returns BLOCKED. Nothing waits and nothing reports why.
+2. **`max_concurrent` is a worker claim: confirmed.** It comes from the probe record (default 1); the coordinator has no cap of its own.
+3. **No pause, quiet-hours or battery flag the friend can set: confirmed.** The only switch is the coordinator-side `enabled`.
+   `power_class` is validated but not used for eligibility.
+4. **A sleeping laptop looks like a lost lease: partly confirmed, now fixed.** The snapshot already probed each worker (a silent worker
+   got no record and was dropped without any trace), but the offer came later with no recheck, and a transport loss at the offer or
+   a poll ended as `attempt_failed` / `lease_expired`, scored LOST on availability. Now a worker that misses the ready poll is
+   skipped and recorded as a `worker_absent` event.
+5. **No fairness between own machines and a friend's tolerance: confirmed.** Ranking has no own-first rule and no per-friend cap.
+   Not changed here.
+
+The ready poll is the existing `probe` message through the existing gateway path (no new message kind, listener or network path).
+It runs once at the snapshot and again just before each PICK. A worker that does not answer is excluded for that job only, with a
+`worker_absent` task event (`stage` is `snapshot` or `ready_poll`). It creates no lease or epoch and writes no `worker_outcome`, so
+neither availability nor correctness moves. If nobody is ready the job falls back exactly as when nobody is eligible (local run,
+else BLOCKED). A worker that accepts a lease and then disappears keeps the old accounting (lease expiry, LOST).
+
 ## 6. Inference tiers
 Models are called only through `ModelProvider.complete` and the gateway; a worker-hosted model is a remote provider.
 
@@ -177,6 +198,34 @@ and local host. This is all of milestone 0.3, and it frees the 16 GB Mac from sa
   relaying HTTP over the worker's outbound control connection, keeps "outbound only" (question 2).
 - `MODELHOST.md` "Known limits" apply: the model server is not sandboxed and sees the text sent to it. It must be trusted software on
   a machine its operator controls.
+
+### 6.2a Tier 2 as built (unit W4.8; DHCA-v2 D3 and section 6 supersede 6.2 where they differ)
+- **Worker.** `mode = "serve"` in the worker config (`worker/server.py`), with `serve_port` (the model server on 127.0.0.1),
+  `serve_model` (a `models.lock` entry name), `serve_model_path` (the file or folder; checked against the worker's lock at start,
+  SEC.3) and optionally `models_lock`, `serve_timeout_s` (at most 600) and `serve_max_tokens`. The mTLS listener then also answers
+  `POST /v1/chat/completions` after the same pin check; `worker/serve.py` forwards only the chat-completions subset (re-encoded;
+  unknown fields, non-function tools, a non-local `$ref` in tool parameters at any depth, content part lists, `stream: true`
+  and another `model` are refused) through `modelhost.loopback_post`, which can reach only `127.0.0.1` and holds one total
+  deadline (`serve_timeout_s`, recomputed before every receive, so a slow-drip reply cannot hold the listener longer). No model-server port is exposed. Requests over 2,000,000 bytes are
+  dropped unread; replies over the tier 2 completion cap (2,000,000 bytes) are not forwarded. A model taken out of the lock stops
+  being served at the next request.
+- **Modes are exclusive.** A serve worker refuses every `offer` (`wrong_mode`) and answers no other job or blob request (409); a
+  jobs worker has no chat route (404) and refuses serve settings.
+- **Coordinator.** `registry.build_tier2_pool` reads each worker's URL and pin from the `workers` table and registers a worker-kind
+  destination `tier2:<worker_id>` (`providers/worker.py`): remote for the gate (sensitive and unlabelled blocked; personal and
+  proprietary need a grant naming `tier2:<worker_id>`, not the DHCA name), a total deadline of 300-600 s (default 600), the reply
+  cap. `WorkerProvider` is non-streaming with bounded `max_tokens`; every call is a transmission log row and a cost ledger row
+  under its tier (price `worker` at $0).
+- **Routing** (`dhca.policies.tier2_route`, pure): eligible = paired, ready, model present, not cooling down; lowest in-flight per
+  slot, tie by `worker_id`. A transport error or 503 cools the worker down 5 s, doubling on repeats (at most 320 s), and the next is
+  tried. No free worker: `Tier2Busy` (no queue). A local fallback is used only when configured, and is logged (`on_event`, and the
+  ledger purpose `<purpose>:tier2_fallback:<reason>`). A privacy block is raised, never retried elsewhere or downgraded.
+- **Ready poll.** Before each request the picked worker gets the existing DHCA `probe` (as R9.4) over `tier2-ready:<worker_id>`,
+  5 s total with connect; no serve-mode reply means not ready and a cooldown, so a sleeping worker costs at most 5 s, not the
+  generation deadline.
+- **Not yet:** `build_tier2_pool` has no production caller (wiring into routing is W4.9). A worker that falls asleep after a
+  good probe still holds a request until the 300-600 s deadline: a separate connect bound needs a gateway change. The
+  single-threaded listener serves one request at a time, so a probe waits during a generation.
 
 ### 6.3 Tier 3: one model split across machines (experimental)
 Unmeasured: nothing below claims it works on the group's networks.

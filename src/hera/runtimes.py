@@ -23,6 +23,7 @@ from typing import Mapping, Sequence
 
 from .capability import BACKEND_ORDER, CapabilityRecord, LocalCapabilityProvider
 from .modelhost import LOOPBACK
+from . import modelpolicy
 
 UNVERIFIED = "unverified"
 CHECKED = "2026-11-18"                       # the date every source below was read
@@ -39,6 +40,7 @@ FORMATS = ("auto", "mlx", "gguf", "hf", "ollama")
 # extra_args may never move the listener or the endpoint: the host, the port and a unix socket are
 # HERA's to choose (loopback only, the configured port).
 _FORBIDDEN_EXTRA = re.compile(r"^(--host|--port|--uds|-H|--listen|--bind)(=|$)")
+_HOST_FLAGS = ("--host", "--port", "--uds")         # an argparse runtime also takes any prefix ("--po")
 
 
 @dataclass(frozen=True)
@@ -142,7 +144,8 @@ MLX = RuntimePort(
         note="request body chat_template_kwargs is merged over the --chat-template-args default"),
     ready_path="/health", models_path="/v1/models", base_path="/v1", loopback_default=True,
     host_control="--host {host} (server default is 127.0.0.1)",
-    quirks=("the model is loaded from --model at start (a Hugging Face repo id or a local path)",
+    quirks=("the model is loaded from --model at start (mlx_lm also takes a repo id; HERA passes only a "
+            "checked local path, SEC.3)",
             "no context-length flag: HERA's cap is enforced on the request side only",
             "tool_choice is not handled by the server; tool calls come back as tool_calls",
             "reasoning, when produced, is returned in message.reasoning",
@@ -410,13 +413,26 @@ class PortOverride:
     extra_args: tuple = ()
 
 
-def validate_extra_args(where: str, extra) -> tuple:
+def validate_extra_args(where: str, extra, port_id: str | None = None) -> tuple:
+    """Extra arguments for one port (`port_id`; None: the strictest rule, for any port). Refused: anything
+    that moves the host, port or socket, sets trust_remote_code, or chooses what the runtime loads (a
+    model, adapter, LoRA, draft model, projector, tokenizer, repo, URL or plugin: SEC.3, modelpolicy.py),
+    in every spelling, and for the argparse runtimes (MLX, vLLM) every abbreviation too. Called at
+    config load and again by render_launch."""
     if not isinstance(extra, (list, tuple)) or not all(isinstance(a, str) and a and "\0" not in a for a in extra):
         raise ValueError(f"{where}: must be a list of non-empty strings")
+    argparse_port = port_id is None or port_id in modelpolicy.ARGPARSE_RUNTIMES
     for a in extra:
-        if _FORBIDDEN_EXTRA.match(a):
+        name = a.split("=", 1)[0].lower().replace("_", "-")
+        abbreviated = (argparse_port and name.startswith("--") and len(name) > 2
+                       and any(f.startswith(name) for f in _HOST_FLAGS))
+        if _FORBIDDEN_EXTRA.match(a) or abbreviated:
             raise ValueError(f"{where}: {a!r} would change the host or port; HERA chooses them "
                              f"(127.0.0.1 and [local_model].port)")
+    try:
+        modelpolicy.check_extra_args(extra, runtime=port_id)
+    except modelpolicy.ModelRefused as e:
+        raise ValueError(f"{where}: {e}") from None
     return tuple(extra)
 
 
@@ -441,7 +457,7 @@ def parse_overrides(table) -> tuple:
             raise ValueError(f"local_model.runtimes.{pid}.executable: must be a string")
         if pid == EXTERNAL and (exe or sub.get("extra_args")):
             raise ValueError("local_model.runtimes.external: HERA does not launch it; nothing to override")
-        extra = validate_extra_args(f"local_model.runtimes.{pid}.extra_args", sub.get("extra_args", ()))
+        extra = validate_extra_args(f"local_model.runtimes.{pid}.extra_args", sub.get("extra_args", ()), pid)
         out.append((pid, PortOverride(exe, extra)))
     return tuple(out)
 
@@ -474,6 +490,7 @@ def validate_runtime_choice(runtime: str, model: ModelSpec, host: str) -> None:
 class Launch:
     argv: tuple
     env: tuple                               # ((NAME, value), ...) on top of the scrubbed environment
+    model_digests: tuple = ()                # the models.lock digests of what the child will load (SEC.3)
 
 
 _PLACEHOLDER = re.compile(r"\{[a-z_]+\}")
@@ -500,11 +517,23 @@ def render_launch(port: RuntimePort, *, model: str, port_no: int, context: int, 
                   vram_gb: float | None, enable_thinking: bool = False,
                   override: PortOverride = PortOverride(), host: str = LOOPBACK) -> Launch:
     """The exact argv and extra environment for one start. Plain placeholder replacement. Refuses a
-    non-loopback host, a port that cannot be launched, and any placeholder left unfilled."""
+    non-loopback host, a port that cannot be launched, and any placeholder left unfilled.
+
+    SEC.3 loader policy, here so that no launch can skip it (modelhost.py starts a runtime only from
+    what this returns; a raw `command` is checked by modelpolicy.check_command instead):
+    - the extra arguments are checked again (`validate_extra_args`): none may choose what is loaded;
+    - a port that loads {model} gets the resolved real path of a local file or folder whose every weight
+      file is a GGUF or safetensors file with its SHA-256 in <HERA_HOME>/models.lock, checked before the
+      runtime reads a byte (`modelpolicy.check_model`); never the configured string, a repo id, a URL or a
+      relative path;
+    - the final argv and environment may never set trust_remote_code, and (MLX, llama.cpp, vLLM) holds no
+      stray plain argument the runtime could take as its model (`modelpolicy.check_rendered`).
+    Ollama names its model per request from its own store: it is not covered (docs/MODELHOST.md)."""
     if host != LOOPBACK:
         raise ValueError(f"the model host only ever binds {LOOPBACK}, got {host!r}")
     if not port.supervised:
         raise ValueError(f"{port.id} is not launched by HERA")
+    extra = validate_extra_args(f"runtimes.{port.id}.extra_args", override.extra_args, port.id)
     values = {"{model}": model, "{host}": host, "{port}": str(int(port_no)), "{context}": str(int(context)),
               "{memory_gb}": f"{memory_gb:g}"}
     if "{memory_fraction}" in "".join(port.memory.args + tuple(v for _, v in port.memory.env)):
@@ -513,6 +542,10 @@ def render_launch(port: RuntimePort, *, model: str, port_no: int, context: int, 
             raise ValueError("cannot set the runtime's memory limit: the GPU's total memory is unknown "
                              "(run `python -m hera.capability`)")
         values["{memory_fraction}"] = f"{frac:g}"
+    digests: tuple = ()
+    if port.needs_model_argument:
+        checked, digests = modelpolicy.check_model(model, file_only=port.model_is_local_file)
+        values["{model}"] = str(checked)
 
     def fill(text: str) -> str:
         for k, v in values.items():
@@ -532,8 +565,11 @@ def render_launch(port: RuntimePort, *, model: str, port_no: int, context: int, 
     left = [t for t in argv + [v for _, v in env] if _PLACEHOLDER.search(t)]
     if left:
         raise ValueError(f"unfilled placeholder in the {port.id} launch template: {left[0]!r}")
-    argv += list(override.extra_args)
-    return Launch(tuple(argv), tuple(env))
+    argv += list(extra)
+    modelpolicy.check_no_remote_code(argv, env)
+    if port.id in ("mlx", "llama.cpp", "vllm"):          # no plain argument the runtime could take as a model
+        modelpolicy.check_rendered(argv, runtime=port.id)
+    return Launch(tuple(argv), tuple(env), digests)
 
 
 def probe_record() -> CapabilityRecord:

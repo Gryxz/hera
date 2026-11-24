@@ -8,7 +8,8 @@ from ``decide/`` to ``experiments.records`` or ``experiments.promotion``.
 
 ``records`` re-exports the names it needs from here, so ``records.incumbent`` and ``records.usable``
 (and ``hera.experiments.incumbent``/``usable``) are these same functions; ``output_hash`` (W5.A2b) is
-read by ``decide/`` only and is not re-exported.
+read by ``decide/`` only and is not re-exported. ``usable(derived=...)`` (W5.A2c) also requires an
+output to pass a check against the experiment's single input link of a given name.
 """
 from __future__ import annotations
 
@@ -86,8 +87,32 @@ EVALUATION_PURPOSE = "evaluation"
 EVALUATION_CALLERS = ("src/hera/train/evaluate.py",)
 
 
+def _input_hash(conn: sqlite3.Connection, experiment_id: str, name: str) -> str | None:
+    """The hash of the experiment's single ``input`` link named ``name`` (None: none, or several)."""
+    hashes = [r[0] for r in conn.execute(
+        "SELECT DISTINCT hash FROM experiment_artifacts WHERE experiment_id=? AND role='input' AND name=?",
+        (experiment_id, name))]
+    return hashes[0] if len(hashes) == 1 else None
+
+
+def _derived_ok(conn: sqlite3.Connection, experiment_id: str, content_hash: str, objects, derived) -> bool:
+    """``derived = (input_name, check)`` (W5.A2c): the experiment has exactly one ``input`` link named
+    ``input_name``, both objects read back through ``objects`` (hash-verified), and
+    ``check(input_hash, input_bytes, content_bytes)`` is exactly True. Anything else, a raise included, is
+    False: the output must be what its linked input recomputes to, not whatever was planted."""
+    name, check = derived
+    try:
+        input_hash = _input_hash(conn, experiment_id, name)
+        if input_hash is None or objects is None:
+            return False
+        return check(input_hash, objects.get(input_hash), objects.get(content_hash)) is True
+    except Exception:                                       # default-deny (README rule 4)
+        return False
+
+
 def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment_id: str | None = None,
-           task_id: str | None = None, *, objects=None, kinds: tuple[str, ...] | None = None) -> bool:
+           task_id: str | None = None, *, objects=None, kinds: tuple[str, ...] | None = None,
+           derived: tuple | None = None) -> bool:
     """May ``content_hash`` (an adapter, prompt or rule table) be loaded for ``purpose``? Never raises;
     anything uncertain is False (README rule 4).
 
@@ -99,11 +124,18 @@ def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment
       given) that is the incumbent of its target and meets the floor (a passed held-out evaluation).
     - ``kinds`` (W5.A2b), when given: that experiment must also be of one of these kinds, so the
       reader of a target cannot load the output of another kind promoted there (the routing table
-      loader passes ``("routing", "baseline")``)."""
+      loader passes ``("routing", "baseline")``).
+    - ``derived`` (W5.A2c), when given as ``(input_name, check)``: ``experiment_id`` and ``objects`` are
+      required, and the output must pass ``check`` against the experiment's single input link of that
+      name (``_derived_ok``). The routing table loader recomputes the table from its linked report."""
     try:
         if not isinstance(purpose, str) or not purpose or not store._is_hash(content_hash):
             return False
         if kinds is not None and (not isinstance(kinds, tuple) or not all(isinstance(k, str) for k in kinds)):
+            return False
+        if derived is not None and not (
+                isinstance(derived, tuple) and len(derived) == 2 and isinstance(derived[0], str) and derived[0]
+                and callable(derived[1]) and isinstance(experiment_id, str) and objects is not None):
             return False
         if purpose == EVALUATION_PURPOSE:
             if not isinstance(experiment_id, str) or not isinstance(task_id, str) or objects is None:
@@ -115,6 +147,8 @@ def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment
                 return False
             if conn.execute("SELECT 1 FROM experiment_artifacts WHERE experiment_id=? AND role='output' AND hash=?",
                             (experiment_id, content_hash)).fetchone() is None:
+                return False
+            if derived is not None and not _derived_ok(conn, experiment_id, content_hash, objects, derived):
                 return False
             return task_id in heldout_tasks(objects, exp["heldout_hash"])
         if experiment_id is not None and not isinstance(experiment_id, str):
@@ -129,7 +163,7 @@ def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment
             if exp is None or exp["target"] is None or (kinds is not None and exp["kind"] not in kinds):
                 continue
             if incumbent(conn, exp["target"]) == exp_id and _passed_heldout(conn, exp_id):
-                return True
+                return derived is None or _derived_ok(conn, exp_id, content_hash, objects, derived)
         return False
     except (LedgerError, sqlite3.Error):
         return False

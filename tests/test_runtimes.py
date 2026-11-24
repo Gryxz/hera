@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from hera import cli, config, modelhost, runtimes
+from hera.modelpolicy import add_entry
 from hera.capability import Backend, CapabilityRecord, Gpu, Runtime
 from hera.modelhost import (HostSettings, HostStartError, HostUnavailable, ModelHost, listener_owner,
                             parse_proc_net_tcp)
@@ -24,6 +25,26 @@ from hera.runtimes import (BY_ID, PORT_IDS, PORTS, UNVERIFIED, ModelSpec, PortOv
 from test_modelhost import FAKE, GB20, Spawner, free_port, records
 
 GIB = 1024 ** 3
+LOCKED = {}                                   # port id -> a fake model listed in models.lock (SEC.3)
+
+
+@pytest.fixture(autouse=True)
+def locked_models(hera_home, tmp_path):
+    """Every launch now needs a model listed in <HERA_HOME>/models.lock: an invented GGUF file and an
+    invented safetensors folder, locked through the policy's own add_entry."""
+    gguf = tmp_path / "models" / "m.gguf"
+    gguf.parent.mkdir(parents=True)
+    gguf.write_bytes(b"GGUF" + b"\0" * 20)
+    folder = tmp_path / "models" / "hf"
+    folder.mkdir()
+    header = b'{"__metadata__":{}}'
+    (folder / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + b"\0" * 8)
+    add_entry(gguf)
+    add_entry(folder / "model.safetensors")
+    LOCKED.clear()
+    LOCKED.update({"llama.cpp": str(gguf.resolve()), "mlx": str(folder.resolve()), "vllm": str(folder.resolve())})
+    yield LOCKED
+    LOCKED.clear()
 
 
 # ---- capability fixtures ---------------------------------------------------------------------------------
@@ -76,19 +97,19 @@ def test_every_launched_port_forces_the_host_and_port_itself():
 
 # ---- argv rendering per port -----------------------------------------------------------------------------------
 def launch(pid, **kw):
-    args = dict(model="MODEL", port_no=8091, context=12000, memory_gb=9.0, vram_gb=12.0, enable_thinking=False)
+    args = dict(model=LOCKED.get(pid, "MODEL"), port_no=8091, context=12000, memory_gb=9.0, vram_gb=12.0, enable_thinking=False)
     args.update(kw)
     return render_launch(BY_ID[pid], **args)
 
 
 def test_mlx_argv_and_thinking_off_at_launch():
     lo = launch("mlx")
-    assert lo.argv == ("mlx_lm.server", "--model", "MODEL", "--host", "127.0.0.1", "--port", "8091",
+    assert lo.argv == ("mlx_lm.server", "--model", LOCKED["mlx"], "--host", "127.0.0.1", "--port", "8091",
                        "--chat-template-args", '{"enable_thinking": false}') and lo.env == ()
 
 
 def test_llama_cpp_argv_has_the_context_and_one_slot():
-    assert launch("llama.cpp").argv == ("llama-server", "-m", "MODEL", "--host", "127.0.0.1", "--port", "8091",
+    assert launch("llama.cpp").argv == ("llama-server", "-m", LOCKED["llama.cpp"], "--host", "127.0.0.1", "--port", "8091",
                                         "--ctx-size", "12000", "--parallel", "1", "--jinja")
 
 
@@ -103,7 +124,7 @@ def test_vllm_argv_has_a_gpu_memory_fraction_from_the_limit_and_the_gpu():
     lo = launch("vllm")
     frac = runtimes.memory_fraction(9.0, 12.0)
     assert frac == 0.69
-    assert lo.argv == ("vllm", "serve", "MODEL", "--host", "127.0.0.1", "--port", "8091", "--max-model-len",
+    assert lo.argv == ("vllm", "serve", LOCKED["vllm"], "--host", "127.0.0.1", "--port", "8091", "--max-model-len",
                        "12000", "--gpu-memory-utilization", "0.69", "--default-chat-template-kwargs",
                        '{"enable_thinking": false}')
     with pytest.raises(ValueError, match="GPU's total memory is unknown"):
@@ -293,11 +314,16 @@ class PortRig:
         self.port = free_port()
         self.home = tmp_path / "home"
         self.record = tmp_path / "record.jsonl"
-        args = ["--mode", mode, "--record", str(self.record), *extra]
+        # --mode is baked into the executable: in extra_args mlx_lm.server would read it as --model
+        exe = tmp_path / f"fake-runtime-{self.port}"
+        exe.write_text(f'#!/bin/sh\nexec "{fake_exe}" "$@" --mode {mode}\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+        args = ["--record", str(self.record), *extra]
         if bind:
             args += ["--bind-address", bind]
-        t = dict(runtime=runtime, model=settings.pop("model", "some/model"), port=self.port, startup_timeout_s=20,
-                 runtimes={pid: {"executable": fake_exe, "extra_args": args} for pid in PORT_IDS
+        t = dict(runtime=runtime, model=settings.pop("model", LOCKED.get(runtime, "some/model")), port=self.port,
+                 startup_timeout_s=20,
+                 runtimes={pid: {"executable": str(exe), "extra_args": args} for pid in PORT_IDS
                            if pid != "external" and runtime in (pid, "auto")})
         t.update(settings)
         self.settings = HostSettings.from_table(t)
@@ -334,7 +360,7 @@ def test_mlx_port_starts_the_child_with_the_rendered_argv_and_probes_its_health_
     with r.host.lease() as lease:
         assert lease.url == f"http://127.0.0.1:{r.port}" and lease.context_cap == 12000
     (start,) = r.started()
-    assert start["argv"][:6] == ["--model", "some/model", "--host", "127.0.0.1", "--port", str(r.port)]
+    assert start["argv"][:6] == ["--model", LOCKED["mlx"], "--host", "127.0.0.1", "--port", str(r.port)]
     assert ["--chat-template-args", '{"enable_thinking": false}'] == start["argv"][6:8]
     assert r.host.status()["runtime"] == "mlx" and r.kinds() == ["runtime", "start", "ready"]
     assert r.host.fetch_models() == ["fake-9b"]
@@ -354,12 +380,13 @@ def test_llama_cpp_port_needs_a_local_model_file_and_never_a_repo_id(prig, tmp_p
             pass
     assert r.spawner.procs == [] and "runtime_refused" in r.kinds()
     gguf = tmp_path / "m.gguf"
-    gguf.write_bytes(b"x")
+    gguf.write_bytes(b"GGUF" + b"x")
+    add_entry(gguf)
     ok = prig("llama.cpp", model=str(gguf))
     with ok.host.lease():
         pass
     argv = ok.started()[0]["argv"]
-    assert ["-m", str(gguf)] == argv[:2] and "--ctx-size" in argv and argv[argv.index("--ctx-size") + 1] == "12000"
+    assert ["-m", str(gguf.resolve())] == argv[:2] and "--ctx-size" in argv and argv[argv.index("--ctx-size") + 1] == "12000"
 
 
 def test_ollama_port_passes_its_settings_in_the_environment_only(prig):

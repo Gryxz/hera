@@ -31,8 +31,24 @@ Blobs (section 5): `blob/has`, `blob/put` (append to `tmp/<hash>.part` only at t
 whole slices, fsynced; the object is adopted, size and hash checked, when the bytes hash to the
 name) and `blob/get` (at most one slice). A `.part` is truncated to whole slices at start.
 
-Not here yet: tier 2 `serve` mode and its loopback forwarder (W4.8), the signed job token (SEC.2),
-cancelling a running job and cleaning up outputs orphaned by a late fence (a later sandbox unit)."""
+Pairing (unit R9.3, `dhca/pairing.py`): with `pairing_file` set, `hera worker pair` arms this same
+listener for at most 10 minutes. While armed, new connections use `pairing_tls_context` (no client
+certificate asked for, because the coordinator is not known yet) and reach only the pairing route:
+POST to the configured path, one pair message of at most `pairing.MAX_PAIR_BYTES`, nothing else
+served. The right one-time code pins the certificate in the message and switches the listener back
+to the checks above with it; 3 wrong codes, expiry or success end the mode. The coordinator checks
+this worker's certificate against the pasted fingerprint before it sends a byte (gateway worker path).
+
+Tier 2 (unit W4.8, `worker/serve.py`): with `mode = "serve"` this listener also answers
+`POST /v1/chat/completions` (`serve.SERVE_PATH`), after the same mutual-TLS and pin checks, with a
+`Content-Length` of at most `serve.MAX_SERVE_REQUEST_BYTES`. The body goes to `serve.Forwarder`, which
+forwards only the chat-completions subset to the model server on 127.0.0.1 through
+`hera.modelhost.loopback_post`; this module opens no client connection itself. The modes are
+exclusive (DHCA-v2 section 6): a `serve` worker refuses every `offer` (`wrong_mode`) and answers no
+other job or blob request (409); a `jobs` worker has no chat route (404) and takes no serve settings.
+
+Not here yet: the signed job token (SEC.2), cancelling a running job and cleaning up outputs
+orphaned by a late fence (a later sandbox unit)."""
 from __future__ import annotations
 
 import argparse
@@ -54,9 +70,11 @@ from typing import Callable
 
 from .. import sandbox
 from ..artifacts.store import ArtifactCorrupt, ArtifactNotFound, LocalArtifactStore, check_id
+from ..dhca import pairing as PR
 from ..dhca import protocol as P
 from ..dhca.leases import WEv, WState
 from ..inference import InferenceRefused, parse_job_spec
+from . import serve as SV
 from .runtime import LeaseSlot, LocalWorkerRuntime, _check_argv, _check_limits
 
 WORKER_PROGRAM_VERSION = "1"
@@ -89,7 +107,13 @@ class WorkerConfig:
     certificate), the only trust anchor loaded. `coordinator_pin`: SHA-256 of that certificate (DER),
     64 lower-case hex; the file must match it or the worker refuses to start. `host`: an IPv4
     address literal to bind (never a name). `allow_unsandboxed`: tests only (D4: a worker refuses
-    to start when the sandbox mechanism is `none`)."""
+    to start when the sandbox mechanism is `none`).
+
+    Pairing (unit R9.3): `pairing_file` is the arm file `hera worker pair` writes on this machine
+    (`<HERA_HOME>/worker-pairing.json`); empty means this worker is never paired that way. With it
+    set, `coordinator_pin` may be empty: the pinned coordinator is then the certificate at
+    `coordinator_cert`, which a successful pairing writes (before that, the worker serves nothing
+    but pairing)."""
     worker_id: str
     host: str
     port: int
@@ -106,6 +130,14 @@ class WorkerConfig:
     request_timeout_s: float = 30.0
     mechanism: str | None = None
     allow_unsandboxed: bool = False
+    pairing_file: str = ""
+    mode: str = "jobs"
+    serve_port: int = 0
+    serve_model: str = ""
+    serve_model_path: str = ""
+    models_lock: str = ""
+    serve_timeout_s: float = SV.DEFAULT_FORWARD_TIMEOUT_S
+    serve_max_tokens: int = SV.DEFAULT_MAX_TOKENS
 
     def __post_init__(self) -> None:
         P.WORKER_ID.check(self.worker_id, "worker_id")
@@ -117,8 +149,17 @@ class WorkerConfig:
             raise ValueError("host must be an IPv4 address in v1")
         if type(self.port) is not int or not 0 <= self.port <= 65535:
             raise ValueError("port must be an integer in [0, 65535]")
-        if not _is_hex64(self.coordinator_pin):
+        if self.coordinator_pin == "":
+            if not self.pairing_file:
+                raise ValueError("coordinator_pin must be 64 lower-case hex (it may be empty only when "
+                                 "pairing_file is set: the worker is then paired by `hera worker pair`)")
+        elif not _is_hex64(self.coordinator_pin):
             raise ValueError("coordinator_pin must be 64 lower-case hex")
+        if not isinstance(self.pairing_file, str):
+            raise ValueError("pairing_file must be a path or empty")
+        if self.pairing_file and self.coordinator_pin:
+            raise ValueError("with pairing_file set, leave coordinator_pin empty: pairing writes the "
+                             "coordinator certificate, and its SHA-256 is the pin")
         if (type(self.path) is not str or not self.path.startswith("/") or len(self.path) > 256
                 or any(c in self.path for c in "?#% \t\r\n")):
             raise ValueError("path must be a plain absolute path")
@@ -137,6 +178,22 @@ class WorkerConfig:
                 raise ValueError(f"{name} must be a path")
         if type(self.allow_unsandboxed) is not bool:
             raise ValueError("allow_unsandboxed must be a boolean")
+        if self.mode not in ("jobs", "serve"):
+            raise ValueError('mode must be "jobs" or "serve" (one per worker in v1)')
+        if self.mode == "serve":
+            serve_settings(self)                          # raises on a bad serve setting
+            if self.path == SV.SERVE_PATH:
+                raise ValueError(f"path must not be {SV.SERVE_PATH} (the serve route)")
+        elif (self.serve_port, self.serve_model, self.serve_model_path, self.models_lock,
+              self.serve_timeout_s, self.serve_max_tokens) != (0, "", "", "", SV.DEFAULT_FORWARD_TIMEOUT_S,
+                                                               SV.DEFAULT_MAX_TOKENS):
+            raise ValueError('serve settings need mode = "serve"; jobs and serve are exclusive per worker')
+
+
+def serve_settings(cfg: WorkerConfig) -> SV.ServeSettings:
+    """The serve-mode keys of `cfg`, validated (ValueError names the key)."""
+    return SV.ServeSettings(port=cfg.serve_port, model=cfg.serve_model, model_path=cfg.serve_model_path,
+                            lock=cfg.models_lock, timeout_s=cfg.serve_timeout_s, max_tokens=cfg.serve_max_tokens)
 
 
 def load_config(path: str) -> WorkerConfig:
@@ -155,23 +212,66 @@ def _is_hex64(v: object) -> bool:
     return isinstance(v, str) and len(v) == 64 and set(v) <= _HEX64
 
 
-def pinned_certificate_der(pem_path: str, pin: str) -> bytes:
-    """DER of the single certificate in `pem_path`; refuses unless it hashes to `pin`."""
+def _single_certificate_der(pem_path: str) -> bytes:
     with open(pem_path, encoding="ascii") as f:
         text = f.read()
     if text.count("-----BEGIN CERTIFICATE-----") != 1:
         raise ValueError("coordinator_cert must hold exactly one certificate")
-    der = ssl.PEM_cert_to_DER_cert(text.strip())
+    return ssl.PEM_cert_to_DER_cert(text.strip())
+
+
+def pinned_certificate_der(pem_path: str, pin: str) -> bytes:
+    """DER of the single certificate in `pem_path`; refuses unless it hashes to `pin`."""
+    der = _single_certificate_der(pem_path)
     if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), pin):
         raise ValueError("coordinator certificate does not match coordinator_pin")
     return der
 
 
-def server_tls_context(cfg: WorkerConfig) -> ssl.SSLContext:
-    """D2, server side: TLS 1.3, this worker's certificate, a client certificate required and
-    verified against the one pinned coordinator certificate; no session tickets, so every
-    connection presents its certificate afresh. The pin itself is compared after the handshake."""
-    pinned_certificate_der(cfg.coordinator_cert, cfg.coordinator_pin)
+def coordinator_pin_of(cfg: WorkerConfig) -> str | None:
+    """The pin this worker serves: `coordinator_pin` (the file must match it), or with an empty
+    `coordinator_pin` the SHA-256 of the certificate pairing wrote at `coordinator_cert`; None when
+    such a worker is not paired yet (no file)."""
+    if cfg.coordinator_pin:
+        pinned_certificate_der(cfg.coordinator_cert, cfg.coordinator_pin)
+        return cfg.coordinator_pin
+    if not os.path.lexists(cfg.coordinator_cert):
+        return None
+    check_private_file(cfg.coordinator_cert, "coordinator_cert", writable_only=True)
+    return hashlib.sha256(_single_certificate_der(cfg.coordinator_cert)).hexdigest()
+
+
+def check_private_file(path: str, what: str, *, writable_only: bool = False) -> None:
+    """Refuse `path` unless it is a regular file (not a link) owned by this account that no one
+    else can write (and, unless `writable_only`, read). Where ownership cannot be checked (no
+    `os.geteuid`, such as native Windows) it is refused too: pairing trusts these files."""
+    if not hasattr(os, "geteuid"):
+        raise ValueError(f"{what}: this system cannot check who owns the file, so pairing is not supported here")
+    # Open without following a final link and check what was opened (fstat of the descriptor), so the
+    # file checked is the file named, not whatever a path lookup finds a moment later. O_NONBLOCK: a
+    # FIFO planted at the path is not waited on.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        if os.path.islink(path):                     # O_NOFOLLOW refused a link (ELOOP; EMLINK on FreeBSD)
+            raise ValueError(f"{what} must be a plain file, not a link") from None
+        raise
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{what} must be a plain file, not a link")
+    if st.st_uid != os.geteuid():
+        raise ValueError(f"{what} must belong to this account")
+    if st.st_mode & (0o022 if writable_only else 0o077):
+        mode = "644 or 600" if writable_only else "600"
+        raise ValueError(f"{what} must not be {'writable' if writable_only else 'readable or writable'} "
+                         f"by other users (chmod {mode})")
+
+
+def _client_auth_context(cfg: WorkerConfig) -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.verify_mode = ssl.CERT_REQUIRED
@@ -181,10 +281,32 @@ def server_tls_context(cfg: WorkerConfig) -> ssl.SSLContext:
     return ctx
 
 
+def server_tls_context(cfg: WorkerConfig) -> ssl.SSLContext:
+    """D2, server side: TLS 1.3, this worker's certificate, a client certificate required and
+    verified against the one pinned coordinator certificate; no session tickets, so every
+    connection presents its certificate afresh. The pin itself is compared after the handshake."""
+    if coordinator_pin_of(cfg) is None:
+        raise ValueError("this worker is not paired yet: no coordinator certificate")
+    return _client_auth_context(cfg)
+
+
+def pairing_tls_context(cfg: WorkerConfig) -> ssl.SSLContext:
+    """Pairing mode only (R9.3): TLS 1.3 with this worker's certificate and NO client certificate
+    request, because the coordinator is not known yet; its identity arrives in the pair message,
+    which only the holder of the one-time code can make count. The coordinator side checks this
+    worker's certificate against the pasted fingerprint before it sends a byte."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.num_tickets = 0
+    ctx.load_cert_chain(cfg.cert_file, cfg.key_file)
+    return ctx
+
+
 # ================================================================ probe
 
 def local_probe(worker_id: str, mechanism: str, *, sandbox_ok: bool,
-                wall_ms: Callable[[], int] = _wall_ms) -> P.ProbeReply:
+                wall_ms: Callable[[], int] = _wall_ms, mode: str = "jobs") -> P.ProbeReply:
     """A minimal capability record (section 3): a claim, used for scheduling only. GPUs and
     runtimes are not probed here (W4.4b); trust fields never appear."""
     os_name = {"linux": "linux", "darwin": "darwin"}.get(sys.platform)
@@ -203,7 +325,7 @@ def local_probe(worker_id: str, mechanism: str, *, sandbox_ok: bool,
             "os": os_name, "arch": arch, "sandbox_mechanism": mechanism, "sandbox_ok": sandbox_ok,
             "cpu_cores": max(1, min(4096, os.cpu_count() or 1)), "total_ram_bytes": pages("SC_PHYS_PAGES"),
             "free_ram_bytes_at_probe": pages("SC_AVPHYS_PAGES"), "backends": ("cpu",), "gpus": (),
-            "runtimes": (), "mode": "jobs", "max_concurrent": 1}
+            "runtimes": (), "mode": mode, "max_concurrent": 1}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return P.ProbeReply(probe_time_ms=wall_ms(), probe_hash=digest, **body)
 
@@ -218,9 +340,12 @@ class WorkerService:
 
     def __init__(self, *, worker_id: str, store: LocalArtifactStore, runtime: LocalWorkerRuntime,
                  slot: LeaseSlot, max_wall_s: int, max_blob_bytes: int,
-                 probe: Callable[[], P.ProbeReply]) -> None:
+                 probe: Callable[[], P.ProbeReply], mode: str = "jobs") -> None:
         if runtime.lease is not slot:
             raise ValueError("the runtime must run under the service's lease slot")
+        if mode not in ("jobs", "serve"):
+            raise ValueError('mode must be "jobs" or "serve"')
+        self.mode = mode
         self.worker_id = worker_id
         self.store = store
         self.runtime = runtime
@@ -247,6 +372,8 @@ class WorkerService:
             return 400, b""
         if msg.KIND not in P.REQUEST_KINDS:
             return 400, b""
+        if self.mode == "serve" and msg.KIND not in ("probe", "offer"):
+            return 409, b""                              # a serve worker holds no jobs and no blobs
         reply, out = getattr(self, "_on_" + msg.KIND.replace("/", "_"))(msg, data)
         return 200, P.frame(P.encode(reply), out)
 
@@ -260,6 +387,14 @@ class WorkerService:
         with self._lock:
             return self._job is not None and self._job.is_alive()
 
+    def lease_held(self) -> bool:
+        """True while a job runs here, or a lease is live (running, or done/failed and not yet
+        collected or released). Expired leases are fenced first, by the worker's own clock."""
+        if self.job_running():
+            return True
+        self.slot.apply(WEv.TICK)
+        return self.slot.lease.state in (WState.RUNNING, WState.DONE, WState.FAILED)
+
     def wait_idle(self, timeout: float | None = None) -> bool:
         with self._lock:
             job = self._job
@@ -271,22 +406,20 @@ class WorkerService:
         """(argv, tree, limits) for an acceptable command job spec, else a refusal reason."""
         try:
             spec = parse_job_spec(self.store.get(spec_hash))
-        except (ArtifactNotFound, ArtifactCorrupt, InferenceRefused, OSError):
-            return "unsupported"
-        if spec.workload != "command" or spec.params["env"] or spec.requires:
-            return "unsupported"
-        limits = dict(spec.limits)
-        wall = limits.get("wall_s", min(DEFAULT_WALL_S, self.max_wall_s))
-        if wall > self.max_wall_s:                       # capped at offer acceptance
-            return "unsupported"
-        limits["wall_s"] = wall
-        argv = list(spec.params["argv"])
-        try:
+            if spec.workload != "command" or spec.params["env"] or spec.requires:
+                return "unsupported"
+            limits = dict(spec.limits)
+            wall = limits.get("wall_s", min(DEFAULT_WALL_S, self.max_wall_s))
+            if type(wall) is not int or wall > self.max_wall_s:      # capped at offer acceptance
+                return "unsupported"
+            limits["wall_s"] = wall
+            argv = list(spec.params["argv"])
             _check_argv(argv)
             _check_limits(limits)
             check_id(spec.inputs[0])
-        except ValueError:
-            return "unsupported"
+        except (ArtifactNotFound, ArtifactCorrupt, InferenceRefused, OSError, ValueError,
+                TypeError, IndexError, KeyError):
+            return "unsupported"                         # never a dropped connection (W4.4b review)
         return argv, spec.inputs[0], limits
 
     def _on_offer(self, msg: P.OfferRequest, _data: bytes):
@@ -294,6 +427,8 @@ class WorkerService:
             return P.OfferReply(job_id=msg.job_id, epoch=msg.epoch, status=status, reason=reason)
         if msg.worker_id != self.worker_id:
             return reply("refused", "unsupported"), b""
+        if self.mode != "jobs":
+            return reply("refused", "wrong_mode"), b""    # jobs and serve are exclusive per worker
         if self.runtime.mechanism == "none" and not self.runtime.allow_unsandboxed:
             return reply("refused", "sandbox_unavailable"), b""
         token = (msg.job_id, msg.epoch, msg.lease_nonce)
@@ -501,8 +636,19 @@ class WorkerService:
         try:
             self.store.adopt_part(h, size)
         except (ArtifactCorrupt, ArtifactNotFound, ValueError, OSError):
+            self._drop_part(h)                           # W4.5 review: nothing partial is left behind
             return reply("bad_slice", 0)
         return reply("ok", 0)
+
+    def _drop_part(self, h: str) -> None:
+        """Delete `tmp/<h>.part` after a failed adoption, so the next upload starts at 0."""
+        self._hashers.pop(h, None)
+        try:
+            os.unlink(self._part(h))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass                                         # `_committed` refuses a non-regular one later
 
     def _on_blob_get(self, msg: P.BlobGetRequest, _data: bytes):
         h = msg.hash
@@ -536,11 +682,36 @@ class WorkerService:
 
 # ================================================================ HTTP over mutual TLS
 
+class _CountingReader:
+    """The handler's input stream, counting every byte read after the TLS handshake (tests assert
+    that a coordinator which refused this worker's certificate sent nothing)."""
+
+    def __init__(self, f, server) -> None:
+        self._f, self._server = f, server
+
+    def read(self, n=-1):
+        b = self._f.read(n)
+        self._server.bytes_received += len(b)
+        return b
+
+    def readline(self, limit=-1):
+        b = self._f.readline(limit)
+        self._server.bytes_received += len(b)
+        return b
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     """One POST per connection; replies carry no HTML and no software version."""
     server_version = "hera-worker/1"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+
+    def setup(self) -> None:
+        super().setup()
+        self.rfile = _CountingReader(self.rfile, self.server)
 
     def log_message(self, format, *args) -> None:       # no request lines or addresses in logs
         pass
@@ -548,32 +719,68 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None) -> None:
         self._reply(code, b"")
 
-    def _reply(self, code: int, body: bytes) -> None:
+    def _reply(self, code: int, body: bytes, content_type: str = "application/octet-stream") -> None:
         self.close_connection = True
         self.send_response(code)
-        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.end_headers()
         if body:
             self.wfile.write(body)
 
-    def do_POST(self) -> None:
-        if self.path != self.server.dhca_path:
-            return self._reply(404, b"")
+    def _read_body(self, cap: int, max_digits: int) -> bytes | None:
+        """The request body, or None after replying: 400 for a chunked body, 411 unless there is
+        exactly one plain ASCII-digit `Content-Length` (W4.4b review: a non-ASCII digit used to drop the
+        connection), 413 over `cap` (dropped unread)."""
         if self.headers.get("Transfer-Encoding") is not None:
-            return self._reply(400, b"")
+            self._reply(400, b"")
+            return None
         lengths = self.headers.get_all("Content-Length") or []
-        if len(lengths) != 1 or not lengths[0].strip().isdigit() or len(lengths[0].strip()) > 12:
-            return self._reply(411, b"")
-        n = int(lengths[0].strip())
-        if n > MAX_REQUEST_BYTES:
-            return self._reply(413, b"")               # oversize: dropped unread
+        value = lengths[0].strip() if len(lengths) == 1 and isinstance(lengths[0], str) else ""
+        if not value or not value.isascii() or not value.isdigit() or len(value) > max_digits:
+            self._reply(411, b"")
+            return None
+        n = int(value)
+        if n > cap:
+            self._reply(413, b"")                      # oversize: dropped unread
+            return None
         body = self.rfile.read(n)
         if len(body) != n:
             self.close_connection = True
             return None
+        return body
+
+    def do_POST(self) -> None:
+        if self.server.is_pairing_connection(self.request):
+            return self._pair_post()
+        if self.server.forwarder is not None and self.path == SV.SERVE_PATH:
+            return self._serve_post()
+        if self.path != self.server.dhca_path:
+            return self._reply(404, b"")
+        body = self._read_body(MAX_REQUEST_BYTES, 12)
+        if body is None:
+            return None
         status, out = self.server.service.handle(body)
+        self._reply(status, out)
+
+    def _serve_post(self) -> None:
+        """Tier 2 (W4.8): one chat request, forwarded by `serve.Forwarder` to 127.0.0.1 only."""
+        body = self._read_body(SV.MAX_SERVE_REQUEST_BYTES, 12)
+        if body is None:
+            return None
+        status, out = self.server.forwarder.handle(body)
+        self._reply(status, out, content_type="application/json")
+
+    def _pair_post(self) -> None:
+        """The pairing route (R9.3): only on a connection accepted in pairing mode, only the one
+        pair message, at most `pairing.MAX_PAIR_BYTES`; it reaches nothing but `_Pairing.attempt`."""
+        if self.path != self.server.dhca_path:
+            return self._reply(404, b"")
+        body = self._read_body(PR.MAX_PAIR_BYTES, 6)
+        if body is None:
+            return None
+        status, out = self.server.pair(body)
         self._reply(status, out)
 
 
@@ -582,24 +789,70 @@ class _MutualTLSServer(socketserver.TCPServer):
     `verify_request`, before socketserver builds any handler."""
     allow_reuse_address = True
 
-    def __init__(self, address, service: WorkerService, context: ssl.SSLContext, pin: str, path: str,
-                 handshake_timeout_s: float, request_timeout_s: float) -> None:
+    def __init__(self, address, service: WorkerService, context: ssl.SSLContext | None, pin: str | None,
+                 path: str, handshake_timeout_s: float, request_timeout_s: float,
+                 pairing: "_Pairing | None" = None, forwarder: SV.Forwarder | None = None) -> None:
         self.service, self.context, self.pin, self.dhca_path = service, context, pin, path
+        self.forwarder = forwarder                      # serve mode only (W4.8); None in jobs mode
         self.handshake_timeout_s, self.request_timeout_s = handshake_timeout_s, request_timeout_s
+        self.pairing = pairing
+        self._pairing_conn = None                       # the one connection accepted in pairing mode
         self.rejected = 0                               # connections closed before any handler (tests)
+        self.bytes_received = 0                         # bytes read by handlers after the handshake (tests)
         super().__init__(address, _Handler)
 
     def get_request(self):
         raw, addr = self.socket.accept()
+        pairing = self.pairing is not None and self.pairing.armed()
+        context = self.pairing.context if pairing else self.context
+        if context is None:                             # not paired, and pairing mode is off
+            raw.close()
+            self.rejected += 1
+            raise OSError("not paired")
         try:
             raw.settimeout(self.handshake_timeout_s)
-            tls = self.context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
+            tls = context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
         except Exception:
             raw.close()
             raise OSError("could not wrap connection") from None
+        self._pairing_conn = tls if pairing else None
         return tls, addr
 
+    def is_pairing_connection(self, request) -> bool:
+        return self._pairing_conn is not None and request is self._pairing_conn
+
+    def close_request(self, request) -> None:
+        if request is self._pairing_conn:
+            self._pairing_conn = None
+        super().close_request(request)
+
+    def service_actions(self) -> None:
+        if self.pairing is not None:
+            self.pairing.tick()
+
+    def pair(self, body: bytes) -> tuple[int, bytes]:
+        """One pair message (pairing route only). On the right code: pin the sent certificate,
+        switch this listener to normal pinned mTLS with it, and end pairing mode."""
+        status, out, pem = self.pairing.attempt(body)
+        if pem is not None:
+            try:
+                pin, context = self.pairing.adopt(pem)        # disk changes only once this succeeded
+                self.context, self.pin = context, pin
+                _log(f"paired with a coordinator (certificate {pin[:12]}...); pinned mutual TLS from now on")
+            except Exception as e:                      # the code is burned either way
+                _log(f"pairing failed while storing the coordinator certificate: {type(e).__name__}")
+                out = PR.encode_pair_reply("failed")
+        return status, out
+
     def verify_request(self, request, client_address) -> bool:
+        if self.is_pairing_connection(request):         # no client certificate is asked for in pairing mode
+            try:
+                request.do_handshake()
+            except (OSError, ValueError):
+                self.rejected += 1
+                return False
+            request.settimeout(self.request_timeout_s)
+            return True
         try:
             request.do_handshake()
             der = request.getpeercert(binary_form=True)
@@ -616,29 +869,200 @@ class _MutualTLSServer(socketserver.TCPServer):
         print(f"hera-worker: request failed: {sys.exc_info()[0].__name__}", file=sys.stderr)
 
 
+def _log(text: str) -> None:
+    """The listener's own notices (stderr). Never a code, a key or a full certificate."""
+    print(f"hera-worker: {text}", file=sys.stderr, flush=True)
+
+
+class _Pairing:
+    """Pairing mode on this listener (unit R9.3, `hera/dhca/pairing.py`).
+
+    `hera worker pair` writes `cfg.pairing_file` (the SHA-256 of a one-time code, an expiry and
+    this worker's certificate fingerprint). `tick`, run by the listener between connections, takes
+    it once: the file must be a regular file of this account that no one else can read or write,
+    it is deleted on reading, and its fingerprint must be this listener's own certificate. While
+    the code lives, every new connection gets `context` (no client certificate asked for) and may
+    carry one pair message to the pairing route, and nothing else; normal requests wait. The mode
+    ends after `pairing.TTL_S`, `pairing.MAX_TRIES` wrong codes, or the first right one."""
+
+    def __init__(self, cfg: WorkerConfig, clock: Callable[[], float],
+                 lease_held: Callable[[], bool] = lambda: False) -> None:
+        self.cfg, self.clock, self.lease_held = cfg, clock, lease_held
+        self.state: PR.PairingState | None = None
+        with open(cfg.cert_file, encoding="ascii") as f:
+            text = f.read()
+        start = text.find("-----BEGIN CERTIFICATE-----")
+        end = text.find("-----END CERTIFICATE-----", start)
+        if start < 0 or end < 0:
+            raise ValueError("cert_file holds no certificate")
+        self.own_fingerprint = hashlib.sha256(
+            ssl.PEM_cert_to_DER_cert(text[start:end + len("-----END CERTIFICATE-----")])).hexdigest()
+        self.context = pairing_tls_context(cfg)
+
+    def armed(self) -> bool:
+        if self.state is not None and not self.state.is_open(self.clock()):
+            _log(f"pairing mode ended: {self._why(self.state.ended)}")
+            self.state = None
+        return self.state is not None
+
+    @staticmethod
+    def _why(ended: str | None) -> str:
+        return {"expired": "the code expired (10 minutes)", "locked": "3 wrong codes (locked)",
+                "paired": "paired"}.get(ended or "", "closed")
+
+    def tick(self) -> None:
+        self.armed()
+        path = self.cfg.pairing_file
+        try:
+            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
+        except FileNotFoundError:
+            return
+        except OSError:
+            self._discard(path, "it is not a plain file")
+            return
+        problem = None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                problem = "it is not a plain file"
+            elif not hasattr(os, "geteuid"):
+                problem = "this system cannot check who owns the file, so pairing is not supported here"
+            elif st.st_uid != os.geteuid() or st.st_mode & 0o077:
+                problem = "it must belong to this account and be readable by it only (mode 600)"
+            elif self.lease_held():
+                problem = ("a job from the paired coordinator is still running or not collected; pairing would "
+                           "pause it. Run `hera worker pair` again when it has finished")
+            data = os.read(fd, PR.MAX_ARM_BYTES + 1)
+        except OSError:
+            problem, data = "it could not be read", b""
+        finally:
+            os.close(fd)
+        if not self._discard(path, problem):
+            return
+        try:
+            code_sha256, expires_at, fingerprint = PR.decode_arm(data, self.clock())
+        except PR.PairingError as e:
+            _log(f"pairing file refused: {e}")
+            return
+        if not hmac.compare_digest(fingerprint, self.own_fingerprint):
+            _log("pairing file refused: it names a different certificate than this listener's cert_file; "
+                 "point cert_file and key_file at <HERA_HOME>/certs/worker.crt and worker.key")
+            return
+        self.state = PR.PairingState(code_sha256, expires_at)
+        left = max(0, int(expires_at - self.clock()))
+        _log(f"pairing mode on for {left} s (worker certificate {fingerprint[:12]}...); "
+             "until it ends this listener answers only the pair message")
+
+    def _discard(self, path: str, problem: str | None) -> bool:
+        """Delete the arm file (a code arms the listener once). False if refused or not deleted."""
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            _log("pairing file refused: it could not be deleted after reading")
+            return False
+        if problem is not None:
+            _log(f"pairing file refused: {problem}")
+            return False
+        return True
+
+    def attempt(self, body: bytes) -> tuple[int, bytes, str | None]:
+        """(http status, reply, the coordinator certificate PEM on success). A body that is not a
+        well-formed pair message is refused (400) before any code is compared."""
+        try:
+            code, pem, _der = PR.decode_pair_request(body)
+        except PR.PairingError:
+            return 400, b"", None
+        if not self.armed():
+            return 200, PR.encode_pair_reply("closed"), None
+        result = self.state.attempt(code, self.clock())
+        if result == "paired":
+            self.state = None
+            return 200, PR.encode_pair_reply("paired"), pem
+        if result == "wrong_code":
+            _log(f"pairing: a wrong code was sent ({self.state.tries_left} tries left)")
+        else:
+            _log(f"pairing mode ended: {self._why(result)}")
+            self.state = None
+        return 200, PR.encode_pair_reply(result), None
+
+    def adopt(self, pem: str) -> tuple[str, ssl.SSLContext]:
+        """Make `pem` the pinned coordinator: write it to a temporary file next to `coordinator_cert`,
+        build and check the new TLS context and pin from it, and only then rename it over
+        `coordinator_cert`. Returns (pin, context) for the caller to swap in. On any failure the
+        temporary file is removed and the old certificate on disk is untouched."""
+        der = PR.cert_der(pem)
+        target = self.cfg.coordinator_cert
+        tmp = target + ".pairing-tmp"
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC, 0o644)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    fd = -1
+                    f.write(pem.encode("ascii"))
+                    f.flush()
+                    os.fsync(f.fileno())
+            finally:
+                if fd != -1:
+                    os.close(fd)
+            staged = dataclasses.replace(self.cfg, coordinator_cert=tmp)
+            pin = coordinator_pin_of(staged)
+            if pin != hashlib.sha256(der).hexdigest():
+                raise ValueError("the staged coordinator certificate does not read back")
+            context = _client_auth_context(staged)
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return pin, context
+
+
 class WorkerServer:
     """The worker program: service + listener, built from a `WorkerConfig`."""
 
     def __init__(self, cfg: WorkerConfig, *, clock_ms: Callable[[], int] | None = None,
-                 probe: Callable[[], P.ProbeReply] | None = None) -> None:
+                 probe: Callable[[], P.ProbeReply] | None = None,
+                 pair_clock: Callable[[], float] | None = None) -> None:
         mechanism = sandbox.detect_mechanism() if cfg.mechanism is None else cfg.mechanism
         if mechanism == "none" and not cfg.allow_unsandboxed:
             raise ValueError("no sandbox mechanism: a worker refuses to start (DHCA D4)")
-        context = server_tls_context(cfg)
+        pin = coordinator_pin_of(cfg)
+        context = _client_auth_context(cfg) if pin is not None else None
+        pairing = None
         store = LocalArtifactStore(cfg.store_root)
         slot = LeaseSlot() if clock_ms is None else LeaseSlot(clock_ms)
         runtime = LocalWorkerRuntime(store, mechanism=mechanism, allow_unsandboxed=cfg.allow_unsandboxed,
                                      lease=slot, workspace_root=cfg.workspace_root)
+        # serve mode: the served model must pass SEC.3 against this worker's models.lock first
+        forwarder = SV.Forwarder(serve_settings(cfg)) if cfg.mode == "serve" else None
         if probe is None:
             def probe() -> P.ProbeReply:
-                return local_probe(cfg.worker_id, mechanism, sandbox_ok=mechanism != "none")
+                return local_probe(cfg.worker_id, mechanism, sandbox_ok=mechanism != "none", mode=cfg.mode)
         self.config = cfg
+        self.forwarder = forwarder
         self.service = WorkerService(worker_id=cfg.worker_id, store=store, runtime=runtime, slot=slot,
                                      max_wall_s=cfg.max_wall_s, max_blob_bytes=cfg.max_blob_bytes,
-                                     probe=probe)
-        self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, cfg.coordinator_pin,
-                                       cfg.path, cfg.handshake_timeout_s, cfg.request_timeout_s)
+                                     probe=probe, mode=cfg.mode)
+        if cfg.pairing_file:
+            pairing = _Pairing(cfg, pair_clock or time.time, self.service.lease_held)
+        self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, pin,
+                                       cfg.path, cfg.handshake_timeout_s, cfg.request_timeout_s, pairing,
+                                       forwarder)
         self._thread: threading.Thread | None = None
+        if pairing is not None:
+            pairing.tick()                              # a code written before the listener started
+
+    @property
+    def paired(self) -> bool:
+        return self.server.pin is not None
 
     @property
     def address(self) -> tuple[str, int]:
@@ -679,6 +1103,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, stop)
     host, port = server.address
     print(f"listening {host}:{port}", flush=True)
+    if not server.paired:
+        _log("not paired yet: run `hera worker pair` on this computer; until then only pairing is served")
     try:
         server.serve_forever()
     except (KeyboardInterrupt, SystemExit):

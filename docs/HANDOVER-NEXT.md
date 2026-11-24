@@ -1,4 +1,4 @@
-# Handover for the next person (2026-11-23)
+# Handover for the next person (2026-11-24)
 
 Read this first. It says what HERA is today, where the code lives, how work was done, what is
 left and exactly how to carry on. Older context: `HANDOVER.md` (17 Nov), `docs/BUILD_PLAN.md`.
@@ -10,20 +10,31 @@ left and exactly how to carry on. Older context: `HANDOVER.md` (17 Nov), `docs/B
 | Item | State |
 |---|---|
 | Branch that is the source of truth | `integration`, in the local repo (see section 2). **Not on GitHub**: push to `Gryxz/hera` is denied for the `ConnorAMV` account |
-| Tests | full suite green: see the last line of section 9 for the final count; 11 skips are expected (no sandbox in the build container) |
+| Tests | full suite green: see the last line of section 9 for the final count. Skips depend on the machine: the build container now has bubblewrap, so far fewer skip than before |
 | Schema | `SCHEMA_VERSION = 12` (`src/hera/store/db.py`) |
 | Core dependencies | none (`dependencies = []`, standard library only) |
 | Has HERA called a real model? | **No.** Everything is tested against fakes. The first real call is an owner step (section 6) |
-| Has HERA run on the real Mac or PC? | **No.** Mac setup is ready to try (`docs/SETUP-MAC.md`) |
+| Has HERA run on the real Mac or PC? | **No.** One-command setup for Mac, Linux and Windows exists but only ran against stubs or on this Linux box (section 6) |
 
-**Built and merged in the 2026-11-22/23 sessions** (all with tests; risky ones reviewed by the coordinator model "Fable"):
+**Built and merged in the 2026-11-22/23/24 sessions** (all with tests; risky ones reviewed by the coordinator model "Fable"):
 
 - Storage and learning records: artifact store (v8), experiment ledger (v9), trajectories (v7), dataset export, tool packs (v10), decision log (v11).
 - Inference interface: router, output recorder, adapters for OpenAI-compatible APIs, llama.cpp scoring and command jobs, `hera probe api|local`.
 - Decision interface (advisory only): `decide/` core and rules, wired in `rules` mode; calibration maths (`decide/calibrate.py`); measured routing table (only takes effect through a promoted ledger experiment).
 - DHCA tier 1 (send independent jobs to another machine): wire protocol, leases with fencing epochs, scheduler (plus an optional `E[C]` ranking, **off by default**), worker runtime and listener, file transfer in 1 MiB slices, gateway worker path with mTLS and pinned certificates, the dispatch driver (`dhca/dispatch.py`), reliability estimates, CLI (`hera worker add|list|probe|remove`, `hera jobs list`, `hera sim`, `hera verify --worker NAME`).
 - Safety seals: authority isolation test (SEC.1/SEC.1b), "never leaves this machine" labels for hidden checks and receipts, minted at the source and impossible to weaken (W4.5b/W4.5c).
-- Operations: `scripts/setup-mac.sh`, `scripts/update-from-bundle.sh`, `hera doctor` (grouped, plain-language, with `--report`), `docs/SETUP-MAC.md`, `docs/TROUBLESHOOTING.md`.
+- Operations: `scripts/update-from-bundle.sh`, `hera doctor` (grouped, plain-language, with `--report`), `docs/TROUBLESHOOTING.md`.
+
+**New in the 2026-11-23/24 session** (all merged; Fable reviewed every one except OPS-X.5 and R9.4):
+
+- One-command setup on Mac, Linux and Windows (OPS-X.1 to X.5): `scripts/setup-mac.sh` (now installs what is missing), `scripts/setup-linux.sh` (apt/dnf), `scripts/setup-windows.ps1` + `Setup-Windows.cmd` (WSL2 via `wsl.exe`, then the Linux script), and the `hera setup` wizard (finds Ollama/LM Studio on loopback, writes `hera.toml`, `--json` for a future GUI). Docs: `START-HERE.md`, `docs/SETUP-*.md`.
+- Auto-install policy (plan `OPS-X-PLAN.md` §2): fixed allowlist of packages, official sources only, no `curl | sh`, the exact commands are shown and one yes is asked, sudo only for the package manager, nothing ever weakens the machine. `--check-only` and `--no-install` change nothing.
+- W4.G + W4.G2: typed hash/UUID/nonce fields on worker control headers are scanned as placeholders, so random hex no longer trips the personal-data scanner. The scan copy is built by the gateway in `privacy/control_scan.py` (no caller-supplied copy; `privacy/` no longer imports `dhca/`).
+- FIX.1: the tool draft probe runs in the sandbox with the argv's local files exposed read-only (deny-listed files and multi-link files never exposed).
+- R9.1 to R9.4: Tailscale runbook `docs/TWO-MACHINES.md`, certificate helper (doctor checks openssl), `hera worker pair` (on the PC) and `hera pair NAME '<line>'` (on the Mac), and a worker that misses the ready poll is skipped as absent, not scored as a fault.
+- SEC.3 + SEC.3b: `models.lock` (digest allow-list under `HERA_HOME`) and loader policy (safetensors/GGUF only, no pickle, no `trust_remote_code`, no model-selecting extra args or raw-command bypasses, no llama.cpp `--rpc`); `hera model add|list|remove`.
+- W5.A2c: the routing table is recomputed from its linked report; exact label class; event when an invalid table falls back to rules.
+- W4.8: tier 2. A worker serves one locked model as a remote provider (non-streaming), plus the tier-2 router.
 
 ---
 
@@ -83,6 +94,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_0166WX6vW4VobZaMoCt7rwcG"
 ```
 
+**Coordinator lessons (2026-11-24).**
+- A reviewer finding often comes back as a "caller-supplied bypass" (W4.G2: a caller-supplied scan copy; R9.3: a forged cert in the pair view). When you brief Fable, ask explicitly: "who can call this, and with what?"
+- Run the full suite after each batch of merges. It caught the `privacy/` to `dhca/` import (authority-isolation tests) that every targeted test missed.
+- Test edits need the owner's yes. Batch them into one question per wave, not one per test.
+- A builder's own new test files from the same wave were sometimes adjusted to a new, safer form (alias quoting, test helper names). The coordinator checked each such edit; none weakened an assertion.
+
 **Editing existing tests.** The environment blocks builders from editing tests outside their MAY TOUCH
 list. When a new, stricter behaviour makes an old test wrong, ask the **owner** (not Fable) for a yes,
 then make the minimal edit that keeps every assertion. Never weaken a check to make a test pass.
@@ -132,64 +149,57 @@ Keep the file name `hera-full.bundle`: the Mac guide uses it.
 ## 6. What only the owner can do (gates stay open until done)
 
 In order of value:
-1. **Mac setup** (`docs/SETUP-MAC.md`), then the hardware form (`docs/HARDWARE_CHECK.md`, Part 3 on). Report any ✗ with `hera doctor --report`.
+1. **Mac setup** (`START-HERE.md`: one command, then `hera setup`), then the hardware form (`docs/HARDWARE_CHECK.md`, Part 3 on). Report any ✗ with `hera doctor --report`.
 2. **First real call (E0):** put a provider key in the env var named by `key_env`, then run `hera probe api <dest>` and `hera probe local`. This closes the "nothing has called a real model" gap and may surface wire-format fixes (unit W0.4).
 3. **Pilot S10 (gate G1):** pick 8 of the 12 tasks in `docs/pilot/candidates.md`, write and approve the checks, run both arms, run `hera report`, decide "continue". **If the pilot is negative, the plan says to stop and re-argue DHCA and training.**
-4. **Two-machine run (E4):** the Windows PC must be Windows 11 22H2+ with WSL2 in mirrored mode. Set up a private network (Tailscale or WireGuard), create worker certificates, put the coordinator's under `<HERA_HOME>/certs/coordinator.{crt,key}` (`chmod 600` the key), `hera worker add`, `hera worker probe`, then `hera verify --worker NAME` on a real task.
+4. **Two-machine run (E4):** follow `docs/TWO-MACHINES.md` (Tailscale on both machines; the PC needs Windows 11 22H2+ with WSL2 in mirrored mode). On the PC run `hera worker pair` and copy the one line it prints. On the Mac run `hera pair NAME '<line>'` with that line pasted in quotes. Then `hera worker probe` and `hera verify --worker NAME` on a real task.
+   - Owner answers (2026-11-23): personal use; Mac and PC are often on different networks (so a tunnel is needed); installing Tailscale is OK; the pairing method is approved.
+   - On the Mac, MLX models need `hera model add <folder>` once before a worker or router can use them (repo ids are refused for now).
+4b. **First real runs of the new setup paths:** `scripts/setup-linux.sh` (the friend's machine) and `scripts/setup-windows.ps1` (a real Windows PC). Each should send `hera doctor --report`.
 5. Later: S5 MLX run (20 cycles under 9 GB), real LoRA training and evaluation runs (gates G5, G6), every promotion, yes/no on new optional dependencies, where datasets and weights live (W6).
 
 ---
 
 ## 7. What is left to build (priority order)
 
-The plan file has full specs. Recommended order, keeping it small:
+The plan file has full specs. Keep it small and do not run ahead of the owner.
 
-**A0. First, before the owner's two-machine run (E4): unit W4.G.** Opus builds it, Fable reviews it, and the owner signs off.
-The personal-data scanner mistakes some random hex strings for card or tracking numbers. About 1 in 550
-SHA-256 content hashes in a worker protocol header gets refused, which would block real jobs at random.
-W4.F already redraws HERA's own random nonces and job ids, but content hashes can't be redrawn.
-Fable's fix changes what the gateway scans, so the owner must agree first:
-- Worker path only, `label_control` headers only: the gateway scans a *copy* in which every codec field **typed** as a 64-hex hash, UUID or nonce is replaced by a fixed placeholder. The real header is sent.
-- Key it on the codec's field type, never on a regex over bytes.
-- File slices and every other send keep full scanning.
-- Tests: 100,000 random hashes give zero refusals, and a card-shaped value in any other field still blocks.
-- Then remove W4.F's redraw in `dhca/dispatch.py`.
-- Until then, `tests/test_dhca_conformance.py::test_a_worker_that_sleeps_before_replying_gives_identical_results` fails intermittently for this reason: 1 run in 22 on the build machine at hand-off, more often than the builder's 1% estimate. Rerun it; don't loosen it.
+**(a) Small follow-ups from this session's reviews** (none blocking):
+- Gateway connect bound for tier 2: a short connect timeout separate from the 600 s generation deadline, so a worker that sleeps after a good ready poll cannot stall 600 s.
+- Routing-report provenance check (origin, pin, `dataset_hash`) **before pilot data drives routing**. W5.A2c proves the table is consistent with its report, not where the report came from; the loader ignores `local:report` origin, the `rule:report` pin and `dataset_hash`.
+- Confirm on real vLLM that it rejects a second positional argument.
+- Load-time warning for plain `uvx` / `pipx run` raw commands.
+- Stale comment in `tests/test_network_isolation.py` ("only GET /v1/models").
+- Teacher-review flake (never reproduced): `test_teacher_review_recording.py::test_a_failing_recorder_changes_nothing_about_the_task` (7 vs 8 calls; suspected silent retry after a transport failure).
+- W4.2c is not wired into dispatch (flag off, nothing reads it). Wire it only after real two-machine numbers exist.
+- The shell alias with spaces in the path is now quoted; keep an eye on it in the first real runs.
+- Mac python.org Team ID is unconfirmed, so setup only opens the download page (no signed-pkg install).
+- The Windows, Fedora and Mac setup paths have never run for real.
+- Minor: `check_private_file` has an lstat-then-open race (same account only; acceptable, documented).
 
-**A. Small follow-ups, all reviewed and none blocking:**
-- W4.F (flake root causes) is merged. One flake was never reproduced: `test_teacher_review_recording.py::test_a_failing_recorder_changes_nothing_about_the_task` (7 vs 8 calls). The suspected cause is a transport failure followed by a silent retry that logs an extra estimated call.
-- W5.A2b leftovers:
-  - recompute the routing evidence from the linked report (a fixture plants `{}`);
-  - move rules.py's one read-only SELECT into `read.output_hash` (the pinning test needs an owner-approved edit);
-  - make the label check restrict the class;
-  - emit an event when an invalid recorded table falls back to rules on continue.
-- W4.2c is not wired into dispatch yet: the flag is off and nothing reads it. Wire it only after real two-machine numbers exist.
-
-**B. Wave 10 rest.** Both need a Fable review.
-- W4.8, tier 2: a worker serves a whole model as a provider. Includes the listener hardening noted in the plan.
-- SEC.3: `models.lock` and the loader policy.
-
-**C. Waves 11–16**, per the plan:
+**(b) Waves 11-16, as before:**
 - SEC.2: signed job tokens.
 - W4.9: tier choice.
 - DEC.4: choice-scoring backend. **Do its blocking transaction fix first.**
 - W4.10: spot checks.
 - INF.5, W5.A3, W5.B0 (training spec), W0.5 (MLX worker), LRN.0/1.
-- W5.B1–B4: LoRA runners, evaluation, adapter loading.
+- W5.B1-B4: LoRA runners, evaluation, adapter loading.
 - W5.C0: RL spec.
 - W6.1: version-control research.
 - DOC.1: status sync.
 
-Most of C is only useful after the pilot (G1) and real hardware (G2), so don't run ahead of the owner.
+Most of these need the pilot (G1) and real hardware (G2) first.
 
-**Deferred on purpose. Don't build these without a reason:**
+**(c) Deferred on purpose. Do not build without a reason:**
 - AEG
-- LRN.2–4
+- LRN.2-4
 - DEC.3, DEC.5
 - the LATE backup
 - tier 3 (splitting one model across machines)
 - DiLoCo pre-training
 - friends' machines as workers
+
+**(d) GUI shell.** Decision still open: SwiftUI app or local web UI. The Figma design is final. The H-check logo is the app icon; the Orbit and Stack icons are used on two setup screens. `hera setup --json` is the backend contract.
 
 ---
 
@@ -199,25 +209,20 @@ Most of C is only useful after the pilot (G1) and real hardware (G2), so don't r
 - Several builders running full suites at once load the machine. Timing-sensitive DHCA tests failed under that load (W4.F was investigating). If one fails, rerun it alone before believing it. Then fix the cause; never add a retry.
 - Version-pinned assertions (`SCHEMA_VERSION`, `REFERENCING_TABLES`, the `decide/` file set in `tests/test_decide_core.py`) must change when you add a schema version or a new `decide/` module.
 - New tables referencing artifacts need gc roots, and foreign keys to receipts and artifacts use `ON DELETE RESTRICT`.
-- `hera doctor` FAILs "sandbox" in the build container (no bubblewrap). That's expected here, not on the Mac.
+- Only 2 CPUs: at most 2 builders at once, and no builders while the full suite runs.
+- Start the full suite with `nohup` (in the background) so a dropped shell does not kill it.
+- The build container now has a working `bwrap`. Sandbox-dependent tests that used to skip now run (and found FIX.1). Do not assume a skip count from older notes.
 - Writing project docs from this session: `project_read` the doc first, or the write is refused.
 
 ---
 
 ## 9. Final state at hand-off
 
-- Final commit on `integration`: see `git log -1` (the hand-off docs commit on top of `db0eb5f`).
-- Last full suite on `db0eb5f`: `2 failed, 3950 passed, 11 skipped`. Both failures were explained and handled:
-  1. `tests/test_authority_isolation.py::test_decide_uses_only_incumbent_and_usable_from_the_read_accessor`: two units merged the same day (W4.F pinned `decide/` to `read.incumbent`/`read.usable`; W5.A2b added the read-only `read.output_hash` on Fable's advice). The pinned set now includes `output_hash`, in the hand-off commit; the file passes.
-  2. `tests/test_dhca_conformance.py::test_a_worker_that_sleeps_before_replying_gives_identical_results`: the scanner false-positive described in §7 A0 (unit W4.G). It is intermittent (1 in 22 runs here).
-- Merged in this session (2026-11-23), in order:
-  - Wave 7: INF.4, SEC.1, W4.5
-  - W4.5b
-  - OPS.1, OPS.2 (Mac setup, doctor)
-  - Wave 8: W4.7, W4.6, W4.C; Checkpoint A, then W4.D, W4.5c
-  - DEC.2, SEC.1b
-  - Wave 9: W4.2b, W5.A2
-  - Wave 10 (part): W4.2c, W5.A2b, W4.F
-- Not started (owner said to wrap up at 13:04 Toronto): W4.G, W4.8, SEC.3, and Waves 11–16.
-- No unit worktrees are left open (`git worktree list` shows only the main checkout).
-- The owner has the latest `hera-full.bundle` (Mac) and `hera-local-<time>.bundle` (backup), sent in chat at hand-off.
+- Final commit on `integration`: `the hand-off docs commit on top of 85dee74`.
+- Last full suite: `4641 passed, 2 skipped (15m46s, on 85dee74)`.
+- Merged, in order:
+  - 2026-11-23 (day): Wave 7 INF.4, SEC.1, W4.5; W4.5b; OPS.1, OPS.2; Wave 8 W4.7, W4.6, W4.C, Checkpoint A, W4.D, W4.5c; DEC.2, SEC.1b; Wave 9 W4.2b, W5.A2; Wave 10 (part) W4.2c, W5.A2b, W4.F.
+  - 2026-11-23/24 (this session): OPS-X.2; W4.G; OPS-X.1; OPS-X.4; OPS-X.3; OPS-X.5; FIX.1; W4.G2; R9.4; R9.1 + R9.2; SEC.3; R9.3; W5.A2c; SEC.3b; W4.8.
+- Not started: SEC.2, W4.9, DEC.4, W4.10, INF.5, W5.A3, W5.B0, W0.5, LRN.0/1, W5.B1-B4, W5.C0, W6.1, DOC.1 (section 7b).
+- No worktrees are open (`git worktree list` shows only the main checkout).
+- The owner has the latest `hera-full.bundle` (Mac) and `hera-local-<time>.bundle` (backup) from the last hand-off; make fresh ones after the final commit (section 5).

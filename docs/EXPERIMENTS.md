@@ -266,7 +266,10 @@ base model, dataset, config and commit, plus the decisions for each experiment's
   `code_commit`, `dataset_hash` = the dataset manifest, outputs `train-split` and `heldout`.
 - **W5.A2 routing:** each rule-table change is a `routing` experiment (target `routing:stage-a`),
   input the pinned report artifact, output the rule table; promoted only through section 6 by
-  `rule:routing-v1` or a human. **W5.A3 prompts:** `prompt` experiments, output the prompt
+  `rule:routing-v1` or a human. The loader (`decide/rules.py`) recomputes the table from that
+  single `report` input (`table_from_report`, via `read.usable(derived=...)`) and refuses it unless
+  the bytes match exactly, and the table's label must be exactly the class derived from the report's
+  (the strictest input, as `privacy.labels.derive`; W5.A2c). **W5.A3 prompts:** `prompt` experiments, output the prompt
   artifact; rollback restores it byte for byte. W5.A1 lessons cite receipts directly, not the ledger.
 - **W5.B1/B2 runners:** create a `lora` experiment before training (refuse a dirty worktree),
   write `started`, `metric`, `checkpoint`, then output `adapter` and `finished` (or `censored`).

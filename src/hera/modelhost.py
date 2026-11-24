@@ -13,12 +13,14 @@ Rules (from the measured Mac baseline, docs/MODELHOST.md):
 
 Standard library only. The only network use is `http.client` and `socket` connecting to 127.0.0.1
 (health checks, the model list, the "is the port free" probe, the one n_probs completion helper
-`ModelHost.n_probs_completion` used by `hera probe local`, and `list_loopback_models` used by `hera setup`); `loopback_url` is the one place a URL is
+`ModelHost.n_probs_completion` used by `hera probe local`, `list_loopback_models` used by `hera setup`, and
+`loopback_post`, the tier 2 forwarder of the worker program, unit W4.8); `loopback_url` is the one place a URL is
 built. No request or response content is ever logged here.
 
 Which runtime runs (MLX, llama.cpp, Ollama, vLLM, an external endpoint) is data: `runtimes.py`. A
 `[local_model]` with `runtime = ...` builds the child's command, readiness path and thinking-off
-launch arguments from the chosen port; a raw `command` behaves exactly as before.
+launch arguments from the chosen port; a raw `command` is checked by `modelpolicy.check_command` (SEC.3),
+and when it runs a known runtime its child is told to stay offline too (SEC.3b).
 
 Every operating-system specific call (sessions and process groups, `os.uname`, `/proc`, `sysctl`/`vm_stat`,
 listener ownership) sits in a small private function marked "OS:" below, so a later port to another
@@ -30,6 +32,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import http.client
+import io
 import json
 import math
 import os
@@ -37,6 +40,7 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -149,6 +153,15 @@ class HostSettings:
         if (not isinstance(cmd, (list, tuple)) or not all(isinstance(c, str) and c and "\0" not in c
                                                           for c in cmd)):
             raise ValueError("local_model.command: must be a list of non-empty strings")
+        if cmd:
+            from . import modelpolicy                    # SEC.3: the model a raw command names, its flags
+            try:
+                modelpolicy.check_command(cmd, verify=False)
+            except modelpolicy.ModelRefused as e:
+                raise ValueError(f"local_model.command: {e}") from None
+            hatch = modelpolicy.escape_hatch(cmd)            # allowed: the owner's documented escape hatch
+            if hatch:
+                print(f"warning: {hatch}", file=sys.stderr)
         out["command"] = tuple(cmd)
         if "runtime" in t or "runtimes" in t or any(k in t for k in ("model", "model_format", "model_thinks", "host")):
             out.update(cls._runtime_fields(t, out))
@@ -326,6 +339,110 @@ def list_loopback_models(port: int, *, host: str = LOOPBACK, timeout: float = 2.
         raise HostError(f"GET {LEGACY_MODELS_PATH} on port {port} did not return a model list") from None
     finally:
         conn.close()
+
+
+LOOPBACK_POST_PATHS = ("/v1/chat/completions",)
+MAX_LOOPBACK_POST_TIMEOUT_S = 600.0
+
+
+class _DeadlineSocket:
+    """A connected loopback socket whose every send and receive may wait only for what is left of
+    one total deadline: the time left is recomputed before each operation, so a reply dripped one
+    byte at a time cannot outlast the deadline. Counts `makefile` users like a socket does, so
+    http.client can close the connection while its response is still being read."""
+
+    def __init__(self, sock, deadline: float, monotonic: Callable[[], float]) -> None:
+        self._sock, self._deadline, self._monotonic = sock, deadline, monotonic
+        self._io_refs, self._closed = 0, False
+
+    def _arm(self) -> None:
+        left = self._deadline - self._monotonic()
+        if left <= 0:
+            raise TimeoutError("loopback deadline passed")
+        self._sock.settimeout(left)
+
+    def sendall(self, data, *args):
+        self._arm()
+        return self._sock.sendall(data, *args)
+
+    def send(self, data, *args):
+        self._arm()
+        return self._sock.send(data, *args)
+
+    def recv_into(self, buffer, *args):
+        self._arm()
+        return self._sock.recv_into(buffer, *args)
+
+    def recv(self, n, *args):
+        self._arm()
+        return self._sock.recv(n, *args)
+
+    def makefile(self, mode="rb", buffering=None, **_kw):
+        if mode != "rb":
+            raise ValueError("only binary reading is supported")
+        self._io_refs += 1
+        return io.BufferedReader(socket.SocketIO(self, "rb"))
+
+    def _decref_socketios(self) -> None:
+        self._io_refs -= 1
+        if self._closed and self._io_refs <= 0:
+            self._sock.close()
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def close(self) -> None:
+        self._closed = True
+        if self._io_refs <= 0:
+            self._sock.close()
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def loopback_post(port: int, path: str, body: bytes, *, timeout: float, max_reply_bytes: int,
+                  monotonic: Callable[[], float] = time.monotonic) -> tuple[int, bytes]:
+    """Tier 2 (DHCA v2 D3, section 6; unit W4.8): the worker program's one forwarding request. One
+    ``POST`` of ``body`` (JSON) to 127.0.0.1:<port><path>, where ``path`` is one of
+    ``LOOPBACK_POST_PATHS``; no other host can be named, no name is resolved, no proxy is used and no
+    redirect is followed. ``timeout`` (at most ``MAX_LOOPBACK_POST_TIMEOUT_S``) is ONE total deadline
+    over connect, request and every read of the reply, measured on ``monotonic``: the time left is
+    recomputed before each receive (`_DeadlineSocket`), so a slow-drip reply ends at the deadline.
+
+    Returns (HTTP status, reply body). At most ``max_reply_bytes`` + 1 bytes are read, so the caller
+    can tell an oversize reply from one that fits. HostError when nothing answers in time; the
+    message names only the exception type, never content. Nothing is logged."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("port must be an integer from 1 to 65535")
+    if path not in LOOPBACK_POST_PATHS:
+        raise ValueError("path is not a forwarding path")
+    if not isinstance(body, bytes):
+        raise ValueError("body must be bytes")
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout)
+            or not 0 < timeout <= MAX_LOOPBACK_POST_TIMEOUT_S):
+        raise ValueError(f"timeout must be a number of seconds above 0 up to {MAX_LOOPBACK_POST_TIMEOUT_S:g}")
+    if isinstance(max_reply_bytes, bool) or not isinstance(max_reply_bytes, int) or max_reply_bytes <= 0:
+        raise ValueError("max_reply_bytes must be a positive integer")
+    deadline = monotonic() + float(timeout)
+    conn = http.client.HTTPConnection(LOOPBACK, port, timeout=float(timeout))
+    try:
+        conn.connect()
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError("loopback deadline passed")
+        conn.sock = _DeadlineSocket(conn.sock, deadline, monotonic)
+        conn.request("POST", path, body=body, headers={"Content-Type": "application/json",
+                                                        "Accept": "application/json"})
+        resp = conn.getresponse()
+        data = resp.read(max_reply_bytes + 1)
+        status = int(resp.status)
+    except (OSError, http.client.HTTPException) as e:
+        raise HostError(f"POST {path} on port {port} failed ({type(e).__name__})") from None
+    finally:
+        conn.close()
+    if monotonic() > deadline:
+        raise HostError(f"POST {path} on port {port} took longer than {float(timeout):g} s")
+    return status, data
 
 
 def scrubbed_env(environ: Mapping[str, str], port: int, context: int) -> dict[str, str]:
@@ -822,9 +939,15 @@ class ModelHost:
         argv: list[str]
         env = scrubbed_env(os.environ, port, cap)
         if rt is None:
-            argv = s.argv(port, cap)
+            from . import modelpolicy
+            try:                                         # SEC.3: the checked real path goes on the command
+                argv = list(modelpolicy.check_command(s.argv(port, cap), verify=True))
+            except modelpolicy.ModelRefused as e:
+                self._refuse("runtime_refused", f"local_model.command: {e}")
+            if modelpolicy.raw_runtime(argv):                # a known runtime: never a download either
+                env = {**env, **dict(modelpolicy.OFFLINE_ENV)}
         else:
-            from . import runtimes
+            from . import modelpolicy, runtimes
             if rt.model_is_local_file and not Path(s.model).is_file():
                 self._refuse("runtime_refused", f"local_model.model {s.model!r} is not a file: {rt.id} "
                              "needs the path of a local model file (HERA never downloads one)")
@@ -836,7 +959,8 @@ class ModelHost:
                     override=dict(s.runtime_overrides).get(rt.id, runtimes.PortOverride()), host=s.host)
             except ValueError as e:
                 self._refuse("runtime_refused", f"cannot build the {rt.id} command: {e}")
-            argv, env = list(launch.argv), {**env, **dict(launch.env)}
+            # never a download: a model that vanishes after the check must not be fetched instead (SEC.3)
+            argv, env = list(launch.argv), {**env, **dict(launch.env), **dict(modelpolicy.OFFLINE_ENV)}
         if self._needs_restart:
             if self._recent_restarts() >= self.settings.max_restarts:
                 self._enter_failed(f"the model host failed {self.settings.max_restarts + 1} times within "

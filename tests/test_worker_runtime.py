@@ -410,7 +410,9 @@ def test_worker_imports_only_named_stdlib_and_hera_modules():
         found[f.name] = names
         # the worker listener (W4.4b, README rule 3 exception) may also import exactly these (reviewed)
         extra = ({"ssl", "http.server", "socketserver", "ipaddress", "hmac", "hashlib", "json", "argparse", "signal",
-                  "hera.dhca", "hera.inference"} if f.name == "server.py" else set())
+                  "hera.dhca", "hera.inference"} if f.name == "server.py" else
+                 # the tier 2 forwarder (W4.8; Fable-reviewed, owner-approved): loopback only via modelhost
+                 {"hera.modelhost", "hera.modelpolicy", "json", "math", "pathlib"} if f.name == "serve.py" else set())
         assert disallowed(names) - extra == set(), f.name
     assert found["runtime.py"] >= {"hera.sandbox", "hera.dhca.leases"}
 
