@@ -40,7 +40,8 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 MAX_TRIES = 3
 PROBE_TIMEOUT_S = 1.5
 # (port, server, dialect): the default ports of the servers the owner is most likely to run. 8080 is
-# llama.cpp's llama-server and also MLX's mlx_lm.server: on an Apple Silicon Mac it is taken to be MLX.
+# llama.cpp's llama-server and also MLX's mlx_lm.server: on an Apple Silicon Mac it is taken to be MLX
+# unless `ps` shows llama-server on it.
 PROBE_PORTS = ((11434, "Ollama", "ollama"), (1234, "LM Studio", "openai_generic"),
                (8080, "llama.cpp or MLX", "llamacpp"))
 CUSTOM_PORT_DIALECT = "openai_generic"
@@ -243,12 +244,29 @@ def _budget_block(budget) -> str:
     t, d, m = budget
     return (f"[budget]                       # caps for paid models; a local model costs $0 and is exempt\n"
             f"per_task_usd = {_n(t)}\nper_day_usd = {_n(d)}\nper_month_usd = {_n(m)}\n"
-            "month_reserve_fraction = 0.10\nstrong_tier_max_share = 0.35\n")
+            "month_reserve_fraction = 0.10  # share of the monthly cap kept unspent: automatic sends stop at "
+            "(1 - fraction) * per_month_usd\nstrong_tier_max_share = 0.35\n")
 
 
 _COMMON_TAIL = ("[recovery]\nmax_retries = 2\nmax_candidates_per_tier = 2\nmax_turns = 30\nmax_tokens = 4096\n\n"
+                "# HERA asks the local model for thinking off on every request and refuses a prompt larger\n"
+                "# than max_context_tokens. Some servers you start yourself ignore that request; if replies\n"
+                "# still show thinking, turn it off there too, for example\n"
+                "#   mlx_lm.server ... --chat-template-args '{\"enable_thinking\":false}'\n"
                 "[local_model]\nmax_context_tokens = 12000\n"
                 "enable_thinking = false        # Qwen \"thinks\" by default; HERA wants short, direct replies\n")
+
+
+def thinking_hint(dialect: str) -> str:
+    """How to start a server you run yourself with thinking off ('' when HERA knows no switch for it).
+    HERA asks for thinking off in each request, but a server may ignore that request."""
+    if dialect == "mlx_lm":
+        return ("   HERA asks for thinking off in each request. If replies still show thinking, start "
+                "mlx_lm.server with --chat-template-args '{\"enable_thinking\":false}'.")
+    if dialect == "llamacpp":
+        return ("   HERA asks for thinking off in each request. If replies still show thinking, start "
+                "llama-server with --reasoning off.")
+    return ""
 
 
 def render_local(model: str, port: int, dialect: str, budget) -> str:
@@ -355,12 +373,19 @@ def _step_computer(io: _IO, result: dict) -> None:
         io.say("   You can still save your settings now; `hera doctor` shows how to fix these.")
 
 
-def _port_dialect(port: int, dialect: str) -> str:
-    return "mlx_lm" if port == 8080 and compat.is_apple_silicon() else dialect
+def _port_dialect(port: int, dialect: str, ps_output: str | None = None) -> str:
+    """Port 8080 on an Apple Silicon Mac is MLX unless ``ps`` shows llama.cpp's llama-server on it."""
+    if port != 8080 or not compat.is_apple_silicon():
+        return dialect
+    return _server_on_port(port, ps_output) or "mlx_lm"
 
 
 def _nothing_found(ports) -> str:
     where = ", ".join(str(p) for p in ports)
+    port_8080 = ("  - MLX (Apple Silicon): `mlx_lm.server --model <model> --port 8080 --chat-template-args "
+                 "'{\"enable_thinking\":false}'`. It listens on port 8080.\n" if compat.is_apple_silicon() else
+                 "  - llama.cpp: `llama-server -m <model.gguf> --port 8080 --reasoning off`. "
+                 "It listens on port 8080.\n")
     return ("No model server answered on this computer (checked 127.0.0.1, port" + ("s " if len(ports) > 1 else " ")
             + where + ").\n"
             "Start one, then run `hera setup` again:\n"
@@ -368,7 +393,55 @@ def _nothing_found(ports) -> str:
             "`ollama pull <model>`. It listens on port 11434.\n"
             "  - LM Studio (https://lmstudio.ai): load a model, then start its local server (in the app, or "
             "`lms server start`). It listens on port 1234.\n"
+            + port_8080 +
             "Nothing was written.")
+
+
+def _ps_output() -> str | None:
+    """The command lines of the running processes (``ps``, local only, no network). None when ps fails."""
+    import subprocess
+    try:
+        r = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _ps_servers(ps_output: str | None):
+    """(kind, opts) per mlx_lm.server or llama-server command line in ``ps_output`` (read from ``ps`` when
+    None): kind is "mlx_lm" or "llamacpp"; opts holds --model and --port (default "8080", both servers')."""
+    import shlex
+    if ps_output is None:
+        ps_output = _ps_output()
+    for line in (ps_output or "").splitlines():
+        try:
+            tokens = shlex.split(line)
+        except ValueError:
+            continue
+        if "mlx_lm.server" in line or "mlx_lm server" in line:
+            kind = "mlx_lm"
+        elif any(t.rsplit("/", 1)[-1] == "llama-server" for t in tokens):
+            kind = "llamacpp"
+        else:
+            continue
+        opts = {"--model": None, "--port": "8080"}
+        for i, tok in enumerate(tokens):
+            name, eq, val = tok.partition("=")
+            if name in opts:
+                opts[name] = val if eq else (tokens[i + 1] if i + 1 < len(tokens) else None)
+        yield kind, opts
+
+
+def _server_on_port(port: int, ps_output: str | None = None) -> str | None:
+    """"mlx_lm" or "llamacpp" when ``ps`` shows mlx_lm.server or llama-server on ``port``; None otherwise."""
+    return next((kind for kind, opts in _ps_servers(ps_output) if opts["--port"] == str(port)), None)
+
+
+def _mlx_started_model(port: int, ps_output: str | None = None) -> str | None:
+    """The model a running ``mlx_lm.server`` on ``port`` was started with, read from its command line
+    (``ps``, local only, no network). None when it cannot tell."""
+    return next((opts["--model"] for kind, opts in _ps_servers(ps_output)
+                 if kind == "mlx_lm" and opts["--model"] and opts["--port"] == str(port)), None)
 
 
 def _step_local(args, io: _IO, result: dict, port_flag, model_flag) -> dict | None:
@@ -383,9 +456,13 @@ def _step_local(args, io: _IO, result: dict, port_flag, model_flag) -> dict | No
             continue
         valid = [i for i in ids if valid_model_name(i)]
         ok = list(dict.fromkeys(i for i in valid if not is_cloud_model(i)))
-        servers.append({"port": port, "server": name, "dialect": _port_dialect(port, dialect),
+        d = _port_dialect(port, dialect)
+        servers.append({"port": port, "server": name, "dialect": d,
                         "models": ok, "refused_models": len(ids) - len(valid),
                         "cloud_models": len(dict.fromkeys(i for i in valid if is_cloud_model(i)))})
+        if d == "mlx_lm":   # mlx_lm.server lists its whole cache: say which model it was started with, if known
+            started = _mlx_started_model(port)
+            servers[-1]["running"] = started if started in ok else None
     result["servers"] = servers
     if not servers:
         raise _Abort(EXIT_FAIL, _nothing_found([p for p, _, _ in probes]))
@@ -415,7 +492,9 @@ def _step_local(args, io: _IO, result: dict, port_flag, model_flag) -> dict | No
         if args.check_only:
             result["needs"] = "model"
             return None
-        raise _Abort(EXIT_USAGE, "--model is needed: one of " + ", ".join(m for s in usable for m in s["models"]))
+        running = [s["running"] for s in usable if s.get("running")]
+        raise _Abort(EXIT_USAGE, "--model is needed: one of " + ", ".join(m for s in usable for m in s["models"])
+                     + (" (running: " + ", ".join(running) + ")" if running else ""))
     server = usable[0]
     if len(usable) > 1:
         for i, s in enumerate(usable, 1):
@@ -423,11 +502,20 @@ def _step_local(args, io: _IO, result: dict, port_flag, model_flag) -> dict | No
         server = io.ask(f"Which server? 1-{len(usable)} [1]:",
                         _parse_choice({str(i): s for i, s in enumerate(usable, 1)}), default=usable[0])
     models = server["models"]
+    pick, running = 0, None
+    if server.get("dialect") == "mlx_lm" and len(models) > 1:
+        running = server.get("running")
+        if running:
+            pick = models.index(running)
+            io.say(f"   mlx_lm.server is running {running}; it is the default below.")
+        else:
+            io.say("   note: mlx_lm.server lists every model in its cache, not only the one it was started with.\n"
+                   "         Pick the model you started the server with; a different one may not match.")
     for i, m in enumerate(models, 1):
-        io.say(f"   {i}) {m}")
-    model = io.ask(f"Which model? 1-{len(models)} [1]:",
+        io.say(f"   {i}) {m}" + ("  (running)" if m == running else ""))
+    model = io.ask(f"Which model? 1-{len(models)} [{pick + 1}]:",
                    _parse_choice({**{str(i): m for i, m in enumerate(models, 1)}, **{m.lower(): m for m in models}}),
-                   default=models[0])
+                   default=models[pick])
     return {"server": server, "model": model}
 
 
@@ -553,11 +641,16 @@ def _flow(args, io: _IO, result: dict) -> int:
     io.say(f"6. Saved {target}" + (f" (the old file is kept as {backup.name})" if backup else ""))
     if ai == "local":
         io.say(f"   HERA will use {ch['model']} from {ch['server']} on 127.0.0.1:{ch['port']}.")
+        if thinking_hint(ch["dialect"]):
+            io.say(thinking_hint(ch["dialect"]))
     else:
         io.say("   Before using HERA, set the key in the terminal you run it from (HERA never sees it here):\n"
                f"     {result['key_export']}")
         if not ch["model"]:
             io.say("   The model name is empty: put the exact name in hera.toml (model = \"...\") or run setup again.")
+    if not paths.db_path().exists():                       # settings written, but HERA's store is not set up yet
+        result["next"] = "hera init"
+        io.say("   Next: run `hera init` (it keeps this hera.toml)")
     from . import doctor
     checks = doctor.collect()
     result["doctor"] = _summary(checks)

@@ -150,8 +150,9 @@ MLX = RuntimePort(
             "tool_choice is not handled by the server; tool calls come back as tool_calls",
             "reasoning, when produced, is returned in message.reasoning",
             "GET /v1/models lists cached local models, not necessarily the one loaded",
-            "capability.py detects the mlx_lm module in HERA's own Python; the mlx_lm.server executable "
-            "must also be on PATH for the supervisor"),
+            "capability.py counts MLX as installed when the mlx_lm.server executable is on PATH (found with "
+            "which, never run) or the mlx_lm module is importable in HERA's own Python; the supervisor launches "
+            "mlx_lm.server from PATH"),
     sources=(_s("https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py"),
              _s("https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md"),
              _s("https://pypi.org/project/mlx-lm/ (0.32.2 was current)")),
@@ -330,6 +331,7 @@ def _installed(port: RuntimePort, rec: CapabilityRecord) -> tuple[bool | None, s
         return None, "could not tell whether it is installed (the runtime probe failed)"
     found = [r for r in rec.runtimes if r.name in port.detect]
     if found:
+        found = sorted(found, key=lambda r: r.via != port.argv[0])   # name the program the supervisor launches
         r = found[0]
         return True, f"installed ({r.via} {r.version or 'version unknown'})"
     return False, "not installed on this machine"

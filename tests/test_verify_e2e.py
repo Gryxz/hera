@@ -317,7 +317,10 @@ def test_flaky_and_invalid_checks_never_cause_impl_attribution(conn, toy, cs):
     conn.execute("UPDATE checks SET health='flaky' WHERE id IN ('chk-r1-basic','chk-r2-empty') AND checkset_hash=?", (cs.hash,))
     conn.execute("UPDATE checks SET health='invalid' WHERE id='chk-hidden-r1-seven' AND checkset_hash=?", (cs.hash,))
     out = run(conn, toy, cs, toy.base)               # the unimplemented base fails exactly those three
-    assert out.verdict is V.PASS and out.attribution is None
+    # R-2's only check is flaky, so R-2 has no executable check: never a PASS, never blamed on the code
+    assert out.verdict is V.UNVERIFIABLE
+    assert out.attribution is None or not out.attribution.label.value.startswith("IMPL")
+    assert "R-2" in out.receipt.uncovered_requirements
     conn.execute("UPDATE checks SET health='invalid' WHERE id='chk-r3-add' AND checkset_hash=?", (cs.hash,))
     out = run(conn, toy, cs, toy.base)
     assert out.verdict is V.UNVERIFIABLE and out.attribution.label is A.UNKNOWN
@@ -358,7 +361,7 @@ def test_verification_checkouts_are_removed_unless_asked_otherwise(conn, toy, cs
     run(conn, toy, cs, commit)
     assert os.listdir(toy.repo.root / "verify") == []
     run(conn, toy, cs, commit, cleanup=False)
-    assert len(os.listdir(toy.repo.root / "verify")) == 2          # the check run and the project-test run
+    assert len(os.listdir(toy.repo.root / "verify")) == 3          # the visible-only feedback run, the check run and the project-test run
 
 
 def test_project_without_preexisting_tests_notes_it(conn, hera_home, tmp_path):
@@ -442,7 +445,7 @@ def test_cli_verify(toy, hera_home, capsys):
     assert cli.main([*base, "--commit", bad]) == 3
     out = capsys.readouterr().out
     assert "verdict: OVERFIT" in out and "IMPL_OVERFIT" in out and "R-1" in out and "zq" not in out
-    assert cli.main([*base, "--commit", bad, "--no-hidden"]) == 0
+    assert cli.main([*base, "--commit", bad, "--no-hidden"]) == 3    # visible-only is never a verification
     assert cli.main(["verify", "--task", "toy", "--checkset", "0" * 64, "--commit", good]) == 2
     assert cli.main(["verify", "--task", "nope", "--checkset", cs_.hash, "--commit", good]) == 2
     assert "error:" in capsys.readouterr().err

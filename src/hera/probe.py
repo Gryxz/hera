@@ -80,7 +80,7 @@ def api_probe(provider, labels) -> dict:
         out["error"] = f"blocked by the gateway: {e.reason}"
         return out
     except ProviderError as e:
-        out["error"] = "provider failed" + (f" (HTTP {e.status})" if e.status else "")
+        out["error"] = "provider failed" + (f" (HTTP {e.status})" if e.status else f": {e}")
         out["kind"] = e.kind or ""
         out["response_shape"] = e.shape or (shape_of(tap.last.body) if tap.last is not None else "")
         out["sent"] = bool(tap.last is not None and tap.last.sent)

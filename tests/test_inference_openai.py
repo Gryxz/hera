@@ -24,7 +24,7 @@ from hera.types import RepoClass
 from scripted_llm import KEY, PRICES, ScriptedLLM, step
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hera"
-OPENAI_COMPAT_SHA256 = "ccfd2062d6b165c74da108f84e216d47dc1095dee27b3ccac166add78733d22e"
+OPENAI_COMPAT_SHA256 = "877a5cb447bf24fee76bcd2853b55c3003b89e6017e8be8fe678d8a13ae99edf"
 MARKER = "ZXQ-HIDDEN-MARKER-7731"
 ORDER = ["public", "personal", "proprietary", "sensitive"]
 

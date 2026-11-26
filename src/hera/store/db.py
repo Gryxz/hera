@@ -1,9 +1,10 @@
 from __future__ import annotations
 import sqlite3
+import time
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 
 
 def _guard_triggers(table: str, keys: tuple[tuple[str, ...], ...], what: str) -> str:
@@ -26,32 +27,86 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     if str(path) != ":memory:":
-        conn.execute("PRAGMA journal_mode=WAL")
+        _set_wal(conn)
         conn.execute("PRAGMA synchronous=FULL")
     migrate(conn)
     return conn
 
 
+def _set_wal(conn: sqlite3.Connection, wait: float = 30.0) -> None:
+    """Switch to WAL. On a brand-new file another process may hold a lock at that moment, and SQLite
+    reports a journal-mode change as busy without calling the busy handler, so retry for a while."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _run_script(conn: sqlite3.Connection, script: str) -> None:
+    """Run a migration step inside the caller's open transaction, statement by statement.
+    executescript() would COMMIT that transaction first, releasing the migration lock, so the
+    step's own BEGIN/COMMIT statements are skipped: migrate() commits once at the end."""
+    buf = ""
+    for piece in script.split(";"):
+        buf += piece + ";"
+        if not sqlite3.complete_statement(buf):
+            continue
+        stmt, buf = buf.strip(), ""
+        if stmt.upper() in ("BEGIN;", "COMMIT;"):
+            continue
+        conn.execute(stmt)
+    if buf.strip(" \t\r\n;"):
+        if not all(not ln.strip() or ln.strip().startswith("--") for ln in buf.splitlines()):
+            raise ValueError("incomplete SQL statement in migration step")
+
+
 def migrate(conn: sqlite3.Connection) -> None:
+    """Bring the store to SCHEMA_VERSION. The version is re-read and every step run inside one
+    BEGIN IMMEDIATE transaction, so concurrent first opens serialise: a process that saw an old
+    version waits for the write lock, then sees the new one and does nothing (finder bug: a stale
+    read used to rewind user_version to 1 and brick the store)."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(f"state store is schema {version}; this build understands {SCHEMA_VERSION}")
+    if version == SCHEMA_VERSION:
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _migrate_locked(conn)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _migrate_locked(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         raise RuntimeError(f"state store is schema {version}; this build understands {SCHEMA_VERSION}")
     if version < 1:
         sql = resources.files("hera.store").joinpath("schema.sql").read_text(encoding="utf-8")
-        conn.executescript("BEGIN;" + sql + "PRAGMA user_version=1;COMMIT;")
+        _run_script(conn, "BEGIN;" + sql + "PRAGMA user_version=1;COMMIT;")
         version = 1
     if version < 2:      # grants.declassified: only such grants can release sensitive-origin text
-        conn.executescript("BEGIN;ALTER TABLE grants ADD COLUMN declassified INTEGER NOT NULL DEFAULT 0;"
-                           "PRAGMA user_version=2;COMMIT;")
+        _run_script(conn, "BEGIN;"
+                    + ("" if any(r[1] == "declassified" for r in conn.execute("PRAGMA table_info(grants)"))
+                       else "ALTER TABLE grants ADD COLUMN declassified INTEGER NOT NULL DEFAULT 0;")
+                    + "PRAGMA user_version=2;COMMIT;")
     if version < 3:      # disputes: an implementer or reviewer contests a visible check
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS disputes ("
             "id TEXT PRIMARY KEY, task_id TEXT, checkset_hash TEXT, check_id TEXT, requirement_id TEXT, "
             "argument TEXT, status TEXT NOT NULL DEFAULT 'open', outcome TEXT, resolver TEXT, "
             "new_checkset_hash TEXT, opened_at REAL, resolved_at REAL);"
             "PRAGMA user_version=3;COMMIT;")
     if version < 4:      # agent loop: one row per implementer attempt, one per model turn (resume)
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS attempts ("
             "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, seq INTEGER NOT NULL, tier TEXT, provider TEXT, "
             "model_id TEXT, candidate TEXT, status TEXT NOT NULL, base_commit TEXT, final_commit TEXT, "
@@ -63,13 +118,13 @@ def migrate(conn: sqlite3.Connection) -> None:
             "PRIMARY KEY(attempt_id, seq));"
             "PRAGMA user_version=4;COMMIT;")
     if version < 5:      # task orchestrator: one row per decision of the recovery ladder (resume)
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS task_events ("
             "task_id TEXT NOT NULL, seq INTEGER NOT NULL, at REAL, kind TEXT NOT NULL, detail_json TEXT, "
             "PRIMARY KEY(task_id, seq));"
             "PRAGMA user_version=5;COMMIT;")
     if version < 6:      # requirements summaries (immutable), their decisions (append-only), checksets.summary_hash
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS summaries ("
             "hash TEXT PRIMARY KEY, task_id TEXT NOT NULL, summary_json TEXT NOT NULL, created_at REAL NOT NULL);"
             "CREATE TABLE IF NOT EXISTS summary_decisions ("
@@ -90,7 +145,7 @@ def migrate(conn: sqlite3.Connection) -> None:
                else "ALTER TABLE checksets ADD COLUMN summary_hash TEXT;")
             + "PRAGMA user_version=6;COMMIT;")
     if version < 7:      # trajectory records and teacher reviews (rung 3 `diagnose`), both append-only, data only
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS trajectories ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(id), "
             "task_id TEXT NOT NULL, receipt_id TEXT REFERENCES receipts(id), repo_class TEXT NOT NULL, "
@@ -119,7 +174,7 @@ def migrate(conn: sqlite3.Connection) -> None:
         # record() first inserts a one-shot (hash, label) row into artifact_label_raises; the BEFORE
         # UPDATE guard refuses a label change with no matching row, and the AFTER UPDATE trigger
         # consumes the row, so each permit allows exactly one change to exactly that class.
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS artifacts ("
             "hash TEXT PRIMARY KEY CHECK (length(hash) = 64 AND hash NOT GLOB '*[^0-9a-f]*'), "
             "kind TEXT NOT NULL CHECK (kind IN ('weights','checkpoint','dataset','manifest',"
@@ -179,7 +234,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             "BEGIN SELECT RAISE(ABORT, 'artifact label differs from index'); END;"
             "PRAGMA user_version=8;COMMIT;")
     if version < 9:      # experiment ledger (docs/EXPERIMENTS.md sections 3 and 4); written by hera.experiments
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;"
             + ("" if any(r[1] == "subject_hash" for r in conn.execute("PRAGMA table_info(receipts)"))
                else "ALTER TABLE receipts ADD COLUMN subject_hash TEXT;")
@@ -349,7 +404,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             "PRAGMA user_version=9;COMMIT;")
     if version < 10:     # tool packs (docs/TOOLS.md section 10); tool_packs/tool_pack_decisions written by
         # hera.toolpacks.store only. Every table is immutable or append-only.
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS tool_packs ("
             "hash TEXT PRIMARY KEY REFERENCES artifacts(hash) ON DELETE RESTRICT, "
             "name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 31), "
@@ -400,7 +455,7 @@ def migrate(conn: sqlite3.Connection) -> None:
         # are append-only; propensity sums are checked with exact fractions by the recorder (SQL cannot).
         _hex64 = "length({c}) = 64 AND {c} NOT GLOB '*[^0-9a-f]*'"
         _cited = "EXISTS (SELECT 1 FROM decision_outcomes WHERE receipt_id IN ({ids}))"
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS decision_log ("
             "id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'dec-' "
             "AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'), "
@@ -500,7 +555,7 @@ def migrate(conn: sqlite3.Connection) -> None:
                    "'FAILED_ATTEMPT','EXPIRED','FAILED','BUDGET_CENSORED'")
         _held = "'OFFERED','OFFERED_UNSURE','RUNNING','COLLECTING','ACCEPTED'"
         _terminal = "'ACCEPTED','FAILED','BUDGET_CENSORED'"
-        conn.executescript(
+        _run_script(conn, 
             "BEGIN;CREATE TABLE IF NOT EXISTS workers ("
             # the coordinator itself ("local") is never a configured remote worker
             "worker_id TEXT PRIMARY KEY CHECK (" + _wid.format(c="worker_id") + " AND worker_id <> 'local'), "
@@ -598,3 +653,30 @@ def migrate(conn: sqlite3.Connection) -> None:
             "BEGIN SELECT RAISE(ABORT, 'a job result needs its lease accepted at the same epoch'); END;"
             + _guard_triggers("job_results", (("job_id",),), "append-only")
             + "PRAGMA user_version=12;COMMIT;")
+    if version < 13:     # the transmission log is append-only, like the other logs (translog.verify
+        # also notices deleted rows, but nothing in HERA ever updates or deletes one)
+        _run_script(conn, "BEGIN;" + _guard_triggers("transmissions", (("seq",),), "append-only")
+                           + "PRAGMA user_version=13;COMMIT;")
+    if version < 14:     # bug 45: a row event (created, linked, contribution, evaluation, decision)
+        # carries its stored row, so a decision citing 1000 evaluations is over 4 KiB. Its payload cap
+        # becomes 1 MiB; free events stay at 4 KiB. SQLite cannot ALTER a CHECK, so the table is rebuilt
+        # (SQLite's documented create-copy-drop-rename order) keeping every seq and hash as it was; the
+        # index and the append-only triggers are recreated. DROP TABLE fires no delete trigger.
+        _run_script(conn, 
+            "BEGIN;CREATE TABLE experiment_events_v14 ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "experiment_id TEXT NOT NULL REFERENCES experiments(id), at REAL NOT NULL, "
+            "type TEXT NOT NULL CHECK (type IN ('created','started','metric','checkpoint','linked','contribution',"
+            "'evaluation','decision','finished','failed','censored','note')), "
+            "payload_json TEXT NOT NULL CHECK (length(CAST(payload_json AS BLOB)) <= CASE WHEN type IN "
+            "('created','linked','contribution','evaluation','decision') THEN 1048576 ELSE 4096 END), "
+            "prev_hash TEXT NOT NULL CHECK (length(prev_hash) = 64 AND prev_hash NOT GLOB '*[^0-9a-f]*'), "
+            "this_hash TEXT NOT NULL CHECK (length(this_hash) = 64 AND this_hash NOT GLOB '*[^0-9a-f]*'));"
+            "INSERT INTO experiment_events_v14(seq,experiment_id,at,type,payload_json,prev_hash,this_hash) "
+            "SELECT seq,experiment_id,at,type,payload_json,prev_hash,this_hash FROM experiment_events ORDER BY seq;"
+            "DROP TABLE experiment_events;"
+            "ALTER TABLE experiment_events_v14 RENAME TO experiment_events;"
+            "CREATE INDEX IF NOT EXISTS experiment_events_exp ON experiment_events(experiment_id, seq);"
+            + _guard_triggers("experiment_events", (("seq",),), "append-only").replace(
+                "'experiment_events is append-only'", "'experiment events are append-only'")
+            + "PRAGMA user_version=14;COMMIT;")

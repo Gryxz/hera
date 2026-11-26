@@ -23,6 +23,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / "scripts" / "setup-linux.sh"
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="needs bash")  # native Windows has none
+
+
+def _bash_major():
+    try:
+        return int(subprocess.run([BASH, "-c", 'echo "${BASH_VERSINFO[0]}"'], capture_output=True, text=True).stdout.strip() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+# macOS ships bash 3.2 (no BASH_ALIASES, no ${var@Q}); the tests that probe those need bash 4+
+needs_bash4 = pytest.mark.skipif(BASH is None or _bash_major() < 4, reason="needs bash 4 or newer (macOS ships 3.2)")
 needs_pty = pytest.mark.skipif(pty is None or BASH is None, reason="needs a POSIX pty")
 
 APT_ALL = ["python3", "python3-venv", "git", "bubblewrap"]
@@ -652,7 +663,7 @@ def test_unsafe_folder_name_is_refused_before_anything(tmp_path, name):
     assert not (Path(env["HOME"]) / ".bashrc").exists() and not any(tmp_path.rglob("PWNED*"))
 
 
-@needs_bash
+@needs_bash4
 def test_written_alias_is_inert_when_sourced(tmp_path):
     env, _ = _env(tmp_path)
     folder = tmp_path / "my hera-1.0_x" / "hera"
@@ -667,7 +678,7 @@ def test_written_alias_is_inert_when_sourced(tmp_path):
     assert not any(tmp_path.rglob("PWNED*"))
 
 
-@needs_bash
+@needs_bash4
 @pytest.mark.parametrize("value", ["/x/a$(touch PWNED)b", "/x/a'b'$(touch PWNED)", "/x/`touch PWNED`", "/x/a b"])
 def test_single_quote_helper_is_inert(tmp_path, value):
     sq = next(l for l in SETUP.read_text().splitlines() if l.startswith("sq() {"))

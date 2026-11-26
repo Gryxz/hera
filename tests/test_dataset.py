@@ -45,7 +45,8 @@ def _attempt(conn, task, seq=1, *, repo="repo-pub", cls="public", verdict="PASS"
                  " VALUES(?,?,'r1','test','hidden','abc',?)", (f"c-{aid}", cs, marker))
     conn.execute("INSERT INTO receipts(id,task_id,candidate_commit,checkset_hash,receipt_json,created_at)"
                  " VALUES(?,?,'c0ffee',?,?,1)",
-                 (rid, task, cs, json.dumps({"evidence": {"note": marker, "in_process_only": list(in_process)}})))
+                 (rid, task, cs, json.dumps({"evidence": {"note": marker, "in_process_only": list(in_process),
+                                         "mechanism": "sandbox-exec"}})))
     conn.execute("INSERT INTO verdicts(receipt_id,verdict,reasons_json) VALUES(?,?,?)",
                  (rid, verdict, json.dumps([marker])))
     nxt = conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM task_events WHERE task_id=?", (task,)).fetchone()[0]
@@ -82,7 +83,7 @@ def test_only_pass_is_exported_and_skips_are_counted(conn, store):
     c = res.counts
     assert c["attempts_seen"] == 6 and c["exported"] == 2 and c["train"] == 2 and c["heldout"] == 0
     assert c["skipped"] == {"budget_censored": 1, "fail": 1, "unverified": 1, "in_process_only": 1,
-                            "unlabelled": 0, "class_not_allowed": 0}
+                            "unsandboxed": 0, "unlabelled": 0, "class_not_allowed": 0}
     meta = json.loads(store.get(_members(store, res)["manifest.json"]))
     assert meta["counts"] == c and meta["filters"]["include_in_process_only"] is False
 
@@ -255,7 +256,7 @@ def test_output_is_a_dataset_tree_with_manifest(conn, store, tmp_path):
     assert meta["format"] == "hera-dataset/1" and meta["code_commit"] == "0123abcd"
     assert meta["label"] == "public" and meta["heldout_hash"] == res.heldout_hash
     assert meta["filters"] == {"outcome": "pass", "allow_classes": ["public"], "include_in_process_only": False,
-                               "heldout_fraction": 0.5, "salt": ds.SPLIT_SALT, "split": "by-task-sha256"}
+                               "sandboxed_only": True, "heldout_fraction": 0.5, "salt": ds.SPLIT_SALT, "split": "by-task-sha256"}
     assert meta["counts"]["skipped"]["budget_censored"] == 1
     assert meta["counts"]["train"] + meta["counts"]["heldout"] == 20
     for h in (res.dataset_hash, res.heldout_hash, res.heldout_file_hash):

@@ -9,7 +9,7 @@ Rules for this file:
 - Nothing here touches the network or imports another HERA module (config imports it lazily).
 - Every dialect was written from the vendor's documentation on the date in ``checked`` (see
   docs/PROVIDERS.md); a field the documentation did not confirm is named in ``unverified``.
-  NO dialect has been exercised against the real service.
+  Only mlx_lm has been exercised against the real service (see ``exercised``); every other dialect has not.
 - Where a field is unverified the dialect is tolerant (accepts every spelling seen in the wild) and
   the request side stays as it was before dialects existed.
 - The default dialect of each adapter kind produces byte-identical requests to the code before
@@ -53,6 +53,7 @@ class Dialect:
     checked: str = ""                 # date the documentation was read (ISO), "" if never
     unverified: tuple = ()            # fields the documentation did not confirm
     quirks: tuple = ()                # short plain-language notes
+    exercised: str = ""               # the one real run against the service, if any ("" = never)
 
     # ---- request side -------------------------------------------------------------------------
     token_param: str = "max_tokens"             # name of the output limit parameter
@@ -367,6 +368,7 @@ VLLM = _d(
 MLX_LM = _d(
     name="mlx_lm", family="openai_chat",
     summary="mlx_lm.server on a Mac.",
+    exercised="2026-11-24: providers check --full 5/5 and the toy pilot, Qwen3.5-9B-OptiQ-4bit on a 16 GB M1 Pro",
     source_url="https://raw.githubusercontent.com/ml-explore/mlx-lm/main/mlx_lm/SERVER.md",
     unverified=("tools and tool_choice (not listed in the page)", "tool call format", "thinking handling",
                 "error body shape", "authentication (page says none)", "chat_template_kwargs"),

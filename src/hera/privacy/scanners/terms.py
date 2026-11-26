@@ -8,7 +8,7 @@ unknown match modes as "fuzzy", the broadest, so a typo in policy fails closed.
 from __future__ import annotations
 import re
 from typing import Callable
-from ._common import to_text
+from ._common import clean, to_text
 
 MIN_TERM_LENGTH = 3
 ACTIONS = ("block", "review", "signal")
@@ -27,9 +27,9 @@ _SEP_BETWEEN_LETTERS = re.compile(r"(?<=[a-z])[ .\-_]+(?=[a-z])")
 
 
 def normalise(text: str) -> str:
-    """Fuzzy form: zero-width stripped, lower-cased, homoglyphs and leetspeak folded,
-    separators between letters removed."""
-    text = to_text(text.encode("utf-8")).lower().translate(_FOLD)
+    """Fuzzy form: invisible format characters stripped and NFKC-normalised, case-folded,
+    homoglyphs and leetspeak folded, separators between letters removed."""
+    text = to_text(text.encode("utf-8")).casefold().translate(_FOLD)
     prev = None
     while prev != text:                       # "a . b" needs more than one pass
         prev, text = text, _SEP_BETWEEN_LETTERS.sub("", text)
@@ -40,7 +40,8 @@ def make_term_scanner(terms: list[dict]) -> Callable[[bytes], list[str]]:
     matchers: list[tuple[str, Callable[[str, str], bool]]] = []     # (finding, test(text, norm))
     skipped: list[int] = []
     for i, entry in enumerate(terms or []):
-        term = str(entry.get("term", ""))
+        # the scanned text is cleaned (Cf stripped, NFKC), so the term is cleaned the same way
+        term = clean(str(entry.get("term", "")))
         action = str(entry.get("action", "block")).lower()
         action = action if action in ACTIONS else "block"
         mode = str(entry.get("match", "case_insensitive")).lower()
@@ -51,7 +52,7 @@ def make_term_scanner(terms: list[dict]) -> Callable[[bytes], list[str]]:
         if mode == "exact":
             test = (lambda t, term=term: term in t)
         elif mode == "case_insensitive":
-            test = (lambda t, low=term.lower(): low in t.lower())
+            test = (lambda t, low=term.casefold(): low in t.casefold())
         elif mode == "word":
             pat = re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)", re.IGNORECASE)
             test = (lambda t, pat=pat: pat.search(t) is not None)

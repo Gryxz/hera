@@ -1,7 +1,8 @@
 """Verdict as a pure function of a receipt (architecture §A.5, §A.16).
 
 Only valid checks count. Flaky and invalid checks are excluded from the verdict and
-reported separately; a check that errored or timed out counts as not passing."""
+reported separately, and a requirement tested only by them counts as
+uncovered; a check that errored or timed out counts as not passing."""
 from __future__ import annotations
 from ..types import COUNTED_HEALTH, CheckStatus, Receipt, Verdict
 
@@ -34,8 +35,13 @@ def verdict(r: Receipt) -> tuple[Verdict, list[str]]:
         return Verdict.OVERFIT, [f"requirement not satisfied in an unseen case: {q}" for q in reqs]
     if r.regressions:
         return Verdict.REGRESSION, [f"baseline test now failing: {t}" for t in r.regressions]
-    if r.uncovered_requirements or not counted:
-        why = [f"no executable check for {q}" for q in r.uncovered_requirements] or \
+    # a requirement whose only checks are flaky or invalid has no counted check: it is uncovered
+    # even if the receipt did not list it (the verdict must not trust coverage built from them)
+    counted_reqs = {q for c in counted for q in c.requirement_ids}
+    seen_reqs = {q for c in r.results for q in c.requirement_ids}
+    uncovered = sorted(set(r.uncovered_requirements) | (seen_reqs - counted_reqs))
+    if uncovered or not counted:
+        why = [f"no executable check for {q}" for q in uncovered] or \
               ["no valid executable checks ran"]
         return Verdict.UNVERIFIABLE, why
     return Verdict.PASS, []

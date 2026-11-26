@@ -18,7 +18,25 @@ def _usd(text: str) -> float:
     return v
 
 
+_GETTING_STARTED = """HERA: a careful runner for coding agents.
+
+First time here? These are the commands most people need:
+  hera setup       guided setup: pick a model, write ~/.hera/hera.toml
+  hera doctor      check this machine (no network)
+  hera providers check default --full   test that the model can use tools
+  hera status      spend and transmission-log integrity
+  hera report      pass rates per model and tier
+
+A task goes: hera summary import/approve, then hera checks freeze, then hera run.
+START-HERE.md walks through a first task. `hera --help` lists every command."""
+
+
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        print(_GETTING_STARTED)
+        return 0
     ap = argparse.ArgumentParser(prog="hera")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -35,7 +53,8 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--task", required=True)
     v.add_argument("--checkset", required=True)
     v.add_argument("--commit", required=True)
-    v.add_argument("--no-hidden", action="store_true", help="run visible checks only")
+    v.add_argument("--no-hidden", action="store_true",
+                   help="run visible checks only; never exits 0 and is not a verification")
     v.add_argument("--allow-unsandboxed", action="store_true",
                    help="run with NO network or filesystem isolation if no sandbox mechanism exists")
     v.add_argument("--worker", metavar="NAME",
@@ -47,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     cf.add_argument("--task", required=True)
     cf.add_argument("--repo", required=True, help="path of the source repository (a local directory)")
     cf.add_argument("--spec", required=True, help="SPEC.toml with [[requirement]] and [[check]] tables")
-    cf.add_argument("--base", help="base commit (full hash); default: the repository's HEAD")
+    cf.add_argument("--base", help="base commit (full hash) for a new task; default: the repository's HEAD "
+                                    "(an existing task keeps its base, and --base must then match it)")
     cf.add_argument("--summary", required=True, metavar="HASH",
                     help="hash of the approved requirements summary (`hera summary import`, `hera summary approve`)")
     cf.add_argument("--skip-validation", action="store_true", help="freeze without validating on the base commit")
@@ -251,8 +271,7 @@ def _providers(a) -> int:
     from .ledger import BudgetExceeded
     cfg_path = paths.config_path()
     if not cfg_path.exists() or not paths.db_path().exists():
-        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
-              f"to {cfg_path}", file=sys.stderr)
+        print(_not_ready_msg(cfg_path), file=sys.stderr)
         return 2
     try:
         cfg = config.load(cfg_path)
@@ -313,7 +332,8 @@ def _providers(a) -> int:
             print(f"error: not sent, {e.cap} cap reached", file=sys.stderr)
             return 3
         except ProviderError as e:
-            print(f"error: provider failed" + (f" (HTTP {e.status})" if e.status else ""), file=sys.stderr)
+            # no HTTP status: the message is HERA's own text (never a provider body), so say why
+            print(f"error: provider failed" + (f" (HTTP {e.status})" if e.status else f": {e}"), file=sys.stderr)
             if e.kind:
                 print(f"  what it looks like: {e.kind}", file=sys.stderr)
             if e.shape:
@@ -358,8 +378,7 @@ def _probe(a) -> int:
     from .providers.registry import host_attachments
     cfg_path = paths.config_path()
     if not cfg_path.exists() or (a.pbcmd == "api" and not paths.db_path().exists()):
-        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
-              f"to {cfg_path}", file=sys.stderr)
+        print(_not_ready_msg(cfg_path), file=sys.stderr)
         return 2
     try:
         cfg = config.load(cfg_path)
@@ -427,8 +446,11 @@ def _print_dialect_notes(spec, dialect, host: str) -> None:
     """Which dialect applies, what the URL suggests, and any required header that is missing."""
     from .providers.dialects import suggest_dialect
     how = "named in hera.toml" if spec.dialect else "the default for this kind"
-    print(f"dialect: {dialect.name} ({how}); built from documentation only, never exercised against "
-          "the real service")
+    if getattr(dialect, "exercised", ""):
+        print(f"dialect: {dialect.name} ({how}); exercised against the real service: {dialect.exercised}")
+    else:
+        print(f"dialect: {dialect.name} ({how}); built from documentation only, never exercised against "
+              "the real service")
     hint = suggest_dialect(effective_url_of(spec))
     if hint and hint != dialect.name:
         print(f"  suggestion: the URL looks like {hint}; add  dialect = \"{hint}\"  to [providers.{spec.name}] "
@@ -498,11 +520,24 @@ def format_event(ev: dict) -> str:
     return k
 
 
+def _not_ready_msg(cfg_path) -> str:
+    """Which of the two missing pieces to fix first: no hera.toml, or no `hera init` yet."""
+    if not cfg_path.exists():
+        return f"no hera.toml at {cfg_path}; run `hera setup` (or copy config/hera.example.toml there)"
+    return "not initialised; run `hera init` (your hera.toml is kept)"
+
+
 def _open_db():
     if not paths.db_path().exists():
         print("not initialised; run `hera init`", file=sys.stderr)
         return None
     return db.connect(paths.db_path())
+
+
+def _pytest_missing() -> bool:
+    """True when pytest cannot be imported in HERA's own Python (the one native pytest checks run with)."""
+    import importlib.util
+    return importlib.util.find_spec("pytest") is None
 
 
 def _read_spec(spec_path):
@@ -519,20 +554,33 @@ def _read_spec(spec_path):
     adapter_name = raw.get("adapter", "pytest")
     if adapter_name not in ADAPTER_NAMES:
         raise ValueError("adapter: must be one of " + ", ".join(ADAPTER_NAMES))
-    reqs = [Requirement(str(r["id"]), str(r["text"])) for r in raw.get("requirement", [])]
+    raw_reqs, raw_checks = raw.get("requirement", []), raw.get("check", [])
+    if not isinstance(raw_reqs, list) or not all(isinstance(r, dict) for r in raw_reqs):
+        raise ValueError("requirement: must be a list of tables")
+    if not isinstance(raw_checks, list) or not all(isinstance(c, dict) for c in raw_checks):
+        raise ValueError("check: must be a list of tables")
+    reqs = []
+    for i, r in enumerate(raw_reqs, 1):
+        try:
+            reqs.append(Requirement(str(r["id"]), str(r["text"])))
+        except KeyError as e:
+            raise ValueError(f"requirement[{i}]: missing key {e.args[0]!r}") from None
     base = sp.resolve().parent
     checks, files = [], {}
-    for c in raw.get("check", []):
+    for i, c in enumerate(raw_checks, 1):
         try:
             rel = str(c["file"])
             vis = str(c["visibility"])
-            checks.append(DraftCheck(str(c["id"]), tuple(str(x) for x in c["requirements"]), vis, rel,
+            rids = c["requirements"]
+            if not isinstance(rids, list) or not all(isinstance(x, str) for x in rids):
+                raise ValueError(f"check[{i}].requirements: must be a list of requirement ids")
+            checks.append(DraftCheck(str(c["id"]), tuple(rids), vis, rel,
                                      str(c["node"]), author_role=str(c.get("author_role", vis)),
                                      author_model=str(c.get("author_model", "human")),
                                      kind=str(c.get("kind", "new")),
                                      runner=str(c.get("runner", NATIVE_RUNNER[adapter_name]))))
         except KeyError as e:
-            raise ValueError(f"check: missing key {e.args[0]!r}") from None
+            raise ValueError(f"check[{i}]: missing key {e.args[0]!r}") from None
         target = (base / rel).resolve()
         if base not in target.parents or not target.is_file():
             raise ValueError("check.file: must name a file inside the spec's directory")
@@ -572,8 +620,18 @@ def _checks_freeze(a) -> int:
                 repo = TaskRepo.open(a.task)
                 if a.base and a.base.lower() != repo.base_commit:
                     raise ValueError("the task already exists with a different base commit")
+                origin = repo.source()          # meta.json, which candidate code cannot rewrite
+                if not origin:                  # an older workspace: fall back to the clone's origin
+                    r = repo._g(["config", "--get", "remote.origin.url"], check=False)
+                    origin = r.stdout.decode().strip() if r.returncode == 0 else ""
+                if not origin:
+                    raise ValueError("the task workspace does not record its source repository, so it cannot be checked")
+                source = Path(origin)
+                if Path(a.repo).expanduser().resolve() != source:
+                    raise ValueError("the task already exists with a different source repository")
             except FileNotFoundError:
                 repo = TaskRepo.create(a.task, a.repo, a.base)
+                source = Path(a.repo).expanduser().resolve()
             adapter = get_adapter(adapter_name)
             if not a.skip_validation:
                 scratch_home = tempfile.mkdtemp(prefix="hera-validate-")
@@ -589,11 +647,17 @@ def _checks_freeze(a) -> int:
                 report = validate_on_base(adapter, factory, draft, runs=3, allow_unsandboxed=a.allow_unsandboxed)
                 for v in report.checks:
                     print(f"check {v.check_id}: {v.health.value} ({v.rule}: {v.reason})")
+                no_pytest = adapter_name == "pytest" and _pytest_missing()
                 if report.environment_broken:
+                    if no_pytest:
+                        print(f"pytest is not installed in HERA's environment; fix: {sys.executable} -m pip install pytest")
                     print("the validation environment is broken (a sentinel, timeout or result-file problem)")
                 if not report.ok:
-                    print("not frozen: the check set did not validate on the base commit "
-                          "(use --skip-validation to freeze anyway)")
+                    if no_pytest:   # freezing anyway would freeze checks nothing can run: do not suggest it
+                        print("not frozen: the check set did not validate on the base commit")
+                    else:
+                        print("not frozen: the check set did not validate on the base commit "
+                              "(use --skip-validation to freeze anyway)")
                     return 3
                 health = report.health_rows()
         finally:
@@ -615,7 +679,7 @@ def _checks_freeze(a) -> int:
         by_id = {r["id"]: r["health"] for r in conn.execute(
             "SELECT id, health FROM checks WHERE checkset_hash=?", (cs.hash,))}
         policy = load_policy(paths.policy_dir() / "policy.toml")
-        repo_id = policy.repo_for_path(a.repo) or ""
+        repo_id = policy.repo_for_path(source) or ""      # the workspace's own source
         conn.execute("INSERT OR IGNORE INTO tasks(id, repo_id, objective, status, created_at, updated_at) "
                      "VALUES(?,?,NULL,'new',?,?)", (a.task, repo_id, time.time(), time.time()))
         conn.execute("UPDATE tasks SET repo_id=? WHERE id=? AND (repo_id IS NULL OR repo_id='')",
@@ -658,8 +722,7 @@ def _run(a) -> int:
     from .workspace import TaskRepo
     cfg_path = paths.config_path()
     if not cfg_path.exists() or not paths.db_path().exists():
-        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
-              f"to {cfg_path}", file=sys.stderr)
+        print(_not_ready_msg(cfg_path), file=sys.stderr)
         return 2
     try:
         cfg = config.load(cfg_path)
@@ -821,8 +884,7 @@ def _task_continue(a) -> int:
     from .workspace import TaskRepo
     cfg_path = paths.config_path()
     if not cfg_path.exists() or not paths.db_path().exists():
-        print("not initialised or no hera.toml; run `hera init` and copy config/hera.example.toml "
-              f"to {cfg_path}", file=sys.stderr)
+        print(_not_ready_msg(cfg_path), file=sys.stderr)
         return 2
     try:
         cfg = config.load(cfg_path)
@@ -923,8 +985,15 @@ def _host_check(a, cfg) -> int:
         return 2
     attached = host_attachments(cfg)
     if not attached:
-        print("error: no provider of tier 'local' (kind openai_compat) points at the model host's "
-              "http://127.0.0.1:<[local_model].port>; add one to hera.toml", file=sys.stderr)
+        from .doctor import url_origin
+        from .modelhost import HostSettings
+        from .providers.registry import effective_url
+        port = HostSettings.from_config(cfg).port
+        seen = sorted({url_origin(effective_url(p)) for p in cfg.providers.values()
+                       if p.tier == "local" and effective_url(p)})   # origins only: never paths or credentials
+        print(f"error: no provider of tier 'local' (kind openai_compat) points at the model host's "
+              f"{loopback_url(port)}; add one to hera.toml"
+              + (f" (local providers point at: {', '.join(seen)})" if seen else ""), file=sys.stderr)
         return 2
     conn = db.connect(paths.db_path())
     host = None
@@ -1259,7 +1328,8 @@ def _task_status(a) -> int:
 
 
 def _verify(a) -> int:
-    """Exit 0 for PASS, 3 for any other verdict, 2 for an environment or store error."""
+    """Exit 0 only for a full PASS (hidden checks run), 3 for any other verdict or for any --no-hidden run,
+    2 for an environment or store error."""
     from .oracle import checkstore
     from .oracle.adapters import get_adapter
     from .oracle.verify import render_feedback, verify
@@ -1283,7 +1353,12 @@ def _verify(a) -> int:
         return 2
     finally:
         conn.close()
-    print(f"verdict: {out.verdict.value}")
+    if a.no_hidden:
+        print(f"verdict: {out.verdict.value} (visible checks only)")
+        print("note: --no-hidden: hidden checks were NOT run; this is not a verification and must not be "
+              "treated as one")
+    else:
+        print(f"verdict: {out.verdict.value}")
     for r in out.reasons:
         print(f"  reason: {r}")
     if out.attribution:
@@ -1307,7 +1382,7 @@ def _verify(a) -> int:
         differ = sorted(c.check_id for c in advisory if c.status is not None and mine.get(c.check_id) is not c.status)
         print("--- worker results (advice only; the verdict above is this computer's own) ---")
         print("the worker and this computer disagree on: " + (", ".join(differ) if differ else "nothing"))
-    return 0 if out.verdict.value == "PASS" else 3
+    return 0 if out.verdict.value == "PASS" and not a.no_hidden else 3
 
 
 def _backfill_never_leaving(conn) -> None:
@@ -1442,16 +1517,19 @@ def _artifact(a) -> int:
                         print(f"error: {a.dest} already exists", file=sys.stderr)
                         return 1
                     tmp = f"{a.dest}.hera-part"
+                    created = False             # only ever remove a temp file this run made
                     try:
-                        with store.open(a.hash) as src, open(tmp, "xb") as out:
-                            while True:
-                                block = src.read(1 << 20)
-                                if not block:
-                                    break
-                                out.write(block)
+                        with store.open(a.hash) as src:
+                            with open(tmp, "xb") as out:
+                                created = True
+                                while True:
+                                    block = src.read(1 << 20)
+                                    if not block:
+                                        break
+                                    out.write(block)
                         os.replace(tmp, a.dest)
                     finally:
-                        if os.path.lexists(tmp):
+                        if created and os.path.lexists(tmp):
                             os.unlink(tmp)
             except (OSError, ValueError, ArtifactCorrupt, manifest.TreeError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
@@ -1587,6 +1665,7 @@ def _dataset(a) -> int:
         print("skipped: " + " ".join(f"{k}={v}" for k, v in c["skipped"].items()))
         print(f"filters: outcome={f['outcome']} allow_classes={','.join(f['allow_classes'])} "
               f"include_in_process_only={str(f['include_in_process_only']).lower()} "
+              f"sandboxed_only={str(f.get('sandboxed_only', False)).lower()} "
               f"heldout_fraction={f['heldout_fraction']} salt={f['salt']} split={f['split']}")
         rows = conn.execute("SELECT id, created, code_commit FROM experiments WHERE kind='dataset' "
                             "AND dataset_hash=? ORDER BY created, id", (a.id,)).fetchall()
@@ -1728,9 +1807,13 @@ def _exp_artifact_node(conn, content_hash: str) -> dict:
     return {"hash": content_hash, "kind": row[0] if row else None, "label": row[1] if row else None}
 
 
-def _exp_lineage_node(xstore, conn, experiment_id: str, depth: int, path: tuple) -> dict:
+def _exp_lineage_node(xstore, conn, experiment_id: str, depth: int, path: tuple, expanded: set) -> dict:
     """One experiment with its parent chain and every hash it names, each followed back to the
-    experiments that output it; a hash nobody produced is a root. Depth is capped (section 8)."""
+    experiments that output it; a hash nobody produced is a root. Depth is capped (section 8).
+    Each experiment is expanded once per tree (``expanded``); later mentions are a ``seen`` stub."""
+    if experiment_id in expanded:
+        return {"experiment": experiment_id, "seen": True}
+    expanded.add(experiment_id)
     row = xstore.get(conn, experiment_id)
     node: dict = {"experiment": experiment_id, "kind": row["kind"], "target": row["target"],
                   "code_commit": row["code_commit"], "parent": row["parent"],
@@ -1752,10 +1835,12 @@ def _exp_lineage_node(xstore, conn, experiment_id: str, depth: int, path: tuple)
         if depth < xstore.MAX_DEPTH:
             for pid in producers:
                 if pid not in path:
-                    item["produced_by"].append(_exp_lineage_node(xstore, conn, pid, depth + 1, path + (pid,)))
+                    item["produced_by"].append(_exp_lineage_node(xstore, conn, pid, depth + 1, path + (pid,),
+                                                                   expanded))
         node["inputs"].append(item)
     if row["parent"] is not None and depth < xstore.MAX_DEPTH and row["parent"] not in path:
-        node["parent_node"] = _exp_lineage_node(xstore, conn, row["parent"], depth + 1, path + (row["parent"],))
+        node["parent_node"] = _exp_lineage_node(xstore, conn, row["parent"], depth + 1,
+                                                path + (row["parent"],), expanded)
     return node
 
 
@@ -1766,6 +1851,9 @@ def _exp_records():
 
 def _exp_print_node(node: dict, indent: int) -> None:
     pad = "  " * indent
+    if node.get("seen"):
+        print(f"{pad}experiment {node['experiment']} (shown above)")
+        return
     print(f"{pad}experiment {node['experiment']} kind={node['kind']} target={node['target'] or '-'} "
           f"status={node['status']}")
     print(f"{pad}  code commit: {node['code_commit']}")
@@ -1860,7 +1948,7 @@ def _exp(a) -> int:
                     "SELECT 1 FROM artifacts WHERE hash=?", (a.key,)).fetchone()):
                 print(f"error: no such experiment or artifact {a.key}", file=sys.stderr)
                 return 1
-            trees = [_exp_lineage_node(xstore, conn, e, 0, (e,)) for e in exp_ids]
+            trees = [_exp_lineage_node(xstore, conn, e, 0, (e,), set()) for e in exp_ids]
             if a.json:
                 print(json.dumps({"key": a.key, "artifact": _exp_artifact_node(conn, a.key)
                                   if xstore._is_hash(a.key) else None, "experiments": trees},

@@ -1,5 +1,6 @@
 """Local privacy policy: which repository has which class. Missing entry means sensitive."""
 from __future__ import annotations
+import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,16 +17,36 @@ class Policy:
         return entry[1] if entry else RepoClass.SENSITIVE
 
     def repo_for_path(self, path: str | Path) -> str | None:
-        """Id of the repository whose directory contains `path` (most specific wins)."""
-        target = Path(path).expanduser().resolve()
-        best: tuple[int, str] | None = None
-        for repo_id, (root, _cls) in self.repos.items():
-            if target == root or root in target.parents:
-                depth = len(root.parts)
-                if best is None or depth > best[0]:
-                    best = (depth, repo_id)
-        return best[1] if best else None
+        """Id of the repository whose directory contains `path` (most specific wins).
 
+        Roots are matched by file identity as well as by name, so a different spelling of
+        the same folder (other case or Unicode form on macOS) still finds the nested repo.
+        If two repos name the same folder, the stricter class wins."""
+        target = Path(path).expanduser().resolve()
+        chain = [target, *target.parents]
+        chain_st = [_stat(p) for p in chain]
+        best: tuple[int, int, str] | None = None     # (distance from target, -strictness, id)
+        for repo_id, (root, cls) in self.repos.items():
+            root_st = _stat(root)
+            for dist, (node, st) in enumerate(zip(chain, chain_st)):
+                same = node == root or (st is not None and root_st is not None
+                                        and os.path.samestat(st, root_st))
+                if same:
+                    key = (dist, -_STRICTNESS.index(cls), repo_id)
+                    if best is None or key[:2] < best[:2]:
+                        best = key
+                    break
+        return best[2] if best else None
+
+
+_STRICTNESS = [RepoClass.PUBLIC, RepoClass.PERSONAL, RepoClass.PROPRIETARY, RepoClass.SENSITIVE]
+
+
+def _stat(p: Path) -> os.stat_result | None:
+    try:
+        return os.stat(p)
+    except OSError:
+        return None
 
 def load_policy(path: str | Path) -> Policy:
     p = Path(path)

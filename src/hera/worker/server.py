@@ -784,6 +784,27 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._reply(status, out)
 
 
+class _DeadlineSSLSocket(ssl.SSLSocket):
+    """A TLS connection whose receives share one absolute deadline (`_hera_deadline`, set in
+    `verify_request` once the handshake passed). A socket timeout alone restarts on every receive, so
+    a peer dripping one byte at a time could hold this single-threaded listener for as long as it
+    liked, the pairing window included (session B #57)."""
+
+    def recv_into(self, buffer, nbytes=None, flags=0):
+        deadline = getattr(self, "_hera_deadline", None)
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("request took too long")
+            prev = self.gettimeout()
+            self.settimeout(rem if prev is None else min(prev, rem))
+            try:
+                return super().recv_into(buffer, nbytes, flags)
+            finally:
+                self.settimeout(prev)        # the reply's sends keep the normal per-send timeout
+        return super().recv_into(buffer, nbytes, flags)
+
+
 class _MutualTLSServer(socketserver.TCPServer):
     """Single-threaded TCP server whose connections are TLS-wrapped, handshaken and pin-checked in
     `verify_request`, before socketserver builds any handler."""
@@ -811,6 +832,7 @@ class _MutualTLSServer(socketserver.TCPServer):
             raise OSError("not paired")
         try:
             raw.settimeout(self.handshake_timeout_s)
+            context.sslsocket_class = _DeadlineSSLSocket
             tls = context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
         except Exception:
             raw.close()
@@ -852,6 +874,7 @@ class _MutualTLSServer(socketserver.TCPServer):
                 self.rejected += 1
                 return False
             request.settimeout(self.request_timeout_s)
+            request._hera_deadline = time.monotonic() + self.request_timeout_s
             return True
         try:
             request.do_handshake()
@@ -863,6 +886,7 @@ class _MutualTLSServer(socketserver.TCPServer):
             self.rejected += 1
             return False
         request.settimeout(self.request_timeout_s)
+        request._hera_deadline = time.monotonic() + self.request_timeout_s
         return True
 
     def handle_error(self, request, client_address) -> None:

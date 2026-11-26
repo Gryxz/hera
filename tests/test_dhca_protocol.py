@@ -349,6 +349,6 @@ def test_no_network_clock_or_random_import(name):
 def test_importing_does_not_load_a_network_module():
     code = ("import sys; import hera.dhca.protocol, hera.dhca.leases; "
             "print(sorted(m for m in sys.modules if m.split('.')[0] in "
-            "{'urllib','http','socket','ssl'} and m != 'urllib.parse'))")
+            "{'urllib','http','socket','ssl'} and m not in ('urllib', 'urllib.parse')))")   # the bare urllib package has no network code; urllib.request/error/response stay banned
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"

@@ -17,7 +17,7 @@ import math
 import re
 
 from ..types import ModelReply, ToolCall, Usage
-from .base import INVALID_TOOL, ReplyRejected, make_tool_call
+from .base import INVALID_TOOL, ReplyRejected, make_tool_call, scrub_surrogates
 from .dialects import Dialect, shape_of
 
 _RAW_CAP = 4000
@@ -41,20 +41,24 @@ def _load(body: bytes):
                       else "not_json", body) from None
     if not isinstance(obj, dict):
         raise _reject("malformed", body)
-    return obj
+    return scrub_surrogates(obj)      # every consumer sees encodable text only
+
+
+_MAX_COUNT = 2 ** 53     # a larger claimed count is clamped (over-counts, so the caps fail closed)
 
 
 def _num(v):
-    """A token count: a non-negative finite number (or digit string) as int; None if absent;
-    raises ValueError if present but not a count."""
+    """A token count: a non-negative finite number (or digit string) as int, at most 2**53; None if
+    absent; raises ValueError if present but not a count."""
     if v is None:
         return None
     if isinstance(v, bool):
         raise ValueError
     if isinstance(v, str) and v.strip().isdigit():
-        return int(v.strip())
+        s = v.strip()
+        return _MAX_COUNT if len(s) > 16 else min(int(s), _MAX_COUNT)
     if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0:
-        return int(v)
+        return min(int(v), _MAX_COUNT)
     raise ValueError
 
 

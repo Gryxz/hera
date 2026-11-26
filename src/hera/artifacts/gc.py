@@ -37,6 +37,8 @@ class Candidate:
 class Plan:
     candidates: list[Candidate] = field(default_factory=list)
     kept_roots: int = 0
+    now: float | None = None          # the clock and grace plan() used; apply() re-checks with them
+    grace: float = GRACE_SECONDS
 
     @property
     def total_bytes(self) -> int:
@@ -98,7 +100,7 @@ def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | No
             if m not in roots:
                 roots.add(m)
                 stack.append(m)
-    result = Plan(kept_roots=len(roots))
+    result = Plan(kept_roots=len(roots), now=now, grace=grace)
     for h in sorted(set(indexed) | set(on_disk)):
         if h in roots:
             continue
@@ -116,10 +118,57 @@ def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | No
     return result
 
 
+def _still_unrooted(conn: sqlite3.Connection, c: Candidate, now: float, grace: float) -> str | None:
+    """Inside the write lock: why an 'unindexed' candidate became a root since plan(), or None."""
+    if conn.execute("SELECT 1 FROM artifacts WHERE hash=?", (c.ident,)).fetchone():
+        return "indexed since gc plan"
+    if conn.execute("SELECT 1 FROM artifact_pins WHERE hash=? LIMIT 1", (c.ident,)).fetchone():
+        return "pinned since gc plan"
+    for table, column in index.REFERENCING_TABLES:
+        if not (_NAME.fullmatch(table) and _NAME.fullmatch(column)):
+            raise ValueError(f"bad REFERENCING_TABLES entry: {(table, column)!r}")
+        if conn.execute(f'SELECT 1 FROM "{table}" WHERE "{column}"=? LIMIT 1', (c.ident,)).fetchone():
+            return f"referenced from {table}.{column} since gc plan"
+    try:
+        st = os.lstat(c.path)
+    except FileNotFoundError:
+        return None
+    if max(now, time.time()) - st.st_mtime < grace:
+        return "written again since gc plan"
+    return None
+
+
 def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
-    """Delete the planned candidates; return (removed, skipped with reason)."""
+    """Delete the planned candidates; return (removed, skipped with reason).
+
+    An 'unindexed' object is re-checked and unlinked while holding the write lock, so a concurrent
+    put() (which renews the mtime) or record()/pin made after plan() keeps it."""
     removed, skipped = [], []
+    now = time.time() if plan_.now is None else plan_.now
     for c in plan_.candidates:
+        if c.kind == "unindexed":
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    reason = _still_unrooted(conn, c, now, plan_.grace)
+                    if reason is None:
+                        try:
+                            os.unlink(c.path)
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            reason = str(exc)
+                finally:
+                    conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                reason = str(exc)
+            if reason is None:
+                removed.append(c)
+            else:
+                skipped.append((c, reason))
+            continue
         if c.kind == "indexed":
             try:
                 conn.execute("BEGIN IMMEDIATE")

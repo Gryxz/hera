@@ -25,9 +25,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..ledger import BudgetExceeded, cost_usd
 from ..privacy.labels import label_builtin
@@ -79,6 +80,21 @@ def request_sha256(provider: BaseProvider, messages, toolspecs=()) -> str:
 
 
 # ---- (de)serialisation of stored turns --------------------------------------------------
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _scrub(obj):
+    """Replace every lone UTF-16 surrogate (which JSON lets through as an escape, and which
+    sqlite and UTF-8 refuse) with U+FFFD, in strings, dict keys and values, lists and tuples."""
+    if isinstance(obj, str):
+        return _LONE_SURROGATE.sub("\ufffd", obj)
+    if isinstance(obj, dict):
+        return {_scrub(k): _scrub(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_scrub(v) for v in obj)
+    return obj
+
+
 def _reply_json(reply: ModelReply, calls: tuple[ToolCall, ...]) -> str:
     u = reply.usage
     return json.dumps({"text": reply.text, "model_id": reply.model_id, "usage_reported": reply.usage_reported,
@@ -189,12 +205,17 @@ def run_attempt(conn: sqlite3.Connection, *, task_id: str, attempt_seq: int, pro
                 return _finish(conn, attempt_id, "budget_censored", checkpoint,
                                summary=f"{e.cap} cap reached")
             except ProviderError as e:
+                if e.kind == "context_length":      # the prompt outgrew the context limit: same as our own budget
+                    return _finish(conn, attempt_id, "out_of_turns", checkpoint, summary="context budget")
                 return _finish(conn, attempt_id, "provider_error", checkpoint,
                                summary=f"provider error (HTTP {e.status})" if e.status else "provider error")
             try:
                 calls = provider.normalise_tool_calls(reply)
             except Exception:
                 calls = ()
+            # stored and echoed text must be encodable, or the paid reply could never be written
+            calls = tuple(ToolCall(_scrub(c.id), _scrub(c.name), _scrub(c.arguments)) for c in calls)
+            reply = replace(reply, text=_scrub(reply.text), tool_calls=calls)
             usd = cost_usd(provider.ledger.prices[provider.tier], reply.usage)
             conn.execute("INSERT OR REPLACE INTO turns(attempt_id,seq,request_sha256,reply_json,usd,created_at) "
                          "VALUES(?,?,?,?,?,?)", (attempt_id, seq, sha, _reply_json(reply, calls), usd, time.time()))
@@ -327,7 +348,10 @@ def _complete(provider: BaseProvider, history, tools, max_tokens: int, task_id: 
         try:
             return provider.complete(history, max_tokens=max_tokens, task_id=task_id, purpose=purpose,
                                      tools=tools, **extra)
-        except ProviderError:
+        except ProviderError as e:
             failures += 1
-            if failures >= PROVIDER_FAILURES:
+            # a local model that ran past its deadline would only run past it again: no resend
+            # a prompt the context limit refused would be refused again: no resend
+            if failures >= PROVIDER_FAILURES or e.kind == "context_length" \
+                    or (provider.tier == "local" and e.kind == "timeout"):
                 raise

@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.parse
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -154,6 +155,22 @@ def check_node() -> Check:
     return Check("node", OK, f"Node.js {_ver(info.version)} ({ts})")
 
 
+def check_pytest() -> Check:
+    """pytest importable in HERA's own Python: native pytest checks (the default adapter) run with it. Runs nothing."""
+    import importlib.util
+    if importlib.util.find_spec("pytest") is None:
+        return Check("pytest", WARN, f"pytest is not importable in HERA's Python ({sys.executable}); "
+                     "native pytest checks (the default adapter) cannot run",
+                     f"{sys.executable} -m pip install 'pytest>=8'")
+    try:
+        import pytest
+        ver = getattr(pytest, "__version__", "unknown version")
+    except Exception:  # noqa: BLE001 - found but broken: say so, never crash doctor
+        return Check("pytest", WARN, f"pytest is installed in HERA's Python ({sys.executable}) but failed to import",
+                     f"{sys.executable} -m pip install --force-reinstall 'pytest>=8'")
+    return Check("pytest", OK, f"pytest {ver}")
+
+
 def check_openssl() -> Check:
     """The ``openssl`` program (OpenSSL or macOS's LibreSSL) can make the ECDSA P-256 key pairing needs. No network."""
     from . import certs
@@ -192,9 +209,10 @@ def check_filesystem(label: str, directory: Path, info: compat.PlatformInfo) -> 
         return Check(f"fs:{label}", WARN, f"{label} ({directory}): could not test case-sensitivity "
                      "(no write access)", "check that you may write to that directory")
     if not cs:
-        fix = ("fine on the macOS default; HERA compares names case-folded. For a case-sensitive place, use a "
-               "case-sensitive APFS volume" if info.os_family == "macos"
-               else "put repositories and HERA_HOME on a case-sensitive file system (the Linux file system)")
+        if info.os_family == "macos":                      # the macOS default: nothing for the owner to do
+            return Check(f"fs:{label}", OK, f"{label} is on a case-insensitive file system (the macOS default; "
+                         "HERA compares names case-folded)")
+        fix = "put repositories and HERA_HOME on a case-sensitive file system (the Linux file system)"
         return Check(f"fs:{label}", WARN, f"{label} ({directory}) is on a case-insensitive file system", fix)
     return Check(f"fs:{label}", OK, f"{label} is on a case-sensitive file system")
 
@@ -306,6 +324,25 @@ def check_labels() -> Check:
     return Check("labels", OK, "every receipt and hidden check is labelled never-leaving")
 
 
+CONFIG_FIX = ("fix hera.toml at that place (compare with config/hera.example.toml); `hera host status` prints "
+              "the full reason")
+_CONFIG_KEY = re.compile(r"^([A-Za-z0-9_.\-]{1,80}): ")
+_TOML_AT = re.compile(r"\(at line (\d+), column (\d+)\)$")
+
+
+def _config_error_where(e: Exception) -> str:
+    """Where hera.toml went wrong, never what it says: the line and column of a TOML syntax error, or the
+    key path HERA's own messages start with. The rest of a message can quote a value, so it is never shown."""
+    if isinstance(e, tomllib.TOMLDecodeError):             # first: it is also a ValueError
+        line, col = getattr(e, "lineno", None), getattr(e, "colno", None)   # Python 3.14+
+        if line is None:                                   # older: only the "(at line N, column M)" ending
+            m = _TOML_AT.search(str(e))
+            line, col = (m.group(1), m.group(2)) if m else (None, None)
+        return f"TOMLDecodeError at line {line}, column {col}" if line is not None else "TOMLDecodeError"
+    m = _CONFIG_KEY.match(str(e)) if isinstance(e, ValueError) else None
+    return f"{type(e).__name__} in {m.group(1)}" if m else type(e).__name__
+
+
 def check_provider() -> Check:
     cfg_path = paths.config_path()
     fix = f"copy config/hera.example.toml to {cfg_path}, fill in [providers.<name>], export the key variable"
@@ -314,9 +351,8 @@ def check_provider() -> Check:
                      "(offline commands still work)", fix)
     try:
         cfg = config.load(cfg_path)
-    except Exception as e:                                  # parse problem: name the kind, never the content
-        return Check("provider", WARN, f"hera.toml could not be read ({type(e).__name__})",
-                     "fix hera.toml (compare with config/hera.example.toml)")
+    except Exception as e:                                  # parse problem: say where, never the content
+        return Check("provider", FAIL, f"hera.toml could not be read ({_config_error_where(e)})", CONFIG_FIX)
     ready, missing = [], []
     for name, spec in sorted(cfg.providers.items()):
         (ready if spec.local or (spec.key_env and os.environ.get(spec.key_env)) else missing).append(name)
@@ -411,6 +447,27 @@ def check_arch(info: compat.PlatformInfo) -> Check:
     return Check("arch", OK, f"Intel Mac ({info.machine}): HERA runs; MLX local models need Apple Silicon")
 
 
+# The marker the setup scripts put on the `hera` alias line they add; it must match MARK in
+# scripts/setup-mac.sh and scripts/setup-linux.sh.
+SETUP_MARK = "# added by HERA setup"
+SHELL_RC_FILES = (".zshrc", ".bash_profile", ".bashrc")
+
+
+def _shortcut_rc(bindir: Path) -> Path | None:
+    """The shell startup file holding the setup scripts' `hera` alias to this environment's `hera`, or None.
+    Reads only those files' lines; an alias is invisible to a Python subprocess (shutil.which)."""
+    target = str(bindir / "hera")
+    for name in SHELL_RC_FILES:
+        rc = Path(os.path.expanduser("~")) / name
+        try:
+            with open(rc, encoding="utf-8", errors="replace") as fh:
+                if any(SETUP_MARK in line and target in line for line in fh):
+                    return rc
+        except OSError:
+            continue
+    return None
+
+
 def check_install(info: compat.PlatformInfo) -> Check:
     fix = SETUP_FIX_MAC if info.os_family == "macos" else SETUP_FIX
     if not _in_venv():
@@ -418,9 +475,15 @@ def check_install(info: compat.PlatformInfo) -> Check:
                      "virtual environment, so other programs can break it", fix)
     exe = _which_hera()
     bindir = Path(sys.prefix) / ("Scripts" if info.os_family == "windows" else "bin")
+    if info.os_family != "windows":
+        fix = f"{fix}, or link it once: `mkdir -p ~/.local/bin && ln -sf {_tilde(bindir / 'hera')} ~/.local/bin/hera`"
     fix = (f"{fix}, or use the full path `{_tilde(bindir / 'hera')}`; last option, turn the environment on in "
            f"this window with `. {_tilde(bindir / 'activate')}` (needed in every new window)")
     if exe is None:
+        rc = _shortcut_rc(bindir)
+        if rc is not None:                                 # an alias: shutil.which cannot see it, the shell can
+            return Check("install", OK, f"running from its own environment ({sys.prefix}); the `hera` shortcut "
+                         f"is in {_tilde(rc)} (it works in Terminal windows opened after it was added)")
         return Check("install", WARN, "HERA is installed, but the `hera` command is not found in this window "
                      "(`hera: command not found`)", fix)
     try:
@@ -490,20 +553,47 @@ def _exe_found(exe: str) -> str | None:
     return shutil.which(exe)
 
 
-def _hf_cached(repo: str) -> bool:
-    """Whether a Hugging Face repo id is already in the local download cache (reads folders only)."""
-    hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
-        os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
-    snaps = Path(hub) / ("models--" + repo.replace("/", "--")) / "snapshots"
+def _model_refusal(model: str, file_only: bool) -> str:
+    """Why the host would refuse ``model`` at start (modelpolicy.check_model, which render_launch runs), or
+    "" when it would not. Cheap: it checks the path, the folder's contents and models.lock by format and
+    size, but does not hash the weights (several GB); the host checks every digest when it starts."""
+    from . import modelpolicy
     try:
-        return snaps.is_dir() and any(snaps.iterdir())
-    except OSError:
-        return False
+        path = modelpolicy.resolve_model_path(model)
+        if path.is_dir():
+            if file_only:
+                raise modelpolicy.ModelRefused(f"{path.name}: is a folder; this runtime takes one local model file")
+            files = modelpolicy._weight_files(path)
+        else:
+            files = [path]
+        data = modelpolicy.load_lock()
+        if data is None:
+            raise modelpolicy.ModelRefused(f"there is no {modelpolicy.LOCK_NAME} in HERA_HOME, so no model may "
+                                           "be loaded")
+        listed = {(e["format"], e["size"]) for e in data["models"].values()}
+        for f in files:
+            if (modelpolicy._suffix_format(f), f.stat().st_size) not in listed:
+                raise modelpolicy.ModelRefused(f"{f.name}: is not listed in {modelpolicy.LOCK_NAME}")
+    except modelpolicy.ModelRefused as e:
+        return str(e)
+    except OSError as e:
+        return f"the model cannot be read ({type(e).__name__})"
+    return ""
 
 
-_INSTALL_HINT = {"mlx": "install MLX into HERA's environment: `. .venv/bin/activate && pip install mlx-lm` "
-                        "(then `mlx_lm.server` is on PATH in that window)",
-                 "llama.cpp": "install llama.cpp (Mac: `brew install llama.cpp`), or set "
+MODEL_FIX = ("download the model as normal files into a folder of its own (`hf download <repo id> --local-dir "
+             "~/models/<name>`), run `hera model add ~/models/<name>`, then set model = \"<absolute path of that "
+             "folder or file>\" under [local_model] in hera.toml")
+
+
+def _install_hint(port_id: str) -> str:
+    if port_id == "mlx":                                  # an absolute path: works from any folder
+        return (f"install MLX into HERA's environment: `. {_tilde(Path(sys.prefix) / 'bin' / 'activate')} && "
+                "pip install mlx-lm` (then `mlx_lm.server` is on PATH in that window)")
+    return _INSTALL_HINT.get(port_id, "install it")
+
+
+_INSTALL_HINT = {"llama.cpp": "install llama.cpp (Mac: `brew install llama.cpp`), or set "
                               "[local_model.runtimes.\"llama.cpp\"] executable = \"<path of llama-server>\"",
                  "ollama": "install Ollama (Mac: `brew install ollama`)",
                  "vllm": "install vLLM into HERA's environment: `pip install vllm` (Linux with an NVIDIA GPU)"}
@@ -514,46 +604,61 @@ def check_local_model(info: compat.PlatformInfo) -> Check:
     starts the host and never opens a port; `hera host check` does the real test."""
     from . import modelhost, runtimes
     optional = "no local model is set up (optional: needed only for local models; see docs/MODELHOST.md)"
-    how = ("optional: to use one, add runtime = \"mlx\" and model = \"<MLX model>\" under [local_model] in "
-           "hera.toml (docs/MODELHOST.md, \"First real runs\")")
+    how = ("optional: to use one, add runtime = \"mlx\" and model = \"<absolute path of the MLX model folder>\" "
+           "(added with `hera model add`) under [local_model] in hera.toml (docs/MODELHOST.md, \"First real runs\")")
     cfg_path = paths.config_path()
+    cfg = None
     if not cfg_path.exists():
         settings = modelhost.HostSettings()
     else:
         try:
-            settings = modelhost.HostSettings.from_config(config.load(cfg_path))
+            cfg = config.load(cfg_path)
+            settings = modelhost.HostSettings.from_config(cfg)
         except Exception as e:                              # never print the file's content
-            return Check("local_model", WARN, f"hera.toml could not be read ({type(e).__name__}), so the "
-                         "local model settings are unknown", "fix hera.toml (compare with config/hera.example.toml)")
+            return Check("local_model", FAIL, f"hera.toml could not be read ({_config_error_where(e)}), so the "
+                         "local model settings are unknown", CONFIG_FIX)
     if not settings.command:
+        # A provider marked local = true talks to a server the user starts (mlx_lm.server, LM Studio,
+        # Ollama...), so HERA does not need to start one itself.
+        own = [(n, p) for n, p in sorted((cfg.providers if cfg else {}).items()) if p.local]
+        if own:
+            name, p = own[0]
+            return Check("local_model", OK, f"provider {name} uses a local server you start yourself "
+                         f"({p.url}); no [local_model] host needed")
         # Worth a look on Apple Silicon, where the local MLX model is part of the plan; elsewhere just a note.
         return Check("local_model", WARN if info.is_apple_silicon else OK, optional,
                      how if info.is_apple_silicon else None)
     if settings.runtime == runtimes.EXTERNAL:
-        return Check("local_model", OK, f"runtime external: HERA uses a server you start yourself on port "
+        return _unattached(cfg, settings) or Check("local_model", OK, f"runtime external: HERA uses a server you start yourself on port "
                      f"{settings.port}; `hera host check` tests it")
-    if settings.runtime == runtimes.AUTO:
-        return Check("local_model", OK, "runtime auto: HERA picks an installed runtime when it starts; "
-                     "`hera host runtimes` shows which")
+    if settings.runtime == runtimes.AUTO:                 # the same choice `hera host start` makes (read only)
+        rec = runtimes.probe_record()
+        sel = runtimes.select_ports(rec, runtimes.ModelSpec(settings.model, settings.model_format,
+                                                            settings.model_thinks))
+        if sel.pick is None:
+            if rec.runtimes is None:
+                return Check("local_model", WARN, "runtime = \"auto\": could not tell which runtimes are installed "
+                             "(the runtime probe failed)", "see `hera host runtimes`")
+            first = next((v.port_id for v in sel.ranked if v.status == "not_installed"), None)
+            return Check("local_model", FAIL, f"runtime = \"auto\" would pick nothing: {sel.why}",
+                         _install_hint(first) if first else "no runtime here is compatible; see `hera host runtimes`")
+        return _unattached(cfg, settings) or Check(
+            "local_model", OK, f"runtime auto picks {runtimes.BY_ID[sel.pick].display_name} "
+            "(not started; `hera host check` tests it)")
     if settings.runtime:
         port = runtimes.BY_ID[settings.runtime]
         override = dict(settings.runtime_overrides).get(port.id, runtimes.PortOverride())
         exe = override.executable or port.argv[0]
         if _exe_found(exe) is None:
             return Check("local_model", FAIL, f"[local_model] uses {port.display_name}, but its program "
-                         f"`{os.path.basename(exe)}` was not found", _INSTALL_HINT.get(port.id, "install it"))
-        model = settings.model
-        if port.model_is_local_file or model.startswith(("/", "~", ".")):
-            if not Path(os.path.expanduser(model)).exists():
-                return Check("local_model", FAIL, f"the model file {model} was not found",
-                             "put the model file there, or correct `model = ...` under [local_model] in hera.toml")
-        elif port.id == "mlx" and model and not _hf_cached(model):
-            return Check("local_model", WARN, f"the model {model} is not downloaded yet; the first start "
-                         "downloads it (several GB, needs the internet once)",
-                         "download it once now, in HERA's environment: `python -c \"from huggingface_hub import "
-                         f"snapshot_download; snapshot_download('{model}')\"` (huggingface_hub comes with mlx-lm)")
-        return Check("local_model", OK, f"{port.display_name} is installed and its model is present "
-                     "(not started; `hera host check` tests it)")
+                         f"`{os.path.basename(exe)}` was not found", _install_hint(port.id))
+        if port.needs_model_argument:                     # the same policy the host applies at start
+            refused = _model_refusal(settings.model, port.model_is_local_file)
+            if refused:
+                return Check("local_model", FAIL, f"the host will refuse the model: {refused}", MODEL_FIX)
+        return _unattached(cfg, settings) or Check(
+            "local_model", OK, f"{port.display_name} is installed and its model is listed in models.lock "
+            "(not started; `hera host check` tests it)")
     exe = settings.command[0]
     if _exe_found(exe) is None:
         return Check("local_model", FAIL, f"[local_model] command starts `{exe}`, which was not found",
@@ -564,8 +669,25 @@ def check_local_model(info: compat.PlatformInfo) -> Check:
                 and not Path(os.path.expanduser(value)).exists():
             return Check("local_model", FAIL, f"the model file {value} named in [local_model] command was not "
                          "found", "put the model file there, or correct the path in `command = [...]`")
-    return Check("local_model", OK, f"the local model program {os.path.basename(exe)} is installed "
-                 "(not started; `hera host check` tests it)")
+    return _unattached(cfg, settings) or Check(
+        "local_model", OK, f"the local model program {os.path.basename(exe)} is installed "
+        "(not started; `hera host check` tests it)")
+
+
+def _unattached(cfg, settings) -> Check | None:
+    """WARN when no provider would use the host (`hera host check` then refuses); None when one does. Reads
+    the configuration only."""
+    from .providers import registry
+    if cfg is None or registry.host_attachments(cfg):
+        return None
+    port = settings.port
+    seen = sorted({url_origin(registry.effective_url(p)) for n, p in cfg.providers.items()
+                   if p.tier == "local" and registry.effective_url(p)})
+    return Check("local_model", WARN, f"the [local_model] host is on port {port}, but no provider of tier 'local' "
+                 f"(kind openai_compat) points at http://127.0.0.1:{port}"
+                 + (f" (local providers point at: {', '.join(seen)})" if seen else ""),
+                 f"set `port = N` under [local_model] to the port your provider uses, or point a provider of "
+                 f"tier 'local' at http://127.0.0.1:{port}/v1/chat/completions")
 
 
 # ---- running and rendering -----------------------------------------------------------------
@@ -575,7 +697,7 @@ GROUPS = ((FAIL, "Needs fixing"), (WARN, "Worth a look"), (OK, "Good"))
 def collect() -> list[Check]:
     info = compat.platform_info()
     return [check_os(info), check_arch(info), check_python(info), check_install(info), check_git(),
-            check_sandbox(info), check_node(), check_openssl(),
+            check_sandbox(info), check_node(), check_pytest(), check_openssl(),
             check_filesystem("HERA_HOME", paths.hera_home(), info),
             check_filesystem("current directory", Path.cwd(), info),
             check_home(), check_store(), check_labels(), check_disk(), check_memory(info),
@@ -744,7 +866,7 @@ def _settings_lines() -> list[str]:
         cfg = config.load(cfg_path)
         snap = config.snapshot_dict(cfg)                     # drops header values and key-named fields
     except Exception as e:
-        return [f"hera.toml could not be read ({type(e).__name__})"]
+        return [f"hera.toml could not be read ({_config_error_where(e)})"]
     lm = dict(snap["local_model"])
     if "command" in lm:
         lm["command"] = _hide_secret_args(lm["command"])

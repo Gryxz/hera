@@ -151,11 +151,16 @@ def test_windows_drive_mount_warns(healthy, monkeypatch):
     assert c.status == "WARN" and "Windows drive" in c.summary and "Linux file system" in c.fix
 
 
-@pytest.mark.parametrize("os_family, fixword", [("macos", "macOS default"), ("linux", "case-sensitive file system")])
-def test_case_insensitive_file_system_warns(healthy, monkeypatch, os_family, fixword):
+def test_case_insensitive_file_system_warns_on_linux(healthy, monkeypatch):
     monkeypatch.setattr(compat, "probe_case_sensitive", lambda d: False)
-    c = doctor.check_filesystem("current directory", Path.cwd(), info(os_family))
-    assert c.status == "WARN" and "case-insensitive" in c.summary and fixword in c.fix
+    c = doctor.check_filesystem("current directory", Path.cwd(), info("linux"))
+    assert c.status == "WARN" and "case-insensitive" in c.summary and "case-sensitive file system" in c.fix
+
+
+def test_case_insensitive_file_system_is_ok_on_the_macos_default(healthy, monkeypatch):
+    monkeypatch.setattr(compat, "probe_case_sensitive", lambda d: False)
+    c = doctor.check_filesystem("current directory", Path.cwd(), info("macos"))
+    assert c.status == "OK" and "macOS default" in c.summary and not c.fix
 
 
 def test_unwritable_directory_warns(healthy, monkeypatch):
@@ -214,7 +219,8 @@ def test_provider_states(healthy, monkeypatch):
     assert c.status == "WARN" and "no [providers" in c.summary
     paths.config_path().write_text("this = is not [valid toml", encoding="utf-8")
     c = doctor.check_provider()
-    assert c.status == "WARN" and "could not be read" in c.summary and "valid toml" not in c.summary
+    assert c.status == "FAIL" and "could not be read" in c.summary and "line 1" in c.summary
+    assert "valid toml" not in c.summary
     paths.config_path().unlink()
     c = doctor.check_provider()
     assert c.status == "WARN" and "hera.example.toml" in c.fix
@@ -263,6 +269,7 @@ def machine_facts(monkeypatch):
     monkeypatch.setattr(doctor, "_free_bytes", lambda d: 100 * doctor.GB)
     monkeypatch.setattr(doctor, "_total_memory_bytes", lambda fam: 16 * doctor.GB)
     monkeypatch.setattr(doctor, "_sysctl", lambda name: None)
+    monkeypatch.setattr(compat, "probe_case_sensitive", lambda d: True)   # macOS temp folders are case-insensitive
 
 
 def sysctl(**values):
@@ -317,7 +324,8 @@ def test_install_hera_not_on_path_warns_with_the_activate_command(monkeypatch):
     monkeypatch.setattr(doctor, "_which_hera", lambda: None)
     c = doctor.check_install(info())
     assert c.status == "WARN" and "command not found" in c.summary
-    assert str(Path(sys.prefix) / "bin" / "activate") in c.fix
+    assert doctor._tilde(Path(sys.prefix) / "bin" / "activate") in c.fix      # printed with ~ when under the home folder
+    assert "ln -sf" in c.fix and "~/.local/bin/hera" in c.fix                  # the no-rc-file shortcut
 
 
 def test_install_hera_from_another_copy_warns(monkeypatch, tmp_path):
@@ -432,6 +440,10 @@ def write_cfg(text):
     paths.config_path().write_text(text, encoding="utf-8")
 
 
+HOST_PROVIDER = ('\n[providers.host]\nkind = "openai_compat"\nlocal = true\ntier = "local"\nmodel = "m"\n'
+                 'url = "http://127.0.0.1:8091/v1/chat/completions"\n')
+
+
 def test_local_model_not_configured(healthy):
     c = doctor.check_local_model(mac())
     assert c.status == "WARN" and "optional" in c.summary and "docs/MODELHOST.md" in c.summary and c.fix
@@ -441,10 +453,19 @@ def test_local_model_not_configured(healthy):
     assert doctor.check_local_model(mac()).status == "WARN"
 
 
+def test_local_model_ok_when_a_local_provider_points_at_your_own_server(healthy):
+    # e.g. mlx_lm.server you start yourself: HERA needs no [local_model] host, so no warning
+    write_cfg('[providers.default]\nkind = "openai_compat"\nlocal = true\ntier = "local"\n'
+              'model = "mlx-community/Tiny-4bit"\nurl = "http://127.0.0.1:8080/v1/chat/completions"\n'
+              'dialect = "mlx_lm"\n')
+    c = doctor.check_local_model(mac())
+    assert c.status == "OK" and "default" in c.summary and "127.0.0.1:8080" in c.summary
+
+
 def test_local_model_unreadable_config_warns_without_content(healthy):
     write_cfg("[local_model]\nno_such_setting = 'SEKRIT'\n")
     c = doctor.check_local_model(mac())
-    assert c.status == "WARN" and "SEKRIT" not in c.summary + c.fix
+    assert c.status == "FAIL" and "SEKRIT" not in c.summary + c.fix
 
 
 def test_local_model_mlx_program_missing_fails(healthy, monkeypatch):
@@ -454,15 +475,16 @@ def test_local_model_mlx_program_missing_fails(healthy, monkeypatch):
     assert c.status == "FAIL" and "mlx_lm.server" in c.summary and "pip install mlx-lm" in c.fix
 
 
-def test_local_model_mlx_model_not_downloaded_then_cached(healthy, monkeypatch, tmp_path):
-    write_cfg('[local_model]\nruntime = "mlx"\nmodel = "mlx-community/Tiny-4bit"\n')
+def test_local_model_mlx_repo_id_is_refused_cached_or_not(healthy, monkeypatch, tmp_path):
+    # the host refuses a repo id at start (models.lock lists local files only), so doctor says so too
+    write_cfg('[local_model]\nruntime = "mlx"\nmodel = "mlx-community/Tiny-4bit"\n' + HOST_PROVIDER)
     monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/" + name)
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     c = doctor.check_local_model(mac())
-    assert c.status == "WARN" and "not downloaded" in c.summary and "mlx-community/Tiny-4bit" in c.fix
+    assert c.status == "FAIL" and "refuse" in c.summary and "snapshot_download" not in (c.fix or "")
     (tmp_path / "hub" / "models--mlx-community--Tiny-4bit" / "snapshots" / "abc").mkdir(parents=True)
     c = doctor.check_local_model(mac())
-    assert c.status == "OK" and "not started" in c.summary
+    assert c.status == "FAIL" and "refuse" in c.summary
 
 
 def test_local_model_llama_cpp_needs_the_gguf_file(healthy, monkeypatch, tmp_path):
@@ -472,8 +494,13 @@ def test_local_model_llama_cpp_needs_the_gguf_file(healthy, monkeypatch, tmp_pat
     monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/" + name)
     c = doctor.check_local_model(info())
     assert c.status == "FAIL" and "m.gguf" in c.summary and "model" in c.fix
-    gguf.write_bytes(b"GGUF")
-    assert doctor.check_local_model(info()).status == "OK"
+    gguf.write_bytes(b"GGUF" + b"\0" * 20)
+    from hera import modelpolicy
+    modelpolicy.add_entry(gguf)
+    write_cfg(f'[local_model]\nruntime = "llama.cpp"\nmodel = "{gguf.as_posix()}"\nmodel_format = "gguf"\n'
+              'model_thinks = false\nport = 8091\n' + HOST_PROVIDER)
+    c = doctor.check_local_model(info())
+    assert c.status == "OK", c
 
 
 def test_local_model_raw_command(healthy, tmp_path):
@@ -483,18 +510,36 @@ def test_local_model_raw_command(healthy, tmp_path):
     assert c.status == "FAIL" and "was not found" in c.summary and "command" in c.fix
     exe = Path(sys.executable).as_posix()
     model = (tmp_path / "w.gguf").as_posix()
-    write_cfg(f'[local_model]\ncommand = ["{exe}", "-m", "{model}", "--port", "{{port}}"]\n')
+    write_cfg(f'[local_model]\ncommand = ["{exe}", "-m", "{model}", "--port", "{{port}}"]\nport = 8091\n'
+              + HOST_PROVIDER)
     c = doctor.check_local_model(mac())
     assert c.status == "FAIL" and "w.gguf" in c.summary
     (tmp_path / "w.gguf").write_bytes(b"x")
     assert doctor.check_local_model(mac()).status == "OK"
 
 
-@pytest.mark.parametrize("runtime, word", [("external", "start yourself"), ("auto", "hera host runtimes")])
-def test_local_model_external_and_auto_are_ok(healthy, runtime, word):
-    write_cfg(f'[local_model]\nruntime = "{runtime}"\nmodel = "mlx-community/Tiny-4bit"\n')
+def test_local_model_external_is_ok(healthy):
+    write_cfg('[local_model]\nruntime = "external"\nmodel = "mlx-community/Tiny-4bit"\nport = 8091\n'
+              + HOST_PROVIDER)
     c = doctor.check_local_model(mac())
-    assert c.status == "OK" and word in c.summary
+    assert c.status == "OK" and "start yourself" in c.summary, c
+
+
+def test_local_model_auto_names_what_it_would_pick(healthy, monkeypatch):
+    from hera import runtimes
+    from hera.capability import Backend, CapabilityRecord, Runtime
+    rec = CapabilityRecord(
+        schema_version=1, source="probed", probed_at=0.0, os="macos", os_version="x", arch="arm64", wsl2=None,
+        container=False, cpu_model="cpu", cores_logical=8, cores_physical=8, features=(), ram_total_gb=16.0,
+        ram_available_gb=8.0, unified_memory=True, gpus=(),
+        backends=(Backend("metal", "test"), Backend("cpu", "test")),
+        runtimes=(Runtime("mlx_lm", "mlx_lm", "1.0"),),
+        on_battery=None, cpu_load_1m=None, detectors=(), bench=None, unknown=())
+    monkeypatch.setattr(runtimes, "probe_record", lambda: rec)
+    write_cfg('[local_model]\nruntime = "auto"\nmodel = "mlx-community/Tiny-4bit"\nport = 8091\n'
+              + HOST_PROVIDER)
+    c = doctor.check_local_model(mac())
+    assert c.status == "OK" and "MLX" in c.summary, c
 
 
 def test_local_model_check_never_starts_the_host(healthy, monkeypatch):

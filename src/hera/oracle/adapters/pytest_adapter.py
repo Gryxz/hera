@@ -429,7 +429,8 @@ def _parse(checkout: Path, checkset: CheckSet, include_hidden: bool, rr) -> RunR
         by_key[(mod, c.node)] = c
     modules[SENTINEL_MODULE] = ("sentinel", "")
 
-    data = _read_results(checkout / JUNIT_REL)
+    # pytest writes junit only at session finish, so after a timeout any file there was forged.
+    data = None if rr.timed_out else _read_results(checkout / JUNIT_REL)
     root = None
     if data is not None:
         try:
@@ -512,7 +513,8 @@ def _parse(checkout: Path, checkset: CheckSet, include_hidden: bool, rr) -> RunR
 
 
 def _parse_project(checkout: Path, rr) -> ProjectRunReport:
-    data = _read_results(checkout / PROJECT_JUNIT_REL)
+    # pytest writes junit only at session finish, so after a timeout any file there was forged.
+    data = None if rr.timed_out else _read_results(checkout / PROJECT_JUNIT_REL)
     root = None
     if data is not None:
         try:

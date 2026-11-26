@@ -7,6 +7,8 @@ Mechanisms (``detect_mechanism``):
   home directory and temp roots except for cwd, ``read_only``, ``writable`` and the Python
   installation; a built-in deny list (``~/.ssh``, ``~/.aws``, ``~/.config``, ``~/.gnupg``,
   ``~/.netrc``, the HERA policy and check directories, plus ``deny_read``) applied last.
+  A process that left the process group (``setsid``) is still found after the run by the
+  profile it carries, and killed.
 * ``bwrap`` (Linux, bubblewrap): all namespaces unshared (so no network), an allow-list
   filesystem (system directories and the Python prefix read-only, cwd writable, tmpfs for
   /tmp and the home directory). Anything not bound does not exist inside.
@@ -160,12 +162,16 @@ def _sb(p: str) -> str:
 
 
 def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Sequence[str],
-                  deny_read: Sequence[str]) -> str:
+                  deny_read: Sequence[str], marks: tuple[str, str] | None = None) -> str:
     """Rules are evaluated in order and the LAST matching rule wins, so: broad denies first,
-    then the allowed exceptions, then the explicit deny list again at the end."""
+    then the allowed exceptions, then the explicit deny list again at the end.
+
+    ``marks`` = (ok, no): two empty files outside every writable path. The profile lets this run
+    read ``ok`` and never ``no``; no other process has that pair, so after the run every process
+    still carrying this profile can be found (``_kill_escaped``) even if it left the group."""
     home = _home()
     deny_roots = [r for r in dict.fromkeys(
-        [*(h for h in (home,) if h), "/Users", "/private/tmp", "/private/var/folders",
+        [*(h for h in (home, _real(paths.hera_home())) if h), "/Users", "/private/tmp", "/private/var/folders",
          "/private/var/tmp", "/Volumes"]) if r]
     tools = _python_prefixes()
     readable = [cwd, tmp, *read_only, *writable, *tools]
@@ -177,7 +183,8 @@ def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Seq
         "(deny file-write*)",
         "(allow file-write* " + " ".join(f"(subpath {_sb(p)})" for p in write_ok) + ")",
         '(allow file-write* (literal "/dev/null") (literal "/dev/zero") '
-        '(literal "/dev/dtracehelper"))',
+        '(literal "/dev/dtracehelper") (literal "/dev/stdout") (literal "/dev/stderr") '
+        '(regex #"^/dev/fd/[0-9]+$"))',
         "(deny file-read-data " + " ".join(f"(subpath {_sb(r)})" for r in deny_roots) + ")",
         # Seatbelt looks up rules for the specific operation first and falls back to the
         # wildcard only when none match, so the exceptions to a file-read-data deny must be
@@ -196,6 +203,10 @@ def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Seq
     if final_deny:
         lines.append("(deny file-read-data " + " ".join(f"(subpath {_sb(p)})" for p in final_deny)
                      + ")")
+    if marks is not None:
+        ok, no = marks
+        lines.append(f"(allow file-read-data (literal {_sb(ok)}))")
+        lines.append(f"(deny file-read-data (literal {_sb(no)}))")
     return "\n".join(lines) + "\n"
 
 
@@ -333,6 +344,78 @@ def _kill_group(pid: int) -> None:
         pass
 
 
+def _make_marks() -> tuple[str, tuple[str, str]]:
+    """A fresh directory (under the temp roots, so not readable or writable by candidate code)
+    holding the two empty marker files of ``_sbpl_profile``."""
+    d = _real(tempfile.mkdtemp(prefix="hera-sbx-mark-"))
+    ok, no = os.path.join(d, "ok"), os.path.join(d, "no")
+    for f in (ok, no):
+        with open(f, "wb"):
+            pass
+    return d, (ok, no)
+
+
+_SANDBOX_FILTER_NONE, _SANDBOX_FILTER_PATH, _SANDBOX_CHECK_NO_REPORT = 0, 1, 0x40000000
+
+
+@lru_cache(maxsize=1)
+def _darwin_libsystem():
+    """libSystem with ``proc_listallpids`` and ``sandbox_check`` typed, or None."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        lib.proc_listallpids.restype = ctypes.c_int
+        lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.sandbox_check.restype = ctypes.c_int
+        # variadic: only the fixed arguments are typed (Apple arm64 passes the rest on the stack)
+        lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        return lib
+    except (OSError, AttributeError):
+        return None
+
+
+def _carries_profile(lib, pid: int, ok: bytes, no: bytes) -> bool:
+    """True only for a sandboxed process that may read ``ok`` and may not read ``no``."""
+    import ctypes
+    flags = _SANDBOX_FILTER_PATH | _SANDBOX_CHECK_NO_REPORT
+    return (lib.sandbox_check(pid, None, _SANDBOX_FILTER_NONE) == 1
+            and lib.sandbox_check(pid, b"file-read-data", flags, ctypes.c_char_p(ok)) == 0
+            and lib.sandbox_check(pid, b"file-read-data", flags, ctypes.c_char_p(no)) == 1)
+
+
+def _kill_escaped(marks: tuple[str, str]) -> int:
+    """macOS: SIGKILL every process still running under this run's profile (one that left the
+    process group with setsid, which ``_kill_group`` cannot reach). Returns how many were killed.
+    Best effort: without the system calls it does nothing, as before."""
+    lib = _darwin_libsystem()
+    if lib is None:
+        return 0
+    import ctypes
+    ok, no = (os.fsencode(m) for m in marks)
+    me, killed = os.getpid(), 0
+    for _ in range(5):                  # a straggler may fork while it is being killed
+        n = lib.proc_listallpids(None, 0)
+        if n <= 0:
+            return killed
+        buf = (ctypes.c_int * (n + 256))()
+        n = lib.proc_listallpids(buf, ctypes.sizeof(buf))
+        if n <= 0:
+            return killed
+        found = [pid for pid in buf[:n] if pid > 1 and pid != me and _carries_profile(lib, pid, ok, no)]
+        if not found:
+            return killed
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
+            except (ProcessLookupError, PermissionError):
+                pass
+        time.sleep(0.05)
+    return killed
+
+
 _JOB_HOOKS: list = []
 
 
@@ -403,11 +486,18 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
 
     _run_job_hooks()
     tmp = _real(tempfile.mkdtemp(prefix="hera-sbx-"))
+    mark_dir, marks = None, None
     try:
         child_env = _scrubbed_env(tmp, env)
         deny = [_real(p) for p in deny_read]
         if mechanism == "sandbox-exec":
-            prof = _sbpl_profile(cwd=cwd_p, tmp=tmp, read_only=ro, writable=wr, deny_read=deny)
+            # Apple's xcrun shims (git, make, cc, python3) cache in the per-user Darwin temp
+            # dir, which the sandbox denies, so each prints "couldn't create cache file".
+            # Point the cache at the private tmp instead; no profile rule changes.
+            child_env.setdefault("xcrun_db", os.path.join(tmp, "xcrun_db"))
+            mark_dir, marks = _make_marks()
+            prof = _sbpl_profile(cwd=cwd_p, tmp=tmp, read_only=ro, writable=wr, deny_read=deny,
+                                 marks=marks)
             cmd = [_SANDBOX_EXEC, "-p", prof, *argv]
         elif mechanism == "bwrap":
             cmd = _bwrap_command(cwd=cwd_p, tmp=tmp, read_only=ro, writable=wr, deny_read=deny,
@@ -435,6 +525,8 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
             timed_out = True
         _kill_group(proc.pid)          # also reaps stragglers left behind by a normal exit
         proc.wait()
+        if marks is not None:          # and those that left the group (setsid): found by profile
+            _kill_escaped(marks)
         # A straggler that escaped the process group (setsid) can hold the pipes open; wait for
         # the readers for a bounded time only. Closing a stream a reader is still blocked on would
         # itself block until the straggler exits, so those are left to the (daemon) reader thread.
@@ -452,3 +544,5 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
                          timed_out, trunc[0], time.monotonic() - t0, mechanism)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if mark_dir is not None:
+            shutil.rmtree(mark_dir, ignore_errors=True)

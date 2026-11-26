@@ -15,6 +15,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import re
 import select
 import socket
@@ -71,6 +72,9 @@ class Destination:
     local: bool = False       # loopback endpoint on this machine; see is_loopback_url
     tool: ToolEndpoint | None = None   # an http tool pack's endpoint; reached only by send_tool
     worker: WorkerEndpoint | None = None   # a worker-kind destination: never local, mTLS, pinned
+    # own read deadline in seconds for the plain HTTP transport (None: the Gateway's `timeout`);
+    # lets a slow local model take longer than a remote provider. 0 < timeout_s <= MAX_TIMEOUT_S
+    timeout_s: float | None = None
 
 
 def is_loopback_url(url: str) -> bool:
@@ -507,6 +511,8 @@ NOT_DELIVERED = "may not have been delivered"
 # worker destinations: total deadline passed; certificate not the pinned one; reply over the cap
 WORKER_TIMEOUT = TOOL_TIMEOUT
 PIN_MISMATCH = "worker certificate does not match its pin"
+# the longest `Destination.timeout_s` accepted (the same cap as a worker's serve deadline)
+MAX_TIMEOUT_S = 600
 OVERSIZE_RESPONSE = "oversize response"
 
 
@@ -590,6 +596,11 @@ class Gateway:
                 and not is_loopback_url(d.url)):
             # a key or payload must never travel in cleartext to another machine
             raise ValueError(f"destination {d.name!r} is remote and must use https")
+        t = d.timeout_s
+        if t is not None and (isinstance(t, bool) or not isinstance(t, (int, float))
+                              or not math.isfinite(t) or not 0 < t <= MAX_TIMEOUT_S):
+            raise ValueError(f"destination {d.name!r}: timeout_s must be a number of seconds "
+                             f"above 0 and at most {MAX_TIMEOUT_S}")
         self.destinations[name] = d
 
     @staticmethod
@@ -1065,7 +1076,9 @@ class Gateway:
     def _post(self, dest: Destination, payload: bytes, *, record: Callable[[str], None] | None = None,
               refuse: Callable[[str], SendResult] | None = None) -> SendResult:
         """The one transport of `send`. A worker destination goes to `_post_worker` and needs the
-        `record`/`refuse` callbacks that write its transmission row; without them nothing is sent."""
+        `record`/`refuse` callbacks that write its transmission row; without them nothing is sent.
+        No proxy (environment or system settings), no redirect. The read deadline is the
+        destination's `timeout_s` when it has one, else the Gateway's `timeout`."""
         if dest.worker is not None:
             if record is None or refuse is None:
                 return SendResult(sent=False, reason="internal error")
@@ -1075,14 +1088,20 @@ class Gateway:
                 return SendResult(sent=False, reason="internal error")
         req = urllib.request.Request(dest.url, data=payload, method="POST",
                                      headers=dict(dest.headers))
-        opener = urllib.request.build_opener(_NoRedirect)
+        # an explicit empty ProxyHandler replaces the default one: a proxy would carry a local
+        # send, which skipped every label and scanner check, off this machine
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+        timeout = dest.timeout_s if dest.timeout_s is not None else self.timeout
         try:
-            with opener.open(req, timeout=self.timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return SendResult(sent=True, status=resp.status, body=resp.read())
         except urllib.error.HTTPError as e:
             return SendResult(sent=True, status=e.code, body=e.read())
         except Exception as e:
-            return SendResult(sent=False, reason=f"transport error: {type(e).__name__}",
+            cause = e.reason if isinstance(e, urllib.error.URLError) else e
+            reason = (TOOL_TIMEOUT if isinstance(cause, (TimeoutError, socket.timeout))
+                      else f"transport error: {type(e).__name__}")
+            return SendResult(sent=False, reason=reason,
                               transport_error=True, may_have_arrived=_may_have_arrived(e))
 
     def _checked_worker_address(self, host: str, port: int) -> str:

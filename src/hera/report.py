@@ -71,8 +71,8 @@ class AttemptRecord:
 
 # ---- reading the store -----------------------------------------------------------------------
 def _task_events(conn: sqlite3.Connection, task_id: str) -> list[dict]:
-    return [{"seq": r["seq"], "kind": r["kind"], "detail": json.loads(r["detail_json"] or "{}")}
-            for r in conn.execute("SELECT seq, kind, detail_json FROM task_events WHERE task_id=? ORDER BY seq",
+    return [{"seq": r["seq"], "at": r["at"], "kind": r["kind"], "detail": json.loads(r["detail_json"] or "{}")}
+            for r in conn.execute("SELECT seq, at, kind, detail_json FROM task_events WHERE task_id=? ORDER BY seq",
                                   (task_id,))]
 
 
@@ -141,21 +141,43 @@ def attempt_records(conn: sqlite3.Connection, *, since: float | None = None,
         diagnoses: list[dict] = []
         arm = next((e["detail"].get("arm", "hera") for e in events if e["kind"] == "routing"), "hera")
         judgement = next((e["detail"].get("verdict") for e in reversed(events) if e["kind"] == HUMAN_JUDGEMENT), None)
+        cur_attempt = None                                     # the attempt a skipped diagnosis followed
         for e in events:
             d = e["detail"]
             if e["kind"] in _RETRY_EVENTS and "attempt" in d:
                 plans[d["attempt"]] = (e["kind"], d)
             elif e["kind"] == "verified":
                 verified[d["attempt"]] = d                     # the latest one wins (a re-verification)
-            elif e["kind"] == "diagnosis" and not d.get("skipped"):
-                diagnoses.append(d)
-        diag_usd = [r["usd"] for r in conn.execute(
-            "SELECT usd FROM model_calls WHERE task_id=? AND purpose LIKE 'diagnose%' "
+            elif e["kind"] == "diagnosis":
+                diagnoses.append({"at": e["at"], "attempt": d.get("attempt", cur_attempt),
+                                  "skipped": bool(d.get("skipped"))})
+            if isinstance(d.get("attempt"), int):
+                cur_attempt = d["attempt"]
+        diag_rows = [(r["at"], r["usd"]) for r in conn.execute(
+            "SELECT at, usd FROM model_calls WHERE task_id=? AND purpose LIKE 'diagnose%' "
             "AND purpose NOT LIKE '%:transport_error:estimated' ORDER BY id", (tid,))]
         diag_for: dict[int, tuple[float, int]] = {}
-        for i, d in enumerate(diagnoses):
-            usd, n = diag_for.get(d.get("attempt"), (0.0, 0))
-            diag_for[d.get("attempt")] = (usd + (diag_usd[i] if i < len(diag_usd) else 0.0), n + 1)
+        if all(d["at"] is not None for d in diagnoses) and all(at is not None for at, _ in diag_rows):
+            # each call is billed just before its diagnosis event is written: give it to the first diagnosis
+            # event at or after it, so a billed call that ended in a skip (a refusal, a cut-off reply) is
+            # charged to its own step and not to the next good diagnosis
+            i = 0
+            for d in diagnoses:
+                usd, n = 0.0, 0
+                while i < len(diag_rows) and diag_rows[i][0] <= d["at"]:
+                    usd, n, i = usd + diag_rows[i][1], n + 1, i + 1
+                if not d["skipped"]:
+                    n = max(n, 1)
+                if n:
+                    t_usd, t_n = diag_for.get(d["attempt"], (0.0, 0))
+                    diag_for[d["attempt"]] = (t_usd + usd, t_n + n)
+            if i < len(diag_rows):                             # billed, but the run stopped before the event
+                t_usd, t_n = diag_for.get(cur_attempt, (0.0, 0))
+                diag_for[cur_attempt] = (t_usd + sum(u for _, u in diag_rows[i:]), t_n + len(diag_rows) - i)
+        else:                                                 # an old log with no times: pair by position
+            for i, d in enumerate(x for x in diagnoses if not x["skipped"]):
+                usd, n = diag_for.get(d["attempt"], (0.0, 0))
+                diag_for[d["attempt"]] = (usd + (diag_rows[i][1] if i < len(diag_rows) else 0.0), n + 1)
         task_usd = conn.execute("SELECT COALESCE(SUM(usd),0) FROM model_calls WHERE task_id=?", (tid,)).fetchone()[0]
         recs: list[AttemptRecord] = []
         for a in attempts:

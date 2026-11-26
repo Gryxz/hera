@@ -20,7 +20,8 @@ from contextlib import contextmanager
 
 GENESIS = "0" * 64
 MAX_DEPTH = 64                      # ancestors an experiment may have (section 3)
-MAX_PAYLOAD = 4096                  # bytes of payload_json (section 3)
+MAX_PAYLOAD = 4096                  # bytes of payload_json of a free event (section 3)
+MAX_ROW_PAYLOAD = 1 << 20           # a row event carries its stored row (store/db.py v14 CHECK)
 MAX_STRING = 256                    # a free event holds identifiers and short names only
 
 KINDS = ("baseline", "dataset", "lora", "routing", "prompt", "rl", "diloco", "group")
@@ -98,14 +99,16 @@ def head(conn: sqlite3.Connection) -> str:
     return row[0] if row else GENESIS
 
 
-def _write_event(conn: sqlite3.Connection, experiment_id: str, type_: str, payload: dict) -> int:
-    """Append one event; the caller holds the write transaction. Returns its seq."""
+def _write_event(conn: sqlite3.Connection, experiment_id: str, type_: str, payload: dict, *,
+                 limit: int = MAX_PAYLOAD) -> int:
+    """Append one event; the caller holds the write transaction. Returns its seq. ``limit`` is
+    raised to ``MAX_ROW_PAYLOAD`` only for row events (``insert_row``)."""
     try:
         payload_json = _canon(payload)
     except (TypeError, ValueError) as exc:
         raise LedgerError(f"event payload is not canonical JSON: {exc}") from None
-    if len(payload_json.encode("utf-8")) > MAX_PAYLOAD:
-        raise LedgerError(f"event payload is over {MAX_PAYLOAD} bytes")
+    if len(payload_json.encode("utf-8")) > limit:
+        raise LedgerError(f"event payload is over {limit} bytes")
     at = float(time.time())
     prev = head(conn)
     this = _digest(prev, at, experiment_id, type_, payload_json)
@@ -203,7 +206,8 @@ def insert_row(conn: sqlite3.Connection, table: str, values: dict, *, _writer: o
         cur.row_factory = sqlite3.Row
         row = cur.fetchone()
         stored = dict(row)
-        _write_event(conn, stored["id"] if table == "experiments" else stored["experiment_id"], type_, stored)
+        _write_event(conn, stored["id"] if table == "experiments" else stored["experiment_id"], type_, stored,
+                     limit=MAX_ROW_PAYLOAD)
     return row
 
 

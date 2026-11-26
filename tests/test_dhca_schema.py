@@ -86,7 +86,7 @@ def test_populated_v11_store_migrates_to_v12_with_every_old_row_intact(tmp_path)
     old_schema = [s for s in _schema(raw)]
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert {t: _dump(conn, t) for t in tables} == before                # all old rows intact
     assert _tables(conn) == set(tables[:-1]) | _V12_TABLES
     assert set(old_schema) <= set(_schema(conn))                        # no old object changed
@@ -99,7 +99,7 @@ def test_populated_v11_store_migrates_to_v12_with_every_old_row_intact(tmp_path)
 
 
 def test_fresh_store_is_v12_with_the_four_tables(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
     cols = {t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")] for t in _V12_TABLES}
     assert cols == {
         "workers": ["worker_id", "name", "endpoint_url", "cert_fingerprint", "allowed_labels_json", "enabled",

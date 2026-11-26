@@ -13,6 +13,8 @@ Rules that hold for every tool:
   ``.git`` (case-insensitive), or starting ``_hera_`` (``_hera_checks``, ``_hera_results``,
   ``_hera_project`` and anything else HERA reserves), are rejected, also after following symlinks.
   Symlinks that leave the worktree are rejected; writes never follow a symlink at the target.
+  After the check, files are opened one directory at a time from the worktree without following
+  any symlink, so a directory swapped for a symlink in between cannot lead outside.
 """
 from __future__ import annotations
 
@@ -301,6 +303,41 @@ def _locate(base: str, rel, *, parent_only: bool = False) -> tuple[str, str]:
     return real, (parts[-1] if parts else ".")
 
 
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _open_under(base_real: str, real: str, flags: int, mode: int = 0o644, *,
+                make_parents: bool = False) -> int:
+    """Open ``real`` (a path ``_locate`` already resolved under ``base_real``) one component at a
+    time from a directory fd of the worktree, never following a symlink on the way. A directory
+    swapped for a symlink after the check makes the open fail instead of leaving the worktree."""
+    if not _inside(base_real, real):
+        raise OSError("path leaves the workspace")
+    rel = os.path.relpath(real, base_real)
+    parts = [] if rel == "." else rel.split(os.sep)
+    cur = os.open(base_real, _DIR_FLAGS)
+    try:
+        if not parts:
+            return os.open(".", flags | getattr(os, "O_CLOEXEC", 0), mode, dir_fd=cur)
+        for name in parts[:-1]:
+            try:
+                nxt = os.open(name, _DIR_FLAGS | _NOFOLLOW, dir_fd=cur)
+            except FileNotFoundError:
+                if not make_parents:
+                    raise
+                try:
+                    os.mkdir(name, 0o755, dir_fd=cur)
+                except FileExistsError:
+                    pass
+                nxt = os.open(name, _DIR_FLAGS | _NOFOLLOW, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+        return os.open(parts[-1], flags | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0), mode, dir_fd=cur)
+    finally:
+        os.close(cur)
+
+
 def _types(args: dict, schema: dict) -> None:
     unknown = set(args) - set(schema)
     if unknown:
@@ -500,28 +537,34 @@ class ToolBox:
     # ---- file tools -------------------------------------------------------------------
     def _list_files(self, path: str = ".") -> _R:
         real, _ = _locate(str(self.path), path)
-        return self._list_dir(real)
+        return self._list_dir(os.path.realpath(self.path), real)
 
     @staticmethod
-    def _list_dir(real: str) -> _R:
+    def _list_dir(base_real: str, real: str) -> _R:
         try:
             if not stat.S_ISDIR(os.lstat(real).st_mode):
                 return _err("that path is not a directory")
-            names = sorted(n for n in os.listdir(real) if not _reserved(n))
+            dfd = _open_under(base_real, real, _DIR_FLAGS)
         except OSError:
             return _err("that directory cannot be listed")
-        lines = []
-        for n in names[:LIST_MAX_ENTRIES]:
-            try:
-                mode = os.lstat(os.path.join(real, n)).st_mode
-            except OSError:
-                continue
-            lines.append(n + ("/" if stat.S_ISDIR(mode) else "@" if stat.S_ISLNK(mode) else ""))
+        try:
+            names = sorted(n for n in os.listdir(dfd) if not _reserved(n))
+            lines = []
+            for n in names[:LIST_MAX_ENTRIES]:
+                try:
+                    mode = os.stat(n, dir_fd=dfd, follow_symlinks=False).st_mode
+                except OSError:
+                    continue
+                lines.append(n + ("/" if stat.S_ISDIR(mode) else "@" if stat.S_ISLNK(mode) else ""))
+        except OSError:
+            return _err("that directory cannot be listed")
+        finally:
+            os.close(dfd)
         if len(names) > LIST_MAX_ENTRIES:
             lines.append(f"[{len(names) - LIST_MAX_ENTRIES} more entries not shown]")
         return _R("\n".join(lines) if lines else "(empty directory)")
 
-    def _read_text(self, real: str, start_line: int, max_lines: int) -> _R:
+    def _read_text(self, base_real: str, real: str, start_line: int, max_lines: int) -> _R:
         if start_line < 1 or max_lines < 1:
             return _err("start_line and max_lines must be at least 1")
         max_lines = min(max_lines, READ_MAX_LINES)
@@ -535,8 +578,13 @@ class ToolBox:
         size = 0
         more = False
         lineno = 0
+        cont = False                 # the previous chunk was the cut-off start of an over-long line
+        note = ""
         try:
-            fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            fd = _open_under(base_real, real, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                return _err("that path is not a regular file")
             with os.fdopen(fd, "rb") as f:
                 head = f.peek(8192)[:8192] if hasattr(f, "peek") else b""
                 if b"\0" in head:
@@ -545,6 +593,9 @@ class ToolBox:
                     raw = f.readline(READ_MAX_BYTES + 1)
                     if not raw:
                         break
+                    tail, cont = cont, len(raw) > READ_MAX_BYTES and not raw.endswith(b"\n")
+                    if tail:                              # rest of a line already counted
+                        continue
                     lineno += 1
                     if lineno < start_line:
                         continue
@@ -552,9 +603,11 @@ class ToolBox:
                     if len(out) >= max_lines:
                         more = True
                         break
-                    if size + len(raw) > READ_MAX_BYTES - 200:
-                        if not out:                       # one huge line: return its start
+                    if cont or size + len(raw) > READ_MAX_BYTES - 200:
+                        if not out:                       # one huge line: return its start, and say so
                             out.append(text[:READ_MAX_BYTES - 400] + "\n")
+                            note = (f"[line {lineno} is too long to show in full; only its first "
+                                    f"{READ_MAX_BYTES - 400} characters are shown]\n")
                         more = True
                         break
                     out.append(text)
@@ -570,12 +623,12 @@ class ToolBox:
         if more:
             if not body.endswith("\n"):
                 body += "\n"
-            body += f"[truncated; continue with start_line={start_line + len(out)}]"
+            body += note + f"[truncated; continue with start_line={start_line + len(out)}]"
         return _R(body)
 
     def _read_file(self, path: str, start_line: int = 1, max_lines: int = READ_MAX_LINES) -> _R:
         real, _ = _locate(str(self.path), path)
-        return self._read_text(real, start_line, max_lines)
+        return self._read_text(os.path.realpath(self.path), real, start_line, max_lines)
 
     def _search(self, text: str, path: str = ".") -> _R:
         if not text or len(text) > 500 or "\n" in text or "\r" in text:
@@ -612,15 +665,17 @@ class ToolBox:
                 total += st.st_size
                 if total > _SEARCH_MAX_TOTAL:
                     break
-                fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+                fd = _open_under(base_real, full, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
                 with os.fdopen(fd, "rb") as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        continue
                     data = f.read(_SEARCH_MAX_FILE + 1)
             except OSError:
                 continue
             if b"\0" in data[:8192]:
                 continue
             rel = os.path.relpath(full, base_real).replace(os.sep, "/")
-            for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+            for n, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):   # same numbering as read_file
                 if needle in line:
                     ex = line.strip()
                     if len(ex) > SEARCH_EXCERPT:
@@ -651,10 +706,9 @@ class ToolBox:
             raise _ToolError("that path is not a regular file")
         return target
 
-    @staticmethod
-    def _write_bytes(target: str, data: bytes) -> None:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    def _write_bytes(self, target: str, data: bytes) -> None:
+        fd = _open_under(os.path.realpath(self.path), target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                         0o644, make_parents=True)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
 
@@ -680,7 +734,7 @@ class ToolBox:
             st = os.lstat(target)
             if st.st_size > EDIT_MAX_FILE_BYTES:
                 return _err("that file is too large to edit this way")
-            fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            fd = _open_under(os.path.realpath(self.path), target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(fd, "rb") as f:
                 raw = f.read()
             text = raw.decode("utf-8")
@@ -730,13 +784,14 @@ class ToolBox:
         if self.visible_checks_dir is None:
             return _err("there are no visible checks for this task")
         real, _ = _locate(str(self.visible_checks_dir), path)
+        base_real = os.path.realpath(self.visible_checks_dir)
         try:
             is_dir = stat.S_ISDIR(os.lstat(real).st_mode)
         except OSError:
             return _err("no such file")
         if is_dir:
-            return self._list_dir(real)
-        return self._read_text(real, 1, READ_MAX_LINES)
+            return self._list_dir(base_real, real)
+        return self._read_text(base_real, real, 1, READ_MAX_LINES)
 
     # ---- ending the attempt -----------------------------------------------------------
     def _submit(self, summary: str, declared_scope: list, twin_pattern: str = "") -> _R:

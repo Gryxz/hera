@@ -23,8 +23,10 @@ def append(conn: sqlite3.Connection, *, destination: str, purpose: str, decision
            at: float | None = None) -> str:
     if decision not in ("sent", "blocked"):
         raise ValueError("decision must be 'sent' or 'blocked'")
-    rec = {"at": time.time() if at is None else at, "destination": destination,
-           "purpose": purpose, "task_id": task_id,
+    # Normalise to what SQLite hands back (at REAL, task_id TEXT) so verify() recomputes
+    # the same hash; an int clock or task id would otherwise look like tampering.
+    rec = {"at": float(time.time() if at is None else at), "destination": destination,
+           "purpose": purpose, "task_id": None if task_id is None else str(task_id),
            "artefacts_json": json.dumps(artefacts or [], sort_keys=True),
            "bytes": len(payload), "grant_ids_json": json.dumps(grant_ids or []),
            "scanner_json": json.dumps(scanner or {}, sort_keys=True),
@@ -47,11 +49,21 @@ def append(conn: sqlite3.Connection, *, destination: str, purpose: str, decision
 
 
 def verify(conn: sqlite3.Connection) -> tuple[bool, int | None]:
-    """Return (ok, first_bad_seq)."""
+    """Return (ok, first_bad_seq). Seqs must run 1, 2, 3, ... with no gaps, and the last
+    one must match SQLite's AUTOINCREMENT counter, so deleting the newest rows (or all
+    of them) is caught as well as edits and deletions in the middle."""
     prev = GENESIS
+    last_seq = 0
     for row in conn.execute("SELECT * FROM transmissions ORDER BY seq"):
+        if row["seq"] != last_seq + 1:
+            return False, last_seq + 1
         rec = {f: row[f] for f in _FIELDS}
         if row["prev_hash"] != prev or row["this_hash"] != _digest(prev, rec):
             return False, row["seq"]
         prev = row["this_hash"]
+        last_seq = row["seq"]
+    counter = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name='transmissions'").fetchone()
+    if (counter[0] if counter else 0) != last_seq:
+        return False, last_seq + 1
     return True, None

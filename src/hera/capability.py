@@ -636,6 +636,16 @@ class LocalCapabilityProvider:
                     found.append(Runtime(name, module, ver))
                     if ver is None:
                         acc.miss(f"runtimes.{module}.version", "package metadata not found")
+            # mlx_lm.server is what the supervisor launches from PATH, so PATH presence counts even when
+            # mlx_lm is not importable here. Found with which only: running it could start a server.
+            if h.which("mlx_lm.server") is None:
+                acc.det("mlx_lm.server", "not on PATH")
+            else:
+                acc.det("mlx_lm.server", "on PATH (not run)")
+                ver = next((x.version for x in found if x.via == "mlx_lm"), None)
+                found.append(Runtime("mlx_lm", "mlx_lm.server", ver))
+                if ver is None:
+                    acc.miss("runtimes.mlx_lm.server.version", "not run; finding it on PATH does not start it")
             for name, exe in (("llama.cpp", "llama-server"), ("llama.cpp", "llama-cli"),
                               ("ollama", "ollama")):
                 if h.which(exe) is None:

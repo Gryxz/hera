@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import time
 import urllib.parse                     # quoting only: this module opens no connection (rule 3)
 from dataclasses import dataclass
@@ -122,12 +123,30 @@ def offer(*, pack: P.ToolPack | None, decision: S.Decision | None, local: bool,
 
 # ---- readable paths (section 8) -------------------------------------------------------------------
 def _inside(p: str, root: str) -> bool:
+    if sys.platform == "darwin":                  # the default macOS disk ignores letter case
+        p, root = p.casefold(), root.casefold()
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
+
+
+_O_EVTONLY = 0x8000                               # macOS: open for its path only, no read access needed
+
+
+def _ondisk(path: str) -> str:
+    """The path as the disk spells it (macOS ``F_GETPATH``); elsewhere the path itself. Raises
+    OSError when it cannot be opened, so callers fail closed."""
+    if sys.platform != "darwin":
+        return path
+    import fcntl
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | _O_EVTONLY)
+    try:
+        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+    finally:
+        os.close(fd)
 
 
 def readable_path_problem(path: str, *, home=None) -> str | None:
     """Why ``path`` may not be read by a command pack, or None. Absolute, normalised, existing, no
-    symlink anywhere on it (``realpath`` equals the path), not ``/``, not the home directory or an
+    symlink anywhere on it (``realpath`` equals the path), in the disk's own letter case, not ``/``, not the home directory or an
     ancestor of it, neither inside nor containing ``HERA_HOME`` (where the hidden checks live)."""
     if not isinstance(path, str) or not path or not os.path.isabs(path):
         return "not an absolute path"
@@ -137,13 +156,28 @@ def readable_path_problem(path: str, *, home=None) -> str | None:
         return "does not exist"
     if os.path.realpath(path) != path:
         return "is or goes through a symlink"
+    try:
+        if _ondisk(path) != path:
+            return "is not in its on-disk letter case"
+    except OSError:
+        return "cannot be checked"
     if path == os.sep:
         return "is the root directory"
     user_home = os.path.realpath(os.path.expanduser("~"))
+    try:
+        user_home = _ondisk(user_home)
+    except OSError:
+        pass
     if _inside(user_home, path):
         return "is the home directory or contains it"
     hh = str(home if home is not None else paths.hera_home())
-    for root in {os.path.abspath(hh), os.path.realpath(hh)}:
+    roots = {os.path.abspath(hh), os.path.realpath(hh)}
+    try:
+        if os.path.exists(hh):
+            roots.add(_ondisk(os.path.realpath(hh)))
+    except OSError:
+        pass
+    for root in roots:
         if _inside(path, root) or _inside(root, path):
             return "is inside or contains HERA_HOME"
     return None

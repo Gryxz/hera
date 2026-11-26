@@ -185,6 +185,8 @@ class LocalArtifactStore:
         except FileNotFoundError:
             existing = None
         if existing is not None and stat.S_ISREG(existing.st_mode):
+            # renew the mtime: a fresh put must restart gc's grace window on a deduped object
+            os.utime(target, follow_symlinks=False)
             _unlink_quietly(tmp_name)
             return
         os.chmod(tmp_name, 0o444)

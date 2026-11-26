@@ -12,6 +12,7 @@ check's requirement ids joined with commas (one row per check; the table's key i
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -143,6 +144,9 @@ def freeze(conn: sqlite3.Connection, *, task_id: str, requirements, checks,
     if summary_hash is not None and (not isinstance(summary_hash, str) or not _SHA256.fullmatch(summary_hash)):
         raise ValueError("summary_hash: must be 64 lowercase hexadecimal digits")
     validate_draft(requirements, checks)
+    # The manifest stores requirement ids sorted; keep the in-memory checks the same so the
+    # integrity check after writing compares like with like (the order never affects the hash).
+    checks = tuple(dataclasses.replace(c, requirement_ids=tuple(sorted(c.requirement_ids))) for c in checks)
     if adapter in NATIVE_RUNNER and any(c.runner not in (NATIVE_RUNNER[adapter], "contract") for c in checks):
         raise ValueError(f"checks.runner: adapter {adapter!r} runs only {NATIVE_RUNNER[adapter]!r} and "
                          "'contract' checks")

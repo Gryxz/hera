@@ -121,6 +121,9 @@ def _tool_round_trip(provider, labels) -> Result:
         names = ",".join(c.name if c.name == "__invalid__" else "<name>" for c in calls) or "none"
         r.note = f"expected one echo call with a text argument; got {len(calls)} call(s) ({names})"
         r.note += f", ended with {reply.end_reason or 'unknown'}"
+        if not calls:
+            r.note += ("; the model answered in plain text. Check that `model =` in hera.toml is the model the server "
+                       "is running and that this model supports tool calls")
         return r
     text = reply.text.encode("utf-8")
     asst = Message("assistant", f"hera:providers-check:{run}:assistant", text, tool_calls=calls)

@@ -205,9 +205,22 @@ class TaskRepo:
         if not src.is_dir():
             raise ValueError("source repository path is not a directory")
         src = src.resolve()
-        root = paths.work_dir() / task_id
+        # a plain folder (or one merely inside another repository) gets a clear message, not
+        # a git clone error; the clone below still decides for anything that passes this
+        probe = _git(["rev-parse", "--absolute-git-dir"], cwd=src, check=False)
+        found = probe.stdout.decode("utf-8", "replace").strip() if probe.returncode == 0 else ""
+        if not found or not (Path(found).resolve() == src or (src / ".git").exists()):
+            raise ValueError("source repository path is not a git repository")
+        work = paths.work_dir()
+        root = work / task_id
         if root.exists():
             raise FileExistsError(f"task workspace already exists: {task_id}")
+        # Task ids are case-sensitive but the disk may not be: refuse an id that differs from an
+        # existing workspace only in case, so two tasks never share one folder.
+        for name in (os.listdir(work) if work.is_dir() else []):
+            if name.casefold() == task_id.casefold():
+                raise FileExistsError(f"task workspace already exists under a different case: {name} "
+                                      f"(task ids that differ only in case would share one folder)")
         root.mkdir(parents=True)
         try:
             _git(["clone", "--bare", "--no-hardlinks", "--quiet", "--template=", "--", str(src),
@@ -226,7 +239,10 @@ class TaskRepo:
                 base = _check_hash(base_commit)
             repo.base_commit = base
             repo._require_commit(base)
-            (root / "meta.json").write_text(json.dumps({"base_commit": base}), encoding="utf-8")
+            # meta.json sits outside repo.git, so candidate worktrees (which share repo.git/config)
+            # cannot rewrite the recorded source the way they could remote.origin.url
+            (root / "meta.json").write_text(json.dumps({"base_commit": base, "task_id": task_id,
+                                                        "source": str(src)}), encoding="utf-8")
             return repo
         except BaseException:
             shutil.rmtree(root, ignore_errors=True)
@@ -235,14 +251,31 @@ class TaskRepo:
     @classmethod
     def open(cls, task_id: str) -> "TaskRepo":
         _check_id(task_id, "task id")
-        root = paths.work_dir() / task_id
+        work = paths.work_dir()
+        root = work / task_id
         meta = root / "meta.json"
-        if not meta.is_file() or not (root / "repo.git").is_dir():
+        # Exact-name match, so a case-variant id cannot open another task's workspace.
+        if (not work.is_dir() or task_id not in os.listdir(work)
+                or not meta.is_file() or not (root / "repo.git").is_dir()):
             raise FileNotFoundError(f"no such task workspace: {task_id}")
-        base = _check_hash(json.loads(meta.read_text(encoding="utf-8"))["base_commit"])
+        data = json.loads(meta.read_text(encoding="utf-8"))
+        owner = data.get("task_id")
+        if owner is not None and owner != task_id:
+            raise WorkspaceError(f"this workspace belongs to a different task id: {owner}")
+        base = _check_hash(data["base_commit"])
         repo = cls(task_id, base)
         repo._require_commit(base)
         return repo
+
+    def source(self) -> str:
+        """The resolved source repository path recorded in meta.json at creation ('' when an older
+        workspace did not record one)."""
+        try:
+            data = json.loads((self.root / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        src = data.get("source") if isinstance(data, dict) else None
+        return src if isinstance(src, str) else ""
 
     # ---- helpers -------------------------------------------------------------------
     def _g(self, args, **kw):

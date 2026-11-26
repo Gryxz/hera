@@ -17,7 +17,7 @@ import os
 import sqlite3
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .. import compat, sandbox
 from ..types import COUNTED_HEALTH, Attribution, CheckHealth, CheckResult, CheckStatus, Receipt, Verdict
@@ -347,7 +347,18 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
     has_contract = any(c.runner == "contract" for c in included)
     contract = None
     checkouts = []
+    run_v = None
     try:
+        # 2a. visible failure text for the implementer comes only from a run with no hidden check
+        # files on disk: candidate code can read files in its checkout and raise them as its error.
+        # It runs first, in a checkout of its own, so the full run cannot leave anything for it.
+        if include_hidden and any(c.runner == native and c.visibility == "hidden" for c in included) \
+                and any(c.runner == native and c.visibility == "visible" for c in included):
+            co_v = repo.verification_checkout(commit)
+            checkouts.append(co_v)
+            adapter.prepare(co_v, checkset, base_tree=base_tree, include_hidden=False)
+            run_v = adapter.run(co_v, checkset, include_hidden=False, limits=limits,
+                                allow_unsandboxed=allow_unsandboxed)
         # 2. check run
         co = repo.verification_checkout(commit)
         checkouts.append(co)
@@ -391,15 +402,17 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
         notes.append("regression detection unavailable: the baseline run produced no usable results")
     else:
         project_timed_out = project.timed_out
-        if project.results_parsed:
+        # a run that hit the wall limit cannot have an honest results file: any file there was
+        # written by candidate code, so a timeout is treated like no results at all
+        if project.results_parsed and not project.timed_out:
             now = project.statuses
             regressions = tuple(sorted(t for t in baseline.passing if now.get(t) is not CheckStatus.PASS))
-            if baseline.consistent and not project.timed_out:
+            if baseline.consistent:
                 project_consistent = project.exit_code_consistent
         else:                                                    # candidate broke the run: fail closed
             regressions = tuple(sorted(baseline.passing))
-            notes.append("project test run produced no results; every baseline-passing test is counted "
-                         "as not passing" + (" (timed out)" if project.timed_out else ""))
+            notes.append("project test run timed out or produced no results; every baseline-passing test "
+                         "is counted as not passing" + (" (timed out)" if project.timed_out else ""))
         notes.append("regression detection: compared with the baseline run on the base commit")
         if baseline.flaky:
             notes.append(f"{len(baseline.flaky)} flaky baseline test(s) excluded")
@@ -412,7 +425,9 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
     # A timeout of the pytest run excuses only the pytest integrity flags; a timeout in a contract
     # check yields TIMEOUT statuses and nothing else.
     timed_out = run.timed_out or bool(contract and contract.timed_out_any)
-    covered = {r for c in included for r in c.requirement_ids}
+    # a requirement whose only checks are flaky or invalid has no executable check (ORACLE.md step 5)
+    covered = {r for c in included if health.get(c.check_id, CheckHealth.VALID) in COUNTED_HEALTH
+               for r in c.requirement_ids}
     uncovered = tuple(sorted(r.id for r in checkset.requirements if r.id not in covered))
     raw_results = sorted([*run.results, *(contract.results if contract else ())], key=lambda r: r.check_id)
     results = tuple(CheckResult(r.check_id, r.requirement_ids, r.status, r.visibility,
@@ -468,7 +483,9 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
 
     scrub = tuple(sorted({str(c) for c in checkouts} | {os.path.realpath(c) for c in checkouts}, key=len, reverse=True))
     contract_fb = ContractRunner().feedback_for_implementer(contract, checkset) if contract else []
-    feedback = _build_feedback(adapter, run, checkset, regressions, aud, scrub, contract_fb)
+    # statuses come from the full run; visible failure text only from the run without hidden files
+    fb_run = run if run_v is None else replace(run, failure_texts=dict(run_v.failure_texts))
+    feedback = _build_feedback(adapter, fb_run, checkset, regressions, aud, scrub, contract_fb)
     return VerificationOutcome(
         receipt=receipt, receipt_id=receipt_id, verdict=v, reasons=tuple(reasons), attribution=attribution,
         audit=aud, feedback=feedback, timed_out=timed_out, environment_suspect=env_suspect,

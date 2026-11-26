@@ -679,10 +679,16 @@ class ModelHost:
             return None
         return b / 1e9 if isinstance(b, (int, float)) and math.isfinite(b) and b >= 0 else None
 
-    def _compute_cap(self) -> int:
+    def _compute_cap(self, *, resident: bool = False) -> int:
+        """``resident``: the model is already loaded by a server HERA does not run (runtime =
+        "external"), so free memory already excludes its weights and they are not counted twice; the
+        host limit still bounds the whole model and the KV cache must still fit in free memory."""
         s = self.settings
+        avail = self._available_gb()
+        if resident and avail is not None:
+            avail += s.fixed_overhead_gb
         return context_cap(limit_gb=s.host_memory_limit_gb, overhead_gb=s.fixed_overhead_gb,
-                           kv_kb_per_token=s.kv_kb_per_token, available_gb=self._available_gb(),
+                           kv_kb_per_token=s.kv_kb_per_token, available_gb=avail,
                            reserve_gb=s.reserve_gb, max_tokens=s.max_context_tokens,
                            min_tokens=s.min_context_tokens)
 
@@ -884,9 +890,9 @@ class ModelHost:
         self._event(kind, **detail)
         raise HostStartError(message)
 
-    def _no_room(self) -> None:
+    def _no_room(self, message: str = "not enough free memory to load the model") -> None:
         self._state = NO_ROOM
-        self._last_error = "not enough free memory to load the model"
+        self._last_error = message
         self._event("no_room", available_gb=self._available_gb())
         raise HostUnavailable(self._last_error)
 
@@ -897,10 +903,13 @@ class ModelHost:
             refuse_unsupported_platform()
         except HostStartError as e:
             self._refuse("platform_refused", str(e))
-        cap = self._compute_cap()
-        if cap == 0:
-            self._no_room()
         s = self.settings
+        cap = self._compute_cap(resident=True)
+        if cap == 0:
+            self._no_room("not enough free memory for the context cache: the external server's own memory "
+                          "is already counted as loaded (fixed_overhead_gb), and what is left after "
+                          f"reserve_gb = {s.reserve_gb} does not fit min_context_tokens at "
+                          f"kv_kb_per_token = {s.kv_kb_per_token}")
         for _ in range(s.health_failures_to_restart):
             if self._probe(s.health_timeout_s):
                 break

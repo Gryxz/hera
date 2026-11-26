@@ -5,7 +5,7 @@ read names. Findings are names ("pii:email"); matched text is never returned.
 """
 from __future__ import annotations
 import re
-from ._common import to_text, unique
+from ._common import clean, to_text, unique
 
 _EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
 _FILE_TLDS = {"png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "css", "js"}
@@ -143,7 +143,7 @@ def scan_pii(data: bytes) -> list[str]:
     if unescaped != text:
         layers.append(unescaped)
     for layer in layers:
-        found.extend(f"{n} (decoded)" for n in _scan_text(layer) if n not in found)
+        found.extend(f"{n} (decoded)" for n in _scan_text(clean(layer)) if n not in found)
     return unique(found)
 
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Sequence
 from ..config import TierPrice
 from ..ledger import Ledger
-from ..privacy.gateway import Gateway, Segment
+from ..privacy.gateway import TOOL_TIMEOUT, Gateway, Segment
 from ..types import ModelReply, ToolCall, Usage
 from .dialects import Dialect, classify_http, default_dialect, shape_of
 
@@ -88,6 +88,21 @@ def render_calls_artefact(calls: Sequence[ToolCall]) -> bytes:
     return "\n".join(lines + leaves).encode("utf-8")
 
 
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def scrub_surrogates(obj):
+    """Replace every lone UTF-16 surrogate (JSON lets one through as an escape; UTF-8 and sqlite
+    refuse it) with U+FFFD, in strings, dict keys and values, lists and tuples."""
+    if isinstance(obj, str):
+        return _LONE_SURROGATE.sub("\ufffd", obj)
+    if isinstance(obj, dict):
+        return {scrub_surrogates(k): scrub_surrogates(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(scrub_surrogates(v) for v in obj)
+    return obj
+
+
 def make_tool_call(index: int, call_id, name, arguments, seen: set[str]) -> ToolCall:
     """Normalise one call. Odd ids become ``call_<n>``; unparseable arguments or an odd name become
     a ToolCall named "__invalid__" whose arguments hold the raw text (capped)."""
@@ -104,11 +119,11 @@ def make_tool_call(index: int, call_id, name, arguments, seen: set[str]) -> Tool
             parsed = {}
         else:
             try:
-                parsed = json.loads(arguments)
+                parsed = scrub_surrogates(json.loads(arguments))
             except ValueError:
-                return ToolCall(cid, INVALID_TOOL, {"raw": arguments[:_RAW_CAP]})
+                return ToolCall(cid, INVALID_TOOL, {"raw": scrub_surrogates(arguments[:_RAW_CAP])})
     else:
-        parsed = arguments
+        parsed = scrub_surrogates(arguments)
     if not isinstance(parsed, dict):
         return ToolCall(cid, INVALID_TOOL, {"raw": json.dumps(parsed, default=str)[:_RAW_CAP]})
     return ToolCall(cid, name, parsed)
@@ -246,67 +261,88 @@ class BaseProvider:
         self._check_body(messages, body, extra)
         price = self.ledger.prices[self.tier]
         estimate = estimate_usd(price, len(body), max_tokens)
-        self.ledger.check(task_id=task_id, tier=self.tier, estimate_usd=estimate)
-        segments: list[Segment] = []
-        for m in messages:
-            segments.append(Segment(m.artefact_id, m.data))
-            if m.tool_calls:
-                segments.append(Segment(calls_artefact_id(m), render_calls_artefact(m.tool_calls)))
-        segments.extend(extra)
-        result = self.gateway.send(self.destination_name, segments,
-                                   purpose=purpose, task_id=task_id, envelope=lambda segs: body)
-        if not result.sent and result.transport_error:
-            # allowed by the gateway but unanswered: a provider failure (it may have been received,
-            # and possibly billed, by the provider), never a privacy block
-            if result.may_have_arrived and self.tier != "local":
-                # a request that left may have been billed in full: record the pre-call estimate so
-                # the caps see it (conservative: input at 3 bytes per token plus max_tokens of output)
-                self.ledger.record(
-                    tier=self.tier,
-                    usage=Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=max_tokens),
-                    task_id=task_id, purpose=f"{purpose}:transport_error:estimated",
-                    destination=self.destination_name, model_id=self.model_id)
-            raise ProviderError(f"the provider could not be reached ({result.reason})")
-        if not result.sent:
-            raise ProviderBlocked(result.reason)
-        if result.status is None or not 200 <= result.status < 300:
-            detail = _error_message(result.body)
-            raise ProviderError(f"provider returned HTTP {result.status}" +
-                                (f": {detail}" if detail else ""), status=result.status,
-                                kind=classify_http(self.dialect, result.status, result.body),
-                                shape=shape_of(result.body))
+        # hold the estimate against the caps while the call is in flight (atomic across
+        # processes); every path below either records the call against the hold or releases it
+        held = self.ledger.reserve(task_id=task_id, tier=self.tier, estimate_usd=estimate)
         try:
-            reply = self._parse(result.body)
-        except Exception as e:
-            rej = e if isinstance(e, ReplyRejected) else None
-            usage, suffix = Usage(), "unparsed"
-            if rej is not None and rej.had_reply:
-                # a model run happened: record what it reported, else the pre-call estimate
-                # (conservative: a full max_tokens of output), never a free call
-                if rej.usage_reported:
-                    usage, suffix = rej.usage, f"rejected:{rej.kind}"
-                elif self.tier != "local":
-                    usage = Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=max_tokens)
-                    suffix = f"rejected:{rej.kind}:estimated"
-            self.ledger.record(tier=self.tier, usage=usage, task_id=task_id,
-                               purpose=f"{purpose}:{suffix}", destination=self.destination_name,
-                               model_id=self.model_id)
-            if rej is not None:
-                rej.status = result.status
-                raise
-            if isinstance(e, ProviderError):
-                raise
-            raise ProviderError("malformed provider response", status=result.status,
-                                kind="malformed", shape=shape_of(result.body)) from None
-        if not reply.usage_reported and self.tier != "local":
-            # never record a paid call as free: fall back to a size-based estimate and say so;
-            # hidden reasoning is not in the text, so when it was seen assume the whole limit
-            out = max_tokens if reply.reasoning_seen else max(1, len(reply.text) // 4)
-            reply.usage = Usage(input_tokens=len(body) // 4, output_tokens=out)
-            purpose = f"{purpose}:estimated"
-        self.ledger.record(tier=self.tier, usage=reply.usage, task_id=task_id, purpose=purpose,
-                           destination=self.destination_name,
-                           model_id=reply.model_id or self.model_id)
+            segments: list[Segment] = []
+            for m in messages:
+                segments.append(Segment(m.artefact_id, m.data))
+                if m.tool_calls:
+                    segments.append(Segment(calls_artefact_id(m), render_calls_artefact(m.tool_calls)))
+            segments.extend(extra)
+            result = self.gateway.send(self.destination_name, segments,
+                                       purpose=purpose, task_id=task_id, envelope=lambda segs: body)
+            if not result.sent and result.transport_error:
+                # allowed by the gateway but unanswered: a provider failure (it may have been received,
+                # and possibly billed, by the provider), never a privacy block
+                if result.may_have_arrived and self.tier != "local":
+                    # a request that left may have been billed in full: record the pre-call estimate so
+                    # the caps see it (conservative: input at 3 bytes per token plus max_tokens of output)
+                    self.ledger.record(
+                        tier=self.tier,
+                        usage=Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=max_tokens),
+                        task_id=task_id, purpose=f"{purpose}:transport_error:estimated",
+                        destination=self.destination_name, model_id=self.model_id,
+                        reservation_id=held)
+                    held = None
+                # a passed deadline is named so a caller can tell it from a dropped connection
+                raise ProviderError(f"the provider could not be reached ({result.reason})",
+                                    kind="timeout" if result.reason == TOOL_TIMEOUT else "")
+            if not result.sent:
+                raise ProviderBlocked(result.reason)
+            if result.status is None or not 200 <= result.status < 300:
+                detail = _error_message(result.body)
+                raise ProviderError(f"provider returned HTTP {result.status}" +
+                                    (f": {detail}" if detail else ""), status=result.status,
+                                    kind=classify_http(self.dialect, result.status, result.body),
+                                    shape=shape_of(result.body))
+            try:
+                reply = self._parse(result.body)
+            except Exception as e:
+                rej = e if isinstance(e, ReplyRejected) else None
+                usage, suffix = Usage(), "unparsed"
+                if rej is not None and rej.had_reply:
+                    # a model run happened: record what it reported, else the pre-call estimate
+                    # (conservative: a full max_tokens of output), never a free call
+                    if rej.usage_reported:
+                        usage, suffix = rej.usage, f"rejected:{rej.kind}"
+                    elif self.tier != "local":
+                        usage = Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=max_tokens)
+                        suffix = f"rejected:{rej.kind}:estimated"
+                self.ledger.record(tier=self.tier, usage=usage, task_id=task_id,
+                                   purpose=f"{purpose}:{suffix}", destination=self.destination_name,
+                                   model_id=self.model_id, reservation_id=held)
+                held = None
+                if rej is not None:
+                    rej.status = result.status
+                    raise
+                if isinstance(e, ProviderError):
+                    raise
+                raise ProviderError("malformed provider response", status=result.status,
+                                    kind="malformed", shape=shape_of(result.body)) from None
+            if not reply.usage_reported and self.tier != "local":
+                # never record a paid call as free: fall back to a size-based estimate and say so;
+                # hidden reasoning is not in the text, so when it was seen assume the whole limit.
+                # Tool-call arguments are output too, and sizes use the same 3 bytes per token as
+                # the pre-call estimate, so a large tool call is never billed as almost free
+                generated = len(reply.text)
+                if reply.tool_calls:
+                    generated += len(json.dumps(list(reply.tool_calls), ensure_ascii=False, default=str))
+                out = max_tokens if reply.reasoning_seen else min(max_tokens, max(1, math.ceil(generated / 3)))
+                reply.usage = Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=out)
+                purpose = f"{purpose}:estimated"
+            self.ledger.record(tier=self.tier, usage=reply.usage, task_id=task_id, purpose=purpose,
+                               destination=self.destination_name,
+                               model_id=reply.model_id or self.model_id, reservation_id=held)
+            held = None
+        except BaseException:
+            # nothing was recorded against the hold (blocked, unanswered, non-2xx, or an error
+            # before any record): drop it. A crash before this runs leaves the row, which the
+            # dead-pid sweep later charges as an estimated call (fail closed)
+            if held is not None:
+                self.ledger.release(held)
+            raise
         bad = unusable_kind(reply)
         if bad:
             raise ReplyRejected(_UNUSABLE.get(reply.end_reason, "the reply was cut off before any answer"),

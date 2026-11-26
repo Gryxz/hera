@@ -10,12 +10,14 @@ import binascii
 import math
 import re
 from collections import Counter
-from ._common import to_text, unique
+from ._common import clean, to_text, unique
 
 _FORMATS: tuple[tuple[str, re.Pattern], ...] = tuple((n, re.compile(p)) for n, p in (
     ("aws_access_key", r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"),
     ("github_token", r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
     ("slack_token", r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"),
+    ("huggingface_token", r"(?<![A-Za-z0-9_])hf_[A-Za-z]{34,}(?![A-Za-z0-9_])"),
+    ("gitlab_token", r"(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}"),
     ("stripe_key", r"(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
     ("google_api_key", r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}"),
     ("anthropic_key", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}"),
@@ -115,6 +117,5 @@ def scan_secrets(data: bytes) -> list[str]:
     if unescaped != text:
         layers.append(unescaped)
     for layer in layers:
-        found.extend(f"{n} (decoded)" for n in _scan_text(layer.translate(
-            {ord(c): None for c in "​‌‍﻿"})))
+        found.extend(f"{n} (decoded)" for n in _scan_text(clean(layer)))
     return unique(found)

@@ -25,36 +25,48 @@ def estimate_prompt_tokens(body: bytes) -> int:
 class OpenAICompatProvider(BaseProvider):
     """Chat completions. The ``dialect`` (see dialects.py) says how this server differs; without one
     the request is byte-identical to what this adapter sent before dialects existed."""
-    def __init__(self, *args, send_store_false: bool = False, host=None, **kw) -> None:
+    def __init__(self, *args, send_store_false: bool = False, host=None, local_settings=None,
+                 **kw) -> None:
         super().__init__(*args, **kw)
         self.send_store_false = send_store_false
         # a supervised local model host (hera.modelhost.ModelHost); only for the "local" tier
         self.host = host
         if host is not None and self.tier != "local":
             raise ValueError("a model host can only be attached to a provider of tier 'local'")
+        # [local_model] settings (hera.modelhost.HostSettings) for a local provider with no host:
+        # the context limit and the thinking default still apply; only for the "local" tier
+        self.local_settings = local_settings
+        if local_settings is not None and self.tier != "local":
+            raise ValueError("local model settings can only be attached to a provider of tier 'local'")
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int, task_id: str | None = None,
                  purpose: str = "implement", tools: Sequence = (), **options) -> ModelReply:
         """Without a host this is the shared flow. With one: take the lease (one local generation at
         a time), refuse a prompt that would not fit the context cap (nothing is sent, nothing is
         recorded; the prompt estimate plus max_tokens is what must fit), turn thinking off unless the caller chose, and report any host failure as
-        ProviderError so the orchestrator's normal provider-error handling applies."""
-        if self.host is None:
+        ProviderError so the orchestrator's normal provider-error handling applies. Without a host
+        but with ``local_settings``, the thinking default and the context limit still apply."""
+        settings = self.host.settings if self.host is not None else self.local_settings
+        if settings is None:
             return super().complete(messages, max_tokens=max_tokens, task_id=task_id, purpose=purpose,
                                     tools=tools, **options)
         if options.get("chat_template_kwargs") is None:
-            options["chat_template_kwargs"] = {"enable_thinking": self.host.settings.enable_thinking}
+            options["chat_template_kwargs"] = {"enable_thinking": settings.enable_thinking}
         messages = list(messages)
         self._validate(messages)
         # the context holds the prompt AND the reply, so both count against the cap
         estimate = estimate_prompt_tokens(self._build(messages, max_tokens, tools, options)) + max_tokens
-        if estimate > self.host.settings.max_context_tokens:      # cannot fit at any memory level
-            raise ProviderError("the prompt plus max_tokens is larger than the local model's context limit")
+        if estimate > settings.max_context_tokens:                # cannot fit at any memory level
+            raise ProviderError("the prompt plus max_tokens is larger than the local model's context limit",
+                                kind="context_length")
+        if self.host is None:
+            return super().complete(messages, max_tokens=max_tokens, task_id=task_id, purpose=purpose,
+                                    tools=tools, **options)
         try:
             with self.host.lease() as lease:
                 if estimate > lease.context_cap:
                     raise ProviderError("the prompt plus max_tokens does not fit the local model's context cap "
-                                        f"({lease.context_cap} tokens)")
+                                        f"({lease.context_cap} tokens)", kind="context_length")
                 return super().complete(messages, max_tokens=max_tokens, task_id=task_id,
                                         purpose=purpose, tools=tools, **options)
         except HostError as e:

@@ -16,8 +16,10 @@ Filters, in order (each skipped attempt is counted under one reason):
 2. ``fail`` / ``unverified``: anything that is not a ``PASS`` verdict;
 3. ``in_process_only``: a pass whose receipt says some requirement passed on in-process checks
    alone (forgeable); skipped unless ``include_in_process_only`` is true;
-4. ``unlabelled``: the repository class is missing or unknown (default-deny, rule 4); never exported;
-5. ``class_not_allowed``: the class is not in ``allow_classes`` (default: public only).
+4. ``unsandboxed``: a pass whose checks ran with no sandbox, or whose receipt does not name the
+   mechanism (the candidate could have written its own results); never exported;
+5. ``unlabelled``: the repository class is missing or unknown (default-deny, rule 4); never exported;
+6. ``class_not_allowed``: the class is not in ``allow_classes`` (default: public only).
 
 The side of a task is a pure function of its id: ``sha256(salt NUL task_id)`` read as a fraction in
 [0, 1); below ``heldout_fraction`` means held-out. So every trajectory of a task lands on one side.
@@ -55,8 +57,8 @@ MANIFEST_FILE = "manifest.json"
 # The only trajectory fields that may enter a row (README rule 6: a whitelist, never a blacklist).
 ROW_FIELDS = ("task_id", "attempt_id", "attempt_seq", "tier", "provider", "model_id",
               "receipt_id", "verdict", "steps")
-SKIP_REASONS = ("budget_censored", "fail", "unverified", "in_process_only", "unlabelled",
-                "class_not_allowed")
+SKIP_REASONS = ("budget_censored", "fail", "unverified", "in_process_only", "unsandboxed",
+                "unlabelled", "class_not_allowed")
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,9 @@ def collect(conn: sqlite3.Connection, *, allow_classes=(RepoClass.PUBLIC,),
         if facts["in_process_only"] and not include_in_process_only:
             skipped["in_process_only"] += 1
             continue
+        if facts["unsandboxed"] is not False:      # no sandbox, or the receipt does not say: forgeable
+            skipped["unsandboxed"] += 1
+            continue
         cls = _repo_class(conn, t["task_id"], attempt_id)
         if cls is None:
             skipped["unlabelled"] += 1
@@ -198,6 +203,7 @@ def export_dataset(conn: sqlite3.Connection, store, *, allow_classes=(RepoClass.
             "heldout_hash": heldout_hash, "counts": counts,
             "filters": {"outcome": "pass", "allow_classes": [c.value for c in allowed],
                         "include_in_process_only": bool(include_in_process_only),
+                        "sandboxed_only": True,
                         "heldout_fraction": fraction, "salt": salt, "split": "by-task-sha256"}}
     files = {TRAIN_FILE: _jsonl(train), HELDOUT_FILE: _jsonl(held), HELDOUT_TASKS_FILE: heldout_list,
              MANIFEST_FILE: canonical(meta)}

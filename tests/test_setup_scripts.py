@@ -12,6 +12,8 @@ SETUP = ROOT / "scripts" / "setup-mac.sh"
 UPDATE = ROOT / "scripts" / "update-from-bundle.sh"
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="needs bash")  # native Windows has none
+# setup-mac.sh falls back to the real /opt/homebrew/bin/brew, so a "no Homebrew" scenario cannot be staged on a Mac that has it
+needs_no_real_brew = pytest.mark.skipif(os.path.exists("/opt/homebrew/bin/brew"), reason="this machine has Homebrew at the standard path")
 
 
 
@@ -181,6 +183,7 @@ def test_python39_only_suggests_brew(tmp_path):
 
 
 @needs_bash
+@needs_no_real_brew
 def test_python39_without_brew_points_to_python_org(tmp_path):
     env, _ = _env(tmp_path, pythons={"python3": "3 9 arm64"}, brew=False)
     r = _run(env, "--check-only")
@@ -377,6 +380,7 @@ def test_python_missing_without_yes_runs_nothing(tmp_path, mode):
 
 
 @needs_bash
+@needs_no_real_brew
 def test_no_brew_never_installs_homebrew_and_only_opens_the_page(tmp_path):
     env, log = _x_env(tmp_path, pythons={"python3": "3 9 arm64"}, brew=False)
     r = _run(env, "--yes", "--no")
@@ -523,3 +527,15 @@ def test_brew_cannot_be_chosen_by_an_environment_variable(tmp_path):
     env["HERA_SETUP_BREW"] = str(evil / "brew-evil")
     _run(env, "--yes", "--no")
     assert not [c for c in _calls(log) if "EVIL" in c]
+
+
+@needs_bash
+def test_homebrew_python_is_found_by_full_path_when_it_is_not_on_path(tmp_path):
+    """A fresh Terminal has no /opt/homebrew/bin on PATH; a Homebrew Python there must still be used."""
+    env, log = _env(tmp_path, pythons={"python3": "3 9 arm64"})
+    (tmp_path / "homebrew" / "bin").mkdir(parents=True, exist_ok=True)
+    _stub(tmp_path / "homebrew" / "bin" / "python3.12", 'echo "3 12 arm64"\n')   # only reachable by full path
+    bindir = str(tmp_path / "homebrew" / "bin")
+    env["PATH"] = ":".join(p for p in env["PATH"].split(":") if p != bindir)       # a fresh Terminal's PATH
+    r = _run(env, "--check-only")
+    assert "No suitable Python found" not in r.stdout and "Missing: Python" not in r.stdout, r.stdout

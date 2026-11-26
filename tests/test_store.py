@@ -99,7 +99,7 @@ def test_v4_store_migrates_to_v5_and_gets_task_events(tmp_path):
     assert not raw.execute("SELECT name FROM sqlite_master WHERE name='task_events'").fetchall()
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION    # connect() migrates all the way up
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION    # connect() migrates all the way up
     assert [r[1] for r in c.execute("PRAGMA table_info(task_events)")] == [
         "task_id", "seq", "at", "kind", "detail_json"]
     assert c.execute("SELECT text FROM requirements WHERE id='t:R-1'").fetchone()[0] == "x"     # data kept
@@ -128,7 +128,7 @@ def test_v5_store_migrates_to_v6_and_gets_summaries_and_the_checkset_column(tmp_
     assert "summary_hash" not in [r[1] for r in raw.execute("PRAGMA table_info(checksets)")]
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert [r[1] for r in c.execute("PRAGMA table_info(summaries)")] == ["hash", "task_id", "summary_json", "created_at"]
     assert [r[1] for r in c.execute("PRAGMA table_info(summary_decisions)")] == [
         "id", "summary_hash", "decision", "decider", "note", "may_leave_machine", "decided_at"]
@@ -251,7 +251,7 @@ def test_v6_store_with_rows_everywhere_migrates_to_v7_intact(tmp_path):
     assert all(len(rows) == 1 for rows in before.values())
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert {t: _dump(c, t) for t in _V6_ROWS} == before            # all old rows intact
     assert _tables(c) == set(_V6_ROWS) | {"trajectories", "teacher_reviews"} | _V8_TABLES | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
     assert [r[1] for r in c.execute("PRAGMA table_info(trajectories)")] == [
@@ -271,7 +271,7 @@ def test_fresh_store_is_created_at_v7(tmp_path):
     p = tmp_path / "fresh.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert {"trajectories", "teacher_reviews"} <= _tables(raw)
     raw.close()
 
@@ -292,7 +292,7 @@ def test_v7_store_with_rows_everywhere_migrates_to_v8_intact(tmp_path):
     assert all(len(rows) == 1 for rows in before.values())
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert {t: _dump(c, t) for t in _V7_ROWS} == before            # all old rows intact
     assert _tables(c) == set(_V7_ROWS) | _V8_TABLES | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
     assert [r[1] for r in c.execute("PRAGMA table_info(artifacts)")] == [
@@ -311,7 +311,7 @@ def test_fresh_store_is_created_at_v8(tmp_path):
     p = tmp_path / "fresh8.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert _V8_TABLES <= _tables(raw)
     raw.close()
 
@@ -344,7 +344,7 @@ def test_v8_store_with_rows_everywhere_migrates_to_v9_intact(tmp_path):
     assert all(len(rows) == 1 for rows in before.values())
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     after = {t: sorted(tuple(r) for r in c.execute(f"SELECT {','.join(cols[t])} FROM {t}")) for t in _V8_ROWS}
     assert after == before                                         # all old rows intact
     assert c.execute("SELECT subject_hash FROM receipts").fetchone()[0] is None
@@ -365,7 +365,7 @@ def test_fresh_store_is_created_at_v9(tmp_path):
     p = tmp_path / "fresh9.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert _V9_TABLES <= _tables(raw)
     assert "subject_hash" in [r[1] for r in raw.execute("PRAGMA table_info(receipts)")]
     raw.close()
@@ -410,7 +410,7 @@ def test_v9_store_with_rows_everywhere_migrates_to_v10_intact(tmp_path):
     assert all(before[t] for t in tables)                             # every v9 table has a row
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert {t: _dump(c, t) for t in tables} == before                 # all old rows unchanged
     assert _tables(c) == set(_V8_ROWS) | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
     assert all(c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0 for t in _V10_TABLES)
@@ -429,7 +429,7 @@ def test_fresh_store_is_created_at_v10(tmp_path):
     p = tmp_path / "fresh10.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert _V10_TABLES <= _tables(raw)
     raw.close()
 
@@ -440,7 +440,7 @@ def test_a_store_newer_than_v10_is_refused(tmp_path):
     p = tmp_path / "v11.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    raw.execute("PRAGMA user_version=13")
+    raw.execute("PRAGMA user_version=15")
     raw.close()
-    with pytest.raises(RuntimeError, match="schema 13"):
+    with pytest.raises(RuntimeError, match="schema 15"):
         db.connect(p)

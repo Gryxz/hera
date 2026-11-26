@@ -364,7 +364,7 @@ def test_unreported_usage_with_hidden_reasoning_is_billed_the_whole_limit(env, m
 def test_unreported_usage_without_reasoning_keeps_todays_estimate(env, mock):
     mock.json(choices=[{"message": {"content": "x" * 40}}])
     _go(env)
-    assert env.calls()[0]["output_tokens"] == 10
+    assert env.calls()[0]["output_tokens"] == 14    # ceil(40/3): the conservative pre-call rate
 
 
 def test_http_errors_carry_a_kind_and_a_shape_but_no_text(env, mock):
@@ -556,6 +556,7 @@ def test_full_check_fails_a_provider_that_ignores_the_limit_or_cannot_call_tools
         out = capsys.readouterr().out
         assert any(l.strip().startswith("token limit honoured") and "fail" in l and "40 output tokens" in l for l in out.splitlines())
         assert any(l.strip().startswith("tool call round trip") and "fail" in l and "0 call(s)" in l for l in out.splitlines())
+        assert "answered in plain text" in out and "model =" in out      # the hint names the likely cause
         assert len(llm.requests) == 3
     finally:
         llm.close()

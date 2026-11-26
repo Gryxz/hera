@@ -213,7 +213,8 @@ def test_port_8080_on_an_apple_silicon_mac_is_taken_to_be_mlx(home, monkeypatch,
     assert code == 0 and config.load(home / "hera.toml").providers["default"].dialect == "mlx_lm"
     monkeypatch.setattr(setup_wizard, "_port_dialect", original)
     monkeypatch.setattr(compat, "is_apple_silicon", lambda: True)
-    assert setup_wizard._port_dialect(8080, "llamacpp") == "mlx_lm"
+    assert setup_wizard._port_dialect(8080, "llamacpp",
+                                      "/x/python -m mlx_lm.server --model m --port 8080\n") == "mlx_lm"
     assert setup_wizard._port_dialect(11434, "ollama") == "ollama"
     monkeypatch.setattr(compat, "is_apple_silicon", lambda: False)
     assert setup_wizard._port_dialect(8080, "llamacpp") == "llamacpp"
@@ -475,7 +476,7 @@ def test_nothing_on_any_port_names_ollama_and_lm_studio_and_writes_nothing(home,
           (closed_port(), "llama.cpp or MLX", "llamacpp"))
     code, out, err = setup(monkeypatch, capsys, [], Answers(["1"]))
     assert code == 1 and not home.exists()
-    for words in ("Ollama", "ollama serve", "LM Studio", "port 1234", "port 11434", "Nothing was written"):
+    for words in ("Ollama", "ollama serve", "LM Studio", "port 1234", "port 11434", "port 8080", "Nothing was written"):
         assert words in err
 
 
@@ -598,3 +599,39 @@ def test_cloud_is_a_word_after_or_before_any_legal_separator(name):
     for sep in "._:/+-":                                   # every non-alphanumeric character a name may use
         assert setup_wizard.is_cloud_model(f"a{sep}cloud") and setup_wizard.is_cloud_model(f"cloud{sep}a")
     assert not setup_wizard.is_cloud_model("cloudy-7b") and not setup_wizard.is_cloud_model("soundcloud:1b")
+
+
+
+def test_mlx_server_with_several_cached_models_gets_a_pick_the_started_one_note(home, monkeypatch, capsys, stub):
+    s = stub(["mlx-community/Qwen2.5-Coder-7B-Instruct-4bit", "mlx-community/Qwen3.5-9B-OptiQ-4bit"])
+    ports(monkeypatch, (s.port, "llama.cpp or MLX", "llamacpp"))
+    monkeypatch.setattr(setup_wizard, "_port_dialect", lambda port, d: "mlx_lm" if port == s.port else d)
+    monkeypatch.setattr(setup_wizard, "_mlx_started_model", lambda port: None)   # cannot tell which is running
+    code, out, err = setup(monkeypatch, capsys, [], Answers(["1", "2", "", "y"]))   # local, model 2, keep limits
+    assert code == 0, err
+    assert "lists every model in its cache" in out
+    assert config.load(home / "hera.toml").providers["default"].model == "mlx-community/Qwen3.5-9B-OptiQ-4bit"
+
+
+def test_mlx_wizard_defaults_to_the_model_the_running_server_was_started_with(home, monkeypatch, capsys, stub):
+    s = stub(["mlx-community/Qwen2.5-Coder-7B-Instruct-4bit", "mlx-community/Qwen3.5-9B-OptiQ-4bit"])
+    ports(monkeypatch, (s.port, "llama.cpp or MLX", "llamacpp"))
+    monkeypatch.setattr(setup_wizard, "_port_dialect", lambda port, d: "mlx_lm" if port == s.port else d)
+    monkeypatch.setattr(setup_wizard, "_mlx_started_model",
+                        lambda port: "mlx-community/Qwen3.5-9B-OptiQ-4bit" if port == s.port else None)
+    code, out, err = setup(monkeypatch, capsys, [], Answers(["1", "", "", "y"]))   # local, default model
+    assert code == 0, err
+    assert "2) mlx-community/Qwen3.5-9B-OptiQ-4bit  (running)" in out
+    assert config.load(home / "hera.toml").providers["default"].model == "mlx-community/Qwen3.5-9B-OptiQ-4bit"
+
+
+PS = ("/usr/bin/python3 /x/bin/mlx_lm.server --model mlx-community/A-4bit --port 8081\n"
+      "/x/bin/python -m mlx_lm server --model=mlx-community/B-4bit\n"
+      "/usr/bin/other --model nope --port 8080\n")
+
+
+def test_mlx_started_model_reads_the_ps_command_line():
+    assert setup_wizard._mlx_started_model(8081, PS) == "mlx-community/A-4bit"     # --model X --port N
+    assert setup_wizard._mlx_started_model(8080, PS) == "mlx-community/B-4bit"     # --model=X, default port
+    assert setup_wizard._mlx_started_model(9000, PS) is None
+    assert setup_wizard._mlx_started_model(8080, "mlx_lm.server --model 'unclosed\n") is None

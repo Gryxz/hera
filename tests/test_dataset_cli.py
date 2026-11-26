@@ -30,7 +30,7 @@ def _attempt(conn, task, repo, cls):
     conn.execute("INSERT INTO checksets(hash,task_id,runner_cmd,manifest_json,frozen_at) VALUES(?,?,'run','{}',1)",
                  (cs, task))
     conn.execute("INSERT INTO receipts(id,task_id,candidate_commit,checkset_hash,receipt_json,created_at)"
-                 " VALUES(?,?,'c0ffee',?,?,1)", (rid, task, cs, json.dumps({"evidence": {"in_process_only": []}})))
+                 " VALUES(?,?,'c0ffee',?,?,1)", (rid, task, cs, json.dumps({"evidence": {"in_process_only": [], "mechanism": "sandbox-exec"}})))
     conn.execute("INSERT INTO verdicts(receipt_id,verdict,reasons_json) VALUES(?,'PASS','[]')", (rid,))
     conn.execute("INSERT INTO task_events(task_id,seq,at,kind,detail_json) VALUES(?,1,1,'verified',?)",
                  (task, json.dumps({"attempt": 1, "receipt_id": rid, "verdict": "PASS"})))

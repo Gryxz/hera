@@ -121,6 +121,16 @@ def _problem(spec: ProviderSpec, env: Mapping[str, str], tiers) -> str:
     return ""
 
 
+def _local_settings(name: str, spec, attach, config: Config, settings: HostSettings):
+    """[local_model] settings for a local provider with no host, but only when the user set
+    max_context_tokens or enable_thinking: without them the request stays exactly as before."""
+    raw = config.local_model
+    if (name not in attach and spec.tier == "local" and isinstance(raw, dict)
+            and {"max_context_tokens", "enable_thinking"} & set(raw)):
+        return settings
+    return None
+
+
 def build_providers(config: Config, gateway: Gateway, ledger: Ledger,
                     env: Mapping[str, str] = os.environ) -> ProviderSet:
     """Register a destination for every usable provider on ``gateway`` and construct the provider.
@@ -136,11 +146,20 @@ def build_providers(config: Config, gateway: Gateway, ledger: Ledger,
     for name, spec in config.providers.items():
         # "local" is the gateway's reserved name for "never leaves this process"; a provider called
         # that would be refused on every call, which looks like a privacy block. Say so up front.
-        why = ("the name 'local' is reserved; call the provider something else, e.g. 'local-llm'"
-               if name == "local" else _problem(spec, env, config.prices))
+        if name == "local":
+            why = "the name 'local' is reserved; call the provider something else, e.g. 'local-llm'"
+        elif name == "strong" and spec.tier != "strong":
+            # refused outright, so it can neither take the strong role at default prices nor become default
+            why = ("the provider named 'strong' takes the strong role (diagnosis, escalation) and must have "
+                   "tier = \"strong\" so the strong-tier share cap and prices apply")
+        else:
+            why = _problem(spec, env, config.prices)
         if not why:
             try:
-                dest = Destination(name, effective_url(spec), _headers(spec, env), local=spec.local)
+                # a local model may take minutes for one reply; a remote provider keeps the gateway's 60 s
+                timeout = spec.timeout_s if spec.timeout_s is not None else (600 if spec.local else None)
+                dest = Destination(name, effective_url(spec), _headers(spec, env), local=spec.local,
+                                   timeout_s=timeout)
                 gateway.add_destination(dest)
                 args = (name, spec.tier, spec.model, gateway, ledger)
                 dialect = get_dialect(spec.dialect) if spec.dialect else None
@@ -151,6 +170,8 @@ def build_providers(config: Config, gateway: Gateway, ledger: Ledger,
                 else:
                     out[name] = OpenAICompatProvider(*args, send_store_false=spec.send_store_false,
                                                      host=out.host if name in attach else None,
+                                                     local_settings=_local_settings(name, spec, attach,
+                                                                                    config, settings),
                                                      dialect=dialect)
             except ValueError as e:        # these messages come from our own checks and name no key
                 gateway.destinations.pop(name, None)

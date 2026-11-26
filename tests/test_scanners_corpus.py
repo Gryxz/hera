@@ -17,6 +17,7 @@ import random
 import string
 import tarfile
 import uuid
+import unicodedata
 import zipfile
 from hera.privacy.policy import Policy
 from hera.privacy.scanners import BLOCKING, default_scanners
@@ -29,8 +30,10 @@ KNOWN_MISSES = {
     "hex": "hex-encoded text is not decoded (only base64, URL and \\u/\\x escapes are)",
     "gzip_b64": "compressed content is not decompressed, even one layer down",
 }
-DECODED_SECRET_TRANSFORMS = ("base64", "urlenc", "unicode_escape", "zero_width")
-TRANSFORMS = ("plain", "base64", "urlenc", "unicode_escape", "zero_width", "spaced", "leet",
+DECODED_SECRET_TRANSFORMS = ("base64", "urlenc", "unicode_escape", "zero_width", "word_joiner",
+                             "soft_hyphen", "fullwidth")
+TRANSFORMS = ("plain", "base64", "urlenc", "unicode_escape", "zero_width", "word_joiner", "soft_hyphen",
+              "fullwidth", "nfd", "spaced", "leet",
               "reversed", "split_concat", "rot13", "hex", "gzip_b64")
 TERM_ONLY = {"spaced", "leet"}
 
@@ -67,6 +70,11 @@ TRANSFORM_FUNCS = {
     "urlenc": lambda b: "".join(f"%{x:02X}" for x in b).encode(),
     "unicode_escape": lambda b: "".join(f"\\u{ord(c):04x}" for c in _txt(b)).encode(),
     "zero_width": lambda b: "​".join(_txt(b)[i:i + 4] for i in range(0, len(b), 4)).encode("utf-8"),
+    "word_joiner": lambda b: "\u2060".join(_txt(b)[i:i + 4] for i in range(0, len(b), 4)).encode("utf-8"),
+    "soft_hyphen": lambda b: "\u00ad".join(_txt(b)[i:i + 4] for i in range(0, len(b), 4)).encode("utf-8"),
+    "fullwidth": lambda b: "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c
+                                   for c in _txt(b)).encode("utf-8"),
+    "nfd": lambda b: unicodedata.normalize("NFD", b.decode("utf-8", "replace")).encode("utf-8"),
     "spaced": lambda b: " ".join(_txt(b)).encode("latin-1"),
     "leet": lambda b: _txt(b).translate(str.maketrans("oieast", "013457")).encode("latin-1"),
     "reversed": lambda b: b[::-1],
@@ -95,6 +103,8 @@ def secret_formats():
         ("secret:google_api_key", "AIza" + tok(35, B62 + "_-")),
         ("secret:openai_key", "sk-proj-" + tok(40, B62 + "_-")),
         ("secret:anthropic_key", "sk-ant-api03-" + tok(80, B62 + "_-")),
+        ("secret:huggingface_token", "hf_" + tok(34)),
+        ("secret:gitlab_token", "glpat-" + tok(20, B62 + "_-")),
         ("secret:jwt", jwt),
         ("secret:private_key", "-----BEGIN RSA PRIVATE KEY-----\n" + pem_body),
         ("secret:generic_assignment", 'password = "' + tok(14) + '"'),

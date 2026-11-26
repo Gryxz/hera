@@ -97,7 +97,7 @@ def test_v8_db_with_rows_migrates_to_v9_intact(tmp_path, art):
     cols = {t: [r[1] for r in raw.execute(f"PRAGMA table_info({t})")] for t in tables}
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
     assert {t: sorted(tuple(r) for r in conn.execute(f"SELECT {','.join(cols[t])} FROM {t}")) for t in tables} == before
     assert conn.execute("SELECT hash FROM artifacts").fetchone()[0] == h
     assert conn.execute("SELECT count(*) FROM experiments").fetchone()[0] == 0
@@ -115,14 +115,14 @@ def test_v6_db_migrates_through_v9(tmp_path):
                        "DROP TABLE teacher_reviews; DROP TABLE trajectories; PRAGMA user_version=6;")
     conn.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"trajectories", "artifacts", *LEDGER_TABLES} <= names
     conn.close()
 
 
 def test_fresh_db_is_v9(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
     assert [r[1] for r in c.execute("PRAGMA table_info(experiments)")] == [
         "id", "parent", "kind", "target", "code_commit", "config_hash", "base_model_hash", "dataset_hash",
         "heldout_hash", "created"]

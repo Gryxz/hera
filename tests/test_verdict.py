@@ -41,8 +41,10 @@ def test_tamper_conditions():
 
 def test_dispute_pauses_and_flaky_checks_are_excluded():
     assert verdict(receipt(OK, dispute_open=True))[0] is V.ORACLE_DISPUTED
-    flaky_fail = [OK[0], C("v2", ("R-2",), S.FAIL, health=H.FLAKY)]
-    assert verdict(receipt(flaky_fail))[0] is V.PASS
+    flaky_fail = [OK[0], C("v2", ("R-2",), S.FAIL, health=H.FLAKY), C("v3", ("R-2",), S.PASS)]
+    assert verdict(receipt(flaky_fail))[0] is V.PASS              # the flaky failure is excluded
+    only_flaky = [OK[0], C("v2", ("R-2",), S.FAIL, health=H.FLAKY)]
+    assert verdict(receipt(only_flaky))[0] is V.UNVERIFIABLE      # R-2 has no counted check left
     only_invalid = [C("v1", ("R-1",), S.FAIL, health=H.INVALID)]
     assert verdict(receipt(only_invalid))[0] is V.UNVERIFIABLE
 

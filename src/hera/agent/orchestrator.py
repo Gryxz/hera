@@ -364,11 +364,13 @@ def task_checkset_hash(conn: sqlite3.Connection, task_id: str) -> str | None:
 def select_roles(providers: Mapping[str, BaseProvider]) -> dict[str, BaseProvider]:
     """Role -> provider. ``default`` is the provider named so, else the first (by name) of tier
     ``default``; ``default_alt`` only by that name; ``strong`` and ``local`` by name, else the first
-    provider of that tier."""
+    provider of that tier. A provider named ``strong`` takes the strong role only when its tier is
+    ``strong``: the strong-tier share cap and prices go by tier, so a strong role at another tier
+    would skip that cap."""
     names = sorted(providers)
 
     def pick(role: str, tier: str, exclude=()):
-        if role in providers:
+        if role in providers and (role != STRONG or providers[role].tier == tier):
             return providers[role]
         return next((providers[n] for n in names if providers[n].tier == tier and n not in exclude), None)
     roles = {DEFAULT: pick(DEFAULT, "default", exclude=(ALT,)), ALT: providers.get(ALT),

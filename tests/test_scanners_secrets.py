@@ -23,6 +23,8 @@ RANDOM40 = "q7Zk2Xv9Lm4Rt8Wc1Np6Yd3Hs5Bg0Fj" + "Ue4Ka1Ox"
     ("AIza" + "SyTESTFAKE0000aaaabbbbccccddddeeeee", "google_api_key"),
     ("sk-" + "proj-TESTFAKE0000aaaabbbbccccdddd", "openai_key"),
     ("sk-ant-" + "api03-TESTFAKE0000aaaabbbbccccdddd", "anthropic_key"),
+    ("hf_" + "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH", "huggingface_token"),
+    ("glpat-" + "aB3dE5fG7hI9jK1lM3nO", "gitlab_token"),
     ("eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiJ0ZXN0LXVzZXIifQ." + "TESTFAKEsignature0000aaaa", "jwt"),
     ("-----BEGIN RSA PRIVATE KEY-----\nTESTFAKE\n", "private_key"),
     ("-----BEGIN PRIVATE KEY-----", "private_key"),

@@ -45,7 +45,7 @@ def _finite_non_negative(name: str, v) -> float:
 
 PROVIDER_KINDS = ("anthropic", "openai_compat", "grok")
 _PROVIDER_KEYS = frozenset({"kind", "url", "model", "key_env", "tier", "extra_headers", "local",
-                            "send_store_false", "dialect"})
+                            "send_store_false", "dialect", "timeout_s"})
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,7 @@ class ProviderSpec:
     local: bool = False
     send_store_false: bool = False
     dialect: str = ""            # "" = the adapter kind's default dialect (today's behaviour)
+    timeout_s: float | None = None   # one request's total deadline; None = 600 s local, else the gateway's 60 s
 
 
 _RECOVERY_KEYS = ("max_retries", "max_candidates_per_tier", "max_turns", "max_tokens")
@@ -131,10 +132,20 @@ def _provider_spec(name: str, raw) -> ProviderSpec:
             raise ValueError(f"providers.{name}: {e}") from None
         if (family == "anthropic_messages") != (kind == "anthropic"):
             raise ValueError(f"providers.{name}: dialect {dialect!r} does not fit kind {kind!r}")
+    timeout_s = raw.get("timeout_s")
+    if timeout_s is not None:
+        import math
+        from .privacy.gateway import MAX_TIMEOUT_S         # lazy, like the dialect import above
+        if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+                or not math.isfinite(timeout_s) or not 0 < timeout_s <= MAX_TIMEOUT_S):
+            raise ValueError(f"providers.{name}: timeout_s must be a number of seconds above 0 "
+                             f"and at most {MAX_TIMEOUT_S}")
+        timeout_s = float(timeout_s)
     return ProviderSpec(name=name, kind=kind, url=raw.get("url", ""), model=raw.get("model", ""),
                         key_env=raw.get("key_env", ""), tier=raw.get("tier", "default"),
                         extra_headers=dict(headers), local=bool(raw.get("local", False)),
-                        send_store_false=bool(raw.get("send_store_false", False)), dialect=dialect)
+                        send_store_false=bool(raw.get("send_store_false", False)), dialect=dialect,
+                        timeout_s=timeout_s)
 
 
 def load(path: Path) -> Config:
