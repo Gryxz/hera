@@ -41,8 +41,10 @@ if (-not $Ready) {
 if (-not $CheckOnly) {
   $Uid = (& wsl.exe -d Ubuntu --exec id -u 2>$null | Out-String).Trim()
   if ($Uid -eq '0') { Write-Host "Ubuntu has no user yet. Open Ubuntu from the Start menu once and pick a username, then double-click again."; exit 1 }
-  & wsl.exe -d Ubuntu --cd $Root --exec bash -c 'if [ -d ~/hera ]; then exit 3; fi; cp -r . ~/hera'
-  if ($LASTEXITCODE -eq 3) { Write-Host "~/hera already exists in Ubuntu, so it was NOT copied over. To update it, run scripts/update-from-bundle.sh, or delete ~/hera in Ubuntu and run this again." }
+  & wsl.exe -d Ubuntu --cd $Root --exec bash -c 'if [ -d ~/hera/.git ]; then exit 4; fi; if [ -d ~/hera ]; then exit 3; fi; cp -r . ~/hera'
+  # Exit 4 = ~/hera is a git clone (update-from-bundle.sh works there); exit 3 = an unzipped copy (no git).
+  if ($LASTEXITCODE -eq 4) { Write-Host "~/hera already exists in Ubuntu (a git clone), so it was NOT copied over. To update it, run scripts/update-from-bundle.sh inside it." }
+  elseif ($LASTEXITCODE -eq 3) { Write-Host "~/hera already exists in Ubuntu, so it was NOT copied over. To use this newer copy instead, in Ubuntu run: mv ~/hera ~/hera.old   then run this again." }
   elseif ($LASTEXITCODE -ne 0) { Write-Host "Could not copy HERA into Ubuntu (exit $LASTEXITCODE)."; exit 1 }
 } else {
   Write-Host "Check only: WSL2 + Ubuntu are ready. Would copy $Root to ~/hera (if absent)."

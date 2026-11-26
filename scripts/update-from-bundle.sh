@@ -11,11 +11,13 @@ case "${1:-}" in
   ""|--help|-h) echo "Usage: ./scripts/update-from-bundle.sh <path-to-bundle-file>"; [ -n "${1:-}" ] && exit 0; exit 2 ;;
 esac
 B="$1"
+# Check and resolve the path before moving into the repo, so a relative path works.
+[ -f "$B" ] || fail "Bundle file not found: $B" "ls ~/Downloads/*.bundle   (then run this script again with the right name)"
+B="$(cd "$(dirname "$B")" && pwd)/$(basename "$B")"
 cd "$REPO"
 
-[ -f "$B" ] || fail "Bundle file not found: $B" "ls ~/Downloads/*.bundle   (then run this script again with the right name)"
 if ! git bundle verify "$B" >/dev/null 2>&1; then
-  fail "The bundle file is damaged or not for this project." "download the bundle again, then run: ./scripts/update-from-bundle.sh $B"
+  fail "The bundle file is damaged or not for this project." "download the bundle again, then run: ./scripts/update-from-bundle.sh \"$B\""
 fi
 ok "Bundle file is valid"
 

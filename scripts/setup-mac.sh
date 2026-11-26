@@ -14,14 +14,16 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Homebrew is only used if it is already there: on PATH, or at its standard Apple Silicon place.
-# No environment variable can choose which program runs the install.
-BREW="$(command -v brew 2>/dev/null || true)"; [ -n "$BREW" ] || BREW=/opt/homebrew/bin/brew
+# No environment variable can choose which program runs the install. An Intel Homebrew under /usr/local
+# (common on a Mac moved over from an Intel one) is ignored: it cannot install an Apple Silicon Python.
+BREW="$(command -v brew 2>/dev/null || true)"
+case "$BREW" in ""|/usr/local/*) BREW=/opt/homebrew/bin/brew ;; esac
 BREW_PY="${HERA_SETUP_BREW_PREFIX:-/opt/homebrew}/bin/python3"
 case "${SHELL:-}" in */bash) RCFILE="$HOME/.bash_profile" ;; *) RCFILE="$HOME/.zshrc" ;; esac
 MARK="# added by HERA setup"
 PY_ORG_PAGE="https://www.python.org/downloads/macos/"
 
-CHECK_ONLY=0; NO_INSTALL=0; DEV=0; REBUILD=0; YES=0; ALIAS_MODE=ask
+CHECK_ONLY=0; NO_INSTALL=0; REBUILD=0; YES=0; ALIAS_MODE=ask
 INSTALL_CMD=()
 
 usage() {
@@ -33,8 +35,9 @@ for a cross, the exact command that fixes it.
 
   --check-only   dry run: check the Mac, show what is missing and the exact install command;
                  changes nothing (and runs `hera doctor` if already set up)
-  --no-install   never install anything; print the fix instead
-  --dev          also install the developer/test tools
+  --no-install   never install Xcode tools or Python; print the fix instead
+                 (HERA itself is still installed into .venv; use --check-only to change nothing)
+  --dev          accepted for older notes; the test tools (pytest) are now always installed
   --rebuild      delete and rebuild .venv if it was made with the wrong Python
   --yes          yes to installing what is missing and to the `hera` shortcut in ~/.zshrc
   --no           do not add the shortcut, do not ask
@@ -46,7 +49,7 @@ for arg in "$@"; do
   case "$arg" in
     --check-only) CHECK_ONLY=1 ;;
     --no-install) NO_INSTALL=1 ;;
-    --dev) DEV=1 ;;
+    --dev) ;;  # pytest is always installed now
     --rebuild) REBUILD=1 ;;
     --yes) YES=1; ALIAS_MODE=yes ;;
     --no) ALIAS_MODE=no ;;
@@ -124,7 +127,10 @@ py_info() { "$1" -c 'import platform,sys;print(sys.version_info[0],sys.version_i
 find_python() {
   PY=""; PYV=""; saw_old=""; saw_intel=""
   local cand p info maj mnr mach
-  for cand in python3.13 python3.12 python3.11 "$BREW_PY" python3; do
+  # Homebrew's own interpreters are tried by full path too: a fresh Terminal often has no
+  # /opt/homebrew/bin on PATH yet, and `command -v python3.12` would then miss a Python that is there.
+  local BPFX="${HERA_SETUP_BREW_PREFIX:-/opt/homebrew}"
+  for cand in python3.13 python3.12 python3.11 "$BPFX/bin/python3.13" "$BPFX/bin/python3.12" "$BPFX/bin/python3.11" "$BREW_PY" python3; do
     p="$(command -v "$cand" 2>/dev/null || true)"; [ -n "$p" ] || continue
     info="$(py_info "$p")"; [ -n "$info" ] || continue
     set -- $info; maj="$1"; mnr="$2"; mach="$3"
@@ -187,7 +193,8 @@ fi
 if [ ! -x "$VENV/bin/python" ]; then
   "$PY" -m venv "$VENV" || fail "Could not create the .venv folder." "$PY -m venv $VENV"
 fi
-target="$REPO"; [ "$DEV" = 1 ] && target="$REPO[dev]"
+# pytest is always installed: native checks run with HERA's own Python, so without it no check can run.
+target="$REPO[dev]"
 echo "Installing HERA (this can take a few minutes)..."
 PIPLOG="$(mktemp "${TMPDIR:-/tmp}/hera-pip.XXXXXX")"
 if ! "$VENV/bin/python" -m pip install -q -e "$target" >/dev/null 2>"$PIPLOG"; then
@@ -206,26 +213,7 @@ else
   ok "HERA home created ($HHOME)"
 fi
 
-# f) doctor
-echo; echo "${B}hera doctor${N}"
-set +e; "$VENV/bin/hera" doctor; rc=$?; set -e
-
-# f2) the settings wizard, only when someone is there to answer and there are no settings yet
-if [ ! -f "$HHOME/hera.toml" ] && "$VENV/bin/hera" setup --help >/dev/null 2>&1; then
-  if [ -t 0 ]; then
-    echo; echo "${B}hera setup${N}"
-    "$VENV/bin/hera" setup || fail "hera setup did not finish." "$VENV/bin/hera setup"
-  else
-    echo "Next: choose your AI settings with   $VENV/bin/hera setup"
-  fi
-fi
-
-# g) next steps and optional alias
-echo
-echo "+-------------------------------------------------------------+"
-echo "| Next: run HERA with   $VENV/bin/hera <command>"
-echo "|       for example     $VENV/bin/hera status"
-echo "+-------------------------------------------------------------+"
+# shortcut offer, before the doctor run so the doctor already sees the new shortcut
 # the path is already limited to a safe character set (a0); escaping as well is belt and braces
 vq="$(printf '%s' "$VENV/bin/hera" | sed 's/[\\"$`]/\\&/g')"
 # inner single quotes survive into the alias expansion, so a folder name with spaces is not word-split
@@ -247,4 +235,27 @@ else
     ok "shortcut added; open a new Terminal window and type: hera status"
   fi
 fi
+
+# f) doctor
+echo; echo "${B}hera doctor${N}"
+set +e; "$VENV/bin/hera" doctor; rc=$?; set -e
+
+# f2) the settings wizard, only when someone is there to answer and there are no settings yet
+if [ ! -f "$HHOME/hera.toml" ] && "$VENV/bin/hera" setup --help >/dev/null 2>&1; then
+  if [ -t 0 ]; then
+    echo; echo "${B}hera setup${N}"
+    # the wizard writes nothing when no model server answers yet; that is not a failed install
+    set +e; "$VENV/bin/hera" setup; src=$?; set -e
+    [ "$src" -eq 0 ] || echo "Next: start your model server (Ollama, LM Studio or mlx_lm), then run   $VENV/bin/hera setup"
+  else
+    echo "Next: choose your AI settings with   $VENV/bin/hera setup"
+  fi
+fi
+
+# g) next steps
+echo
+echo "+-------------------------------------------------------------+"
+echo "| Next: run HERA with   $VENV/bin/hera <command>"
+echo "|       for example     $VENV/bin/hera status"
+echo "+-------------------------------------------------------------+"
 exit "$rc"

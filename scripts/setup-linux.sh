@@ -28,7 +28,7 @@ WSL_CONF="${HERA_SETUP_TEST_WSL_CONF:-/etc/wsl.conf}"
 DOCTOR_BWRAP_MSG="bubblewrap is installed but cannot start (unprivileged user namespaces are probably blocked, or this is a restricted container)"
 DOCTOR_BWRAP_FIX="Ubuntu 24.04+ blocks the sandbox by default. To allow it, an administrator can run \`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\`; this weakens a system protection, so decide first (see docs/TROUBLESHOOTING.md). Debian: \`sudo sysctl -w kernel.unprivileged_userns_clone=1\`"
 
-CHECK_ONLY=0; NO_INSTALL=0; DEV=0; YES=0; ALIAS_MODE=ask
+CHECK_ONLY=0; NO_INSTALL=0; YES=0; ALIAS_MODE=ask
 
 usage() {
   cat <<'USAGE'
@@ -44,8 +44,11 @@ and asks once before running them (default: no). It installs nothing else, ever.
   --no-install   never install system packages; print the fix instead
   --yes          yes to the package install and to the `hera` shortcut in ~/.bashrc
   --no           do not add the shortcut, do not ask
-  --dev          also install the developer/test tools into .venv
+  --dev          accepted for older notes; the test tools (pytest) are now always installed
   --help         show this text
+
+RHEL clones (Rocky, Alma, CentOS Stream) and Amazon Linux also use dnf; there setup installs python3
+only on version 10 or newer, because older ones ship Python 3.9.
 
 --check-only exits 0 when everything is present or setup itself can install what is missing
 (Debian/Ubuntu, Fedora), and 1 otherwise (for example: another distro with tools missing).
@@ -58,7 +61,7 @@ for arg in "$@"; do
     --no-install) NO_INSTALL=1 ;;
     --yes) YES=1; ALIAS_MODE=yes ;;
     --no) ALIAS_MODE=no ;;
-    --dev) DEV=1 ;;
+    --dev) ;;  # pytest is always installed now
     --help|-h) usage; exit 0 ;;
     *) echo "Unknown option: $arg"; usage; exit 2 ;;
   esac
@@ -93,8 +96,13 @@ if grep -qiE 'microsoft|wsl' "$KERNEL_OSRELEASE" 2>/dev/null; then
   for prefix in "/mnt/" "${mroot%/}/"; do
     case "$here/" in
       "$prefix"*) echo "! WSL2: the HERA folder is on a Windows drive ($here). It would be slow and its file permissions would not work."
-                  fail "HERA must live inside the Linux home folder, not under $prefix." \
-                       "cp -r \"$here\" ~/hera && cd ~/hera && ./scripts/setup-linux.sh" ;;
+                  copy="cp -r \"$here\" ~/hera && cd ~/hera && ./scripts/setup-linux.sh"
+                  # cp -r into an existing folder would nest the copy at ~/hera/hera; move the old one aside first
+                  if [ -e "$HOME/hera" ] || [ -L "$HOME/hera" ]; then
+                    echo "! ~/hera already exists (an older copy?). Setup leaves it alone; the Fix moves it aside, nothing is deleted."
+                    copy="mv ~/hera ~/hera.old-\$(date +%Y%m%d-%H%M%S) && $copy"
+                  fi
+                  fail "HERA must live inside the Linux home folder, not under $prefix." "$copy" ;;
     esac
   done
   ok "WSL2, HERA folder is inside Linux ($here)"
@@ -103,6 +111,7 @@ fi
 # c) which package manager (read the file as text; it is never executed)
 osr_field() { sed -n "s/^$1=//p" "$OS_RELEASE" 2>/dev/null | head -n1 | tr -d "\"'\`\$" | tr -d '[:cntrl:]' || true; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+is_yes() { case "$(lower "$1")" in y|yes) return 0 ;; esac; return 1; }  # one rule for every prompt
 os_id="$(lower "$(osr_field ID)")"; os_like="$(lower "$(osr_field ID_LIKE)")"; os_name="$(osr_field PRETTY_NAME)"
 PM=other
 read -r -a os_words <<< "$os_id $os_like" || true
@@ -114,6 +123,14 @@ for w in ${os_words[@]+"${os_words[@]}"}; do
 done
 if [ "$PM" = apt ] && ! have apt-get; then PM=other; fi
 if [ "$PM" = dnf ] && ! have dnf; then PM=other; fi
+# dnf also runs RHEL and its clones (Rocky, Alma, CentOS Stream) and Amazon Linux, whose python3 package is
+# 3.9 before version 10. Installing it would only end in "too old", so that case stops before any install.
+dnf_python_new_enough() {
+  local v; v="$(osr_field VERSION_ID)"; v="${v%%.*}"
+  case "$v" in *[!0-9]*) return 1 ;; esac
+  if [ "$os_id" = fedora ]; then [ -z "$v" ] || [ "$v" -ge 37 ]; return; fi
+  [ "$os_id" != amzn ] && [ -n "$v" ] && [ "$v" -ge 10 ]
+}
 case "$PM" in
   apt) ALLOW=("${APT_PKGS[@]}"); ok "Linux: ${os_name:-$os_id} (packages via apt)" ;;
   dnf) ALLOW=("${DNF_PKGS[@]}"); ok "Linux: ${os_name:-$os_id} (packages via dnf)" ;;
@@ -161,6 +178,11 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
     fail "Some tools HERA needs are missing, and this Linux is not one setup installs on." \
          "install these with your system's package manager: python3 (3.11 or newer, with its venv module), git, bubblewrap; then run this script again"
   fi
+  if [ "$PM" = dnf ] && [[ " ${MISSING[*]} " == *" python3 "* ]] && ! dnf_python_new_enough; then
+    [ "$CHECK_ONLY" = 1 ] && echo "(check only: nothing was installed or changed)"
+    fail "python3 is missing, and the python3 package of ${os_name:-$os_id} is older than 3.11, or setup cannot tell its version (HERA needs 3.11 or newer), so setup installs nothing." \
+         "use Rocky, Alma, RHEL or CentOS Stream 10 or newer, a current Fedora, or Ubuntu 24.04 or newer; or install Python 3.11 or newer as python3 yourself; then run this script again"
+  fi
   SUDO=()
   NEED_ROOT=0
   if [ "$UID_NOW" != 0 ]; then
@@ -194,7 +216,7 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
     answer=yes
   elif [ -t 0 ]; then
     read -r -p "Install these now? [y/N] " ans || ans=""
-    case "$ans" in y|Y|yes|YES|Yes) answer=yes ;; esac
+    if is_yes "$ans"; then answer=yes; fi
   else
     echo "(no terminal to ask in, so nothing is installed; add --yes to agree in advance)"
   fi
@@ -231,7 +253,8 @@ if [ -x "$VENV/bin/python" ]; then
 else
   python3 -m venv "$VENV" || fail "Could not create the .venv folder." "python3 -m venv \"$VENV\""
 fi
-target="$REPO"; [ "$DEV" = 1 ] && target="$REPO[dev]"
+# pytest is always installed: native checks run with HERA's own Python, so without it no check can run.
+target="$REPO[dev]"
 echo "Installing HERA (this can take a few minutes)..."
 PIPLOG="$(mktemp "${TMPDIR:-/tmp}/hera-pip.XXXXXX")"
 if ! "$VENV/bin/python" -m pip install -q -e "$target" >/dev/null 2>"$PIPLOG"; then
@@ -249,6 +272,28 @@ else
   ok "HERA home created ($HHOME)"
 fi
 
+# shortcut offer, before the doctor run so the doctor already sees the new shortcut
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }  # single-quote for the shell
+# wrapped in double quotes so the single quotes survive into the alias expansion (no word-splitting at spaces)
+line="alias hera=\"$(sq "$VENV/bin/hera")\"  $MARK"
+if [ -f "$RCFILE" ] && grep -qF "$MARK" "$RCFILE"; then
+  ok "shortcut 'hera' already in $RCFILE"
+else
+  want=0
+  case "$ALIAS_MODE" in
+    yes) want=1 ;;
+    no) want=0 ;;
+    ask) if [ -t 0 ]; then read -r -p "Add a 'hera' shortcut to $RCFILE so you can just type hera? [y/N] " ans || ans=""
+           if is_yes "$ans"; then want=1; fi
+         fi ;;
+  esac
+  if [ "$want" = 1 ]; then
+    if [ -s "$RCFILE" ] && [ -n "$(tail -c1 "$RCFILE")" ]; then printf '\n' >> "$RCFILE"; fi
+    printf '%s\n' "$line" >> "$RCFILE"
+    ok "shortcut added; open a new terminal window and type: hera status"
+  fi
+fi
+
 # h) doctor
 echo; echo "${B}hera doctor${N}"
 set +e; "$VENV/bin/hera" doctor; rc=$?; set -e
@@ -263,30 +308,10 @@ if [ ! -f "$HHOME/hera.toml" ] && "$VENV/bin/hera" setup --help >/dev/null 2>&1;
   fi
 fi
 
-# j) next steps and optional shortcut
+# j) next steps
 echo
 echo "+-------------------------------------------------------------+"
 echo "| Next: run HERA with   $VENV/bin/hera <command>"
 echo "|       for example     $VENV/bin/hera status"
 echo "+-------------------------------------------------------------+"
-sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }  # single-quote for the shell
-# wrapped in double quotes so the single quotes survive into the alias expansion (no word-splitting at spaces)
-line="alias hera=\"$(sq "$VENV/bin/hera")\"  $MARK"
-if [ -f "$RCFILE" ] && grep -qF "$MARK" "$RCFILE"; then
-  ok "shortcut 'hera' already in $RCFILE"
-else
-  want=0
-  case "$ALIAS_MODE" in
-    yes) want=1 ;;
-    no) want=0 ;;
-    ask) if [ -t 0 ]; then read -r -p "Add a 'hera' shortcut to $RCFILE so you can just type hera? [y/N] " ans || ans=""
-           case "$ans" in y|Y|yes|YES) want=1 ;; esac
-         fi ;;
-  esac
-  if [ "$want" = 1 ]; then
-    if [ -s "$RCFILE" ] && [ -n "$(tail -c1 "$RCFILE")" ]; then printf '\n' >> "$RCFILE"; fi
-    printf '%s\n' "$line" >> "$RCFILE"
-    ok "shortcut added; open a new terminal window and type: hera status"
-  fi
-fi
 exit "$rc"
