@@ -219,7 +219,7 @@ response, raw, URL-encoded or JSON-escaped, is replaced by `[removed]` before th
   appended as separate elements. No shell, no substitution, no globbing, no environment variables (a pack
   cannot set any, so a command pack never has a key). Model arguments may start with `-` (they are
   options to a tool the model could already run with `run_command`).
-- `readable_paths`: absolute, normalised, existing, no symlink (`realpath` equals the path), not `/`, not
+- `readable_paths`: absolute, normalised, existing, no symlink (`realpath` equals the path, in the disk's own letter case (macOS)), not `/`, not
   the home directory or an ancestor, neither inside nor containing `HERA_HOME` (hidden checks are there;
   rule 6); checked at import and before every call; passed as the sandbox's `read_only`.
 - Output is labelled like `run_command` output (the repository's class), except that a pack with

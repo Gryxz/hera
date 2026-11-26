@@ -1,6 +1,8 @@
 # Inference interface (INF.0)
 
-Spec for INF.1–INF.4 and the parts W4.8, INF.5 and DEC.4 rely on. Nothing here is built yet. Sources:
+Spec for INF.1–INF.4 and the parts W4.8, INF.5 and DEC.4 rely on. Built so far: `src/hera/inference/__init__.py`,
+`src/hera/inference/router.py`, `src/hera/inference/adapters/{command,llamacpp,openai}.py` and
+`src/hera/artifacts/outputs.py`. Sources:
 `HERA-architecture-evolution.md` §4.4–4.5, §4.8, §8.2 and coordinator review (ARCH); `R3-inference-backends.md`
 §7, §9 (R3); `docs/ARTIFACTS.md` §6–9; `docs/DHCA-v2.md` §5. Section 11 lists choices the sources did not fix.
 

@@ -80,8 +80,13 @@ at REAL NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, prev_hash TEXT
 this_hash TEXT NOT NULL`. `type` is one of `created`, `started`, `metric`, `checkpoint`, `linked`,
 `contribution`, `evaluation`, `decision`, `finished`, `failed`, `censored`, `note`. A `metric`
 payload is `{"step":int,"name":str,"value":number}` (the training history). **Decision (W2.0):**
-`payload_json` is at most 4 KiB and holds only identifiers, numbers and short names, never task
-text, file contents or paths. Triggers `experiment_events_no_update` / `_no_delete`.
+a free event's `payload_json` (`started`, `metric`, `checkpoint`, `finished`, `failed`, `censored`,
+`note`) is at most 4 KiB and holds only identifiers, numbers and short names, never task text, file
+contents or paths. A row event (`created`, `linked`, `contribution`, `evaluation`, `decision`)
+carries its stored row, so a decision citing many evaluations can be larger: its cap is 1 MiB
+(schema v14, which rebuilt the table keeping every `seq` and hash). Both caps are enforced by
+`hera.experiments.store` and by the table's CHECK. Triggers `experiment_events_no_update` /
+`_no_delete` / `_no_replace`.
 
 **`experiment_artifacts`** — input and output links. `experiment_id` (FK), `role` (`input` or
 `output`), `name` (short: `adapter`, `checkpoint`, `train-split`, `heldout`, `rules`, `prompt`,
@@ -246,6 +251,9 @@ experiment id, then follows, up to depth 64:
 - a hash no experiment produced is a root (an imported base model, a hand-written config).
 It returns a tree of nodes (experiment rows, artifact hashes with kind and label) that ends at
 base model, dataset, config and commit, plus the decisions for each experiment's target.
+`hera exp lineage` shows each experiment in full only once per tree: a later mention of the same
+experiment prints as `(shown above)` in text, and as `{"experiment": ..., "seen": true}` in `--json`
+output, so a long chain that shares producers stays small.
 
 ## 9. CLI (W2.4)
 

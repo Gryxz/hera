@@ -46,8 +46,10 @@ States: `evicted`, `starting`, `ready`, `failed`, `no_room`.
 
 - `[local_model].command` or `[local_model].runtime` set: `build_providers` builds one `ModelHost` and attaches it to every
   provider of tier `local`, kind `openai_compat`, whose URL is exactly `http://127.0.0.1:<port>` (scheme
-  http, host literally `127.0.0.1`, the same port). A local provider pointing at that port without a
-  command is unchanged. A command with no matching provider is reported in `built.absent` (key
+  http, host literally `127.0.0.1`, the same port). A provider of tier `local` with no host still gets
+  `max_context_tokens` and `enable_thinking` when `[local_model]` sets either one: a prompt plus `max_tokens`
+  over the limit is refused with nothing sent or recorded, and `chat_template_kwargs: {"enable_thinking":
+  <setting>}` is sent unless the caller passed its own. Without either key such a provider is unchanged. A command with no matching provider is reported in `built.absent` (key
   `[local_model].command`) and by `hera providers list`.
 - A provider with a host takes a lease around each `complete()`, refuses (`ProviderError`, nothing sent,
   nothing recorded) a request whose estimated prompt tokens (request bytes / 3, which over-counts)
@@ -185,6 +187,13 @@ Ollama is usually a daemon (the desktop app, systemd) that manages its own model
    owner vouches for it. Repository text sent to it skips the privacy gate like any local destination, so only
    point it at software you trust. A lease only confirms that the endpoint answers; eviction before a sandbox job
    is a no-op, so its memory is **not** freed for the job.
+
+   For `runtime = "external"` the model is taken to be loaded already: free memory is read with the server's
+   weights already used, so `fixed_overhead_gb` is not subtracted from it a second time. `host_memory_limit_gb`
+   still bounds the whole model, and the context cache (`kv_kb_per_token` x tokens) must still fit in free memory
+   minus `reserve_gb`. A server that loads lazily (for example an Ollama whose model is not loaded yet) can use
+   more memory than this check assumes, and HERA cannot enforce memory for external endpoints anyway (see the
+   ports table above).
 
 If the dedicated Ollama is configured on a port that an Ollama daemon already holds, the start is refused with a hint
 to use `external`.
@@ -353,7 +362,8 @@ Nothing below has been run by the author. Run exactly these two commands on each
 full output (they print no prompts or replies) plus, if `check` fails, the last 30 lines of
 `<HERA_HOME>/logs/modelhost.log` (server output; read it before pasting).
 
-- **Mac, MLX.** Install `mlx-lm` in the Python HERA uses and make `mlx_lm.server` available on `PATH`. In
+- **Mac, MLX.** Make `mlx_lm.server` (it comes with the `mlx-lm` package) available on `PATH`: that executable on
+  `PATH` is what HERA detects and launches; `mlx-lm` need not be installed in HERA's own Python. In
   `hera.toml`: `[local_model]` with `runtime = "mlx"`, `model = "<absolute path of the downloaded MLX model folder>"` (add it first: `hera model add <that folder>`), `model_format = "mlx"`
   and a local provider as in the example. Then:
   `hera host runtimes` then `hera host check`.

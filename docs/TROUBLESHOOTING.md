@@ -72,10 +72,15 @@ You can pick the place: `hera doctor --report ~/Documents`.
 |---|---|---|
 | WARN `Node.js not found` or `too old` | Only needed for JavaScript/TypeScript checks. | Install Node.js 22.6+ from nodejs.org, or ignore. |
 
+### `pytest`
+| What you see | What it means | What to do |
+|---|---|---|
+| WARN `pytest is not importable in HERA's Python` | Native pytest checks (the default check adapter) run with HERA's own Python, so no pytest check can run. | Run the command on the `Fix:` line (`<HERA's python> -m pip install 'pytest>=8'`), or run the setup script again: it always installs pytest now. |
+
 ### `fs:HERA_HOME` and `fs:current directory`
 | What you see | What it means | What to do |
 |---|---|---|
-| WARN `case-insensitive file system` | Normal on a Mac. HERA handles it. | Nothing. |
+| WARN `case-insensitive file system` | Linux only: put the folders on a case-sensitive file system. On a Mac this is the default and shows as OK. | Nothing on a Mac. |
 | WARN `Windows drive mounted in WSL2` | Files are on the slow Windows side. | Move them under `~` inside Ubuntu. |
 | WARN `could not test` | HERA cannot write there. | Check you own that folder. |
 
@@ -111,7 +116,7 @@ parameters, 16 GB about 8-9B (like the default Qwen 9B 4-bit), 32 GB about 14B, 
 |---|---|---|
 | WARN `no hera.toml` | No settings file yet. | Copy `config/hera.example.toml` to the path shown and fill in `[providers.<name>]`. |
 | WARN `no key set: default ($ANTHROPIC_API_KEY)` | The key is not in this Terminal window. | `export ANTHROPIC_API_KEY=<your key>` (the exact name is in the line). |
-| WARN `could not be read` | `hera.toml` has a typing mistake. | Compare it with `config/hera.example.toml`. |
+| FAIL `hera.toml could not be read` | `hera.toml` has a typing mistake. The line names where (a line and column, or the setting's key path); the setting's value is never shown. | Fix `hera.toml` at that place (compare it with `config/hera.example.toml`); `hera host status` prints the full reason. |
 
 Never paste a key into a chat, an email or any file. Type or paste it only into Terminal.
 
@@ -120,10 +125,13 @@ Never paste a key into a chat, an email or any file. Type or paste it only into 
 |---|---|---|
 | WARN/OK `no local model is set up` | Fine if you only use cloud models. On an Apple Silicon Mac it is part of the plan. | See docs/MODELHOST.md, "First real runs". |
 | FAIL `program ... was not found` | The runtime (for example `mlx_lm.server`) is not installed. | Run the install command shown (MLX: `pip install mlx-lm` in HERA's environment). |
-| WARN `not downloaded yet` | The model will download on first start (several GB). | Run the download command shown once, with internet. |
+| FAIL `hera.toml could not be read` | Same as under `provider`: a typing mistake, named by line/column or key. | Fix `hera.toml` at that place; `hera host status` prints the full reason. |
+| FAIL `the host will refuse the model` | The model is a repo id, or a local file or folder not listed in `models.lock`. The host only starts models you added. | Download it once, with internet: `hf download <repo id> --local-dir ~/models/<name>`, then `hera model add ~/models/<name>`, then set `model = ` to that absolute path under `[local_model]`. |
 | FAIL `model file ... was not found` | The model path in `hera.toml` is wrong. | Correct `model = ...` under `[local_model]`. |
 
-`hera doctor` never starts the model. To test it really works: `hera host check`.
+`hera doctor` never starts the model. To test it really works: `hera host check`. If setup wrote no `[local_model]`
+section, test the local provider with `hera providers check <name>`; `hera host check` applies only once
+`[local_model]` is configured.
 
 ## Setup problems
 

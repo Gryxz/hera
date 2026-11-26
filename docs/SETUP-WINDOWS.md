@@ -2,7 +2,7 @@
 
 **Never run for real:** the Windows path has never been run on a real Windows PC by the authors. The script was
 written from Microsoft's documentation and checked only with text tests and stand-ins. Your first run is the first
-real one. If anything looks wrong, send the output and, from inside Ubuntu, `hera doctor --report`.
+real one. If anything looks wrong, send the output and, from inside Ubuntu, `~/hera/.venv/bin/hera doctor --report`.
 
 HERA cannot run tasks on plain Windows (it has no sandbox there). Setup therefore turns on **WSL2**, a real Linux
 (Ubuntu) inside Windows, and installs HERA in it. Needs Windows 10 build 19041 or newer, or Windows 11
@@ -34,13 +34,13 @@ said yes, you can type just `hera`.
 ## 3. Your model server and WSL2
 
 This is the one thing that trips people up. If **Ollama or LM Studio runs on Windows**, it listens on Windows's
-`127.0.0.1`. Inside WSL2 (Ubuntu), `127.0.0.1` is **Ubuntu itself**, not Windows. So `hera setup` inside Ubuntu
-finds no model server, and `hera providers check` fails. HERA only talks to `127.0.0.1` by design, so there are
+`127.0.0.1`. Inside WSL2 (Ubuntu), `127.0.0.1` is **Ubuntu itself**, not Windows. So `~/hera/.venv/bin/hera setup` inside Ubuntu
+finds no model server, and `~/hera/.venv/bin/hera providers check` fails. HERA only talks to `127.0.0.1` by design, so there are
 two ways to fix it:
 
 **Option A (recommended): run Ollama inside Ubuntu.** In Ubuntu, follow Ollama's official Linux instructions at
 https://ollama.com/download (HERA's setup never installs it for you). Then `ollama pull <model>`, and run
-`hera setup`. The model runs on the CPU unless your GPU is set up for WSL2, so it may be slow.
+`~/hera/.venv/bin/hera setup`. The model runs on the CPU unless your GPU is set up for WSL2, so it may be slow.
 GPU support in WSL2 is something we have not confirmed; check Ollama's and Microsoft's pages.
 
 **Option B: turn on Windows 11 "mirrored" networking**, so Ubuntu and Windows share `127.0.0.1`.
@@ -54,7 +54,7 @@ Microsoft's networking page says this needs **Windows 11 22H2 or newer**.
    networkingMode=mirrored
    ```
 3. In a Windows Command Prompt run `wsl --shutdown`, then open Ubuntu again.
-4. Start your model server on Windows. Run `hera setup` inside Ubuntu.
+4. Start your model server on Windows. Run `~/hera/.venv/bin/hera setup` inside Ubuntu.
 
 Microsoft's page says Linux can then reach Windows servers at `127.0.0.1`. Not confirmed from Microsoft's docs:
 whether Ollama or LM Studio must also be set to listen on `127.0.0.1` specifically (their defaults are expected

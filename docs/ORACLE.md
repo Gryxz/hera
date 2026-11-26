@@ -157,7 +157,7 @@ the JSON output, next to `summary`).
    that did not pass at base are ignored (`baseline_not_passing`). With no pre-existing tests the
    receipt says so. If the baseline run itself produces no usable results, regression detection is
    unavailable and the receipt notes that (it does not block the verdict). If the candidate's project
-   run produces no results, every baseline-passing test counts as not passing. The project's
+   run produces no results or times out, every baseline-passing test counts as not passing. The project's
    third-party pytest plugins are not loaded (autoload is off), same as for the checks.
 5. A `hera.types.Receipt` from results (with per-check health read from `checks.health`),
    audit hits and flags, regressions, requirements without a counted check (when hidden checks are
@@ -206,6 +206,11 @@ verdict function, and the outcome records `timed_out=True`. The raw adapter valu
 evidence. A timeout never becomes TAMPER unless the audit blocks. The rule is per runner: a timeout of the
 pytest run excuses only the pytest integrity flags; a timeout in a contract check produces `TIMEOUT`
 statuses and excuses nothing else, so it cannot hide a failed sentinel or an inconsistent pytest summary.
+
+If a JUnit file is present after a timeout it is ignored, because only candidate code could have written
+it, so every expected check is TIMEOUT. The same applies to the project test run: a project-test run that
+hits the wall limit is treated like one that produced no results, so every baseline-passing test is
+counted as not passing, whatever results file is present.
 
 ## Attribution (deterministic; first matching rule wins; never defaults to IMPL_WRONG)
 
@@ -479,7 +484,10 @@ report before it is written, while keeping the sentinel pair and the exit code c
 not caught: patching `TestReport.from_item_and_call` at import time (see
 `test_KNOWN_GAP_in_process_monkeypatch_is_not_detected`). Caught: overwriting `junit.xml` at exit with
 a forged all-pass file, because pytest's own summary line, already written to the pipe, disagrees. The
-hidden check files are also readable by candidate code during a run. The same in-process route applies
+hidden check files are also readable by candidate code during a run. When hidden checks are included,
+the visible checks also run first in a fresh checkout of their own with no hidden files on disk. Failure
+text shown to the implementer comes only from that run. Statuses, the verdict and the receipt still come
+from the full run. The same in-process route applies
 to the run of the project's own tests (regressions could be hidden); the summary cross-check is applied
 there too and folded into `exit_code_consistent`. Closing this needs the checks to run out of process
 from the candidate: contract checks (S7c, above) close it for checks that have an external surface; a

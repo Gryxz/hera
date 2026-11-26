@@ -4,7 +4,7 @@
 per_task_usd = 3.00
 per_day_usd = 4.00
 per_month_usd = 45.00
-month_reserve_fraction = 0.10  # held back for disputes and escalations
+month_reserve_fraction = 0.10  # share of the monthly cap kept unspent: automatic sends stop at (1 - fraction) * per_month_usd
 strong_tier_max_share = 0.35
 
 [prices]                       # USD per million tokens; dated so a stale table is visible
@@ -93,11 +93,12 @@ extra_headers = { "anthropic-version" = "2023-06-01" }
 #                             # means the default for the kind, byte for byte what HERA always sent.
 #                             # Names: openai openai_generic anthropic grok openrouter gemini deepseek
 #                             # mistral groq together llamacpp ollama vllm mlx_lm. Every dialect is built
-#                             # from documentation and has never been run against the real service:
+#                             # from documentation; only mlx_lm has been run against the real service (once):
 #                             # try `hera providers check <name> --full` before a real task.
 
 # Optional extra roles the ladder uses by NAME: `default_alt` (a second default-tier provider for a
-# fresh candidate after OVERFIT or TAMPER) and `strong` (diagnosis and escalation; tier "strong").
+# fresh candidate after OVERFIT or TAMPER) and `strong` (diagnosis and escalation). [providers.strong]
+# needs tier = "strong" (and a [prices.tiers] strong price); without it the provider is refused.
 # [providers.default_alt]
 # [providers.strong]
 

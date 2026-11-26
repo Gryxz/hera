@@ -72,8 +72,9 @@ pytest -q
 ```
 
 You should see: a column of dots and, at the end, `... passed` with no `failed`. On Linux as root with no sandbox
-it printed `1895 passed, 11 skipped in 409.49s (0:06:49)`. The README counts 1906 tests, 11 of which skip where
-no sandbox exists, so on a Mac expect about `1906 passed` with few or no skips. It takes several minutes.
+it once printed `1895 passed, 11 skipped in 409.49s (0:06:49)`, when there were fewer tests. The README now counts
+about 4,900 tests, some of which skip where no sandbox mechanism exists, so on a Mac expect about `4,900 passed`
+with few skips. It takes several minutes.
 If anything says `failed`, stop and send the last 30 lines to the developer; do not start the pilot.
 
 ### Step 4. Create HERA's home folder

@@ -61,7 +61,9 @@ Never installed by any script: Homebrew, Ollama, LM Studio, Node.js, models. Win
   `chmod` is honoured (frozen checks are made read-only, but integrity rests on the hash, not the mode), rename
   of a directory is atomic, SQLite WAL works (`store/db.py:15`; unreliable on network or 9p/drvfs file systems).
   Case-insensitive file systems (macOS default, `/mnt/c`, Windows) are handled by case-folded name checks; the
-  probe in `compat.probe_case_sensitive` creates a temp file, it never assumes.
+  probe in `compat.probe_case_sensitive` creates a temp file, it never assumes. Repository paths in the privacy
+  policy are matched by file identity, so a different case or Unicode spelling of a listed folder still finds
+  that repository.
 - **WSL2 `/mnt/c` (Windows drives)**: slow, no real POSIX permissions, case-insensitive. Put repositories and
   HERA_HOME on the Linux file system (under `~`). `hera doctor` warns.
 - **Line endings**: see issue 12. Use `.gitattributes` (added) or `core.autocrlf=false`.

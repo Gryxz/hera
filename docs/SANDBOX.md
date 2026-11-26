@@ -26,7 +26,7 @@ repository config before each operation on a candidate worktree.
 |---|---|---|---|
 | Network | all `network*` denied | all namespaces unshared | **not isolated** |
 | File writes | only cwd, private temp dir, `writable` | only cwd, private temp dir, `writable` (everything else is read-only or absent) | **not isolated** |
-| File reads | contents unreadable under the home directory and temp roots, except cwd, `read_only`, `writable` and the Python installation; deny list applied last | allow-list: system directories, Python prefix, binds you pass; everything else does not exist; home and `/tmp` are empty tmpfs | **not isolated** |
+| File reads | contents unreadable under the home directory, HERA_HOME and temp roots, except cwd, `read_only`, `writable` and the Python installation; deny list applied last | allow-list: system directories, Python prefix, binds you pass; everything else does not exist; home and `/tmp` are empty tmpfs | **not isolated** |
 | Deny list | `~/.ssh ~/.aws ~/.config ~/.gnupg ~/.netrc ~/.hera/policy ~/.hera/checks`, the HERA policy and checks directories, plus `deny_read` | same, hidden by tmpfs or `/dev/null` binds | not applied |
 | Environment, rlimits, wall timeout, output cap | yes | yes | yes |
 
@@ -43,7 +43,7 @@ process group is killed with SIGKILL) and a per-stream output cap.
 
 - There is no sandbox mechanism on native Windows: HERA refuses to run candidate code there and says to use WSL2 (`bubblewrap` is used inside WSL2). `hera doctor` reports the mechanism found and the fix when there is none; the platform matrix is in [COMPATIBILITY.md](COMPATIBILITY.md).
 
-- `run(..., stdin_data=bytes)` feeds the child's stdin (used by contract checks); by default stdin is /dev/null. A process that escapes the process group (setsid) can hold the output pipes open: the run stops waiting for the readers after five seconds in total and returns. Under `none` such a process keeps running; under `bwrap` the pid namespace ends it with the run.
+- `run(..., stdin_data=bytes)` feeds the child's stdin (used by contract checks); by default stdin is /dev/null. A process that escapes the process group (setsid) can hold the output pipes open: the run stops waiting for the readers after five seconds in total and returns. Under `none` such a process keeps running; under `bwrap` the pid namespace ends it with the run. Under `sandbox-exec` the profile carries two marker files (one readable, one denied) that only this run's processes have; after the run every process still under that profile is found with `sandbox_check` and killed, so a setsid straggler does not outlive the run. If those system calls are missing nothing is killed (as before).
 
 - `sandbox-exec` is deprecated by Apple but present on current macOS. The profile uses
   `file-read-data` denies, so file metadata (existence, size) remains visible; broad temp roots are

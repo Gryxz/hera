@@ -5,10 +5,12 @@ llama-server, a friend's endpoint, a pooled model, or a vendor) and `AnthropicPr
 API). Both only build and parse JSON bytes. Every request goes through `Gateway.send`, so neither
 imports a network library and neither ever sees an API key.
 
-**Neither adapter has been exercised against a real provider yet.** All tests use mock servers on
-127.0.0.1. Expect to fix small differences (headers, field names, error shapes) on the first real call.
-The [dialect layer](#dialects) below records the known differences between servers, **all of it built
-from documentation and from fixtures; no dialect has been run against the real service.**
+**Neither adapter has been exercised against a real hosted provider yet.** The one real run is local: on
+2026-11-24 the `mlx_lm` dialect (mlx_lm.server, Qwen3.5-9B-OptiQ-4bit, 16 GB M1 Pro) passed
+`hera providers check --full` 5/5 and the toy pilot. All tests use mock servers on 127.0.0.1. Expect to fix small
+differences (headers, field names, error shapes) on the first real hosted call. The [dialect layer](#dialects)
+below records the known differences between servers, **built from documentation and from fixtures; apart from
+that one `mlx_lm` run, no dialect has been run against the real service.**
 
 ## Defining destinations
 
@@ -83,8 +85,22 @@ With `[local_model].command` set (see [MODELHOST.md](MODELHOST.md)), every provi
 (`provider.host`). Its `complete()` then takes a lease around the call (one local generation at a time),
 refuses a prompt whose estimated tokens (request bytes / 3) exceed the lease's context cap before anything is
 sent or recorded, sends `chat_template_kwargs: {"enable_thinking": false}` unless the caller passed its own,
-and reports `HostUnavailable`, `HostStartError` and `HostBusy` as `ProviderError`. A local provider on that
-port without a command is unchanged; a command with no such provider is shown by `hera providers list`.
+and reports `HostUnavailable`, `HostStartError` and `HostBusy` as `ProviderError`. A command with no such
+provider is shown by `hera providers list`.
+
+`max_context_tokens` and `enable_thinking` apply to any provider of tier `local`, with or without a command,
+once `[local_model]` sets either one (`hera setup` writes both). A prompt plus `max_tokens` over the limit is
+refused with nothing sent or recorded, and thinking is sent off unless the caller chooses. A server may
+ignore `chat_template_kwargs`; turn thinking off in the server too if replies still show it. With neither
+key set, a local provider without a command sends exactly what it sent before.
+
+## Request timeout
+
+`timeout_s` (per provider, in seconds, a number above 0 and at most 600) is the total deadline of one
+request. When it is not set, a provider with `local = true` gets 600 s, because a local model can take
+minutes for one long reply, and every other provider keeps the gateway's 60 s. A request that runs past
+its deadline fails with `transport error: timed out`; for a local provider the agent does not resend it
+at once, since the same request would only time out again.
 
 ## Dialects
 
@@ -97,7 +113,8 @@ adapters keep their shape (`OpenAICompatProvider` for chat completions, `Anthrop
 Messages); the dialect adjusts the request and tells the normaliser how to read the reply.
 
 **Every dialect is built from the vendor's documentation (read on the date in the table) and from
-fixtures written by this project. None has been exercised against the real service.** A field the
+fixtures written by this project. Only `mlx_lm` has been exercised against the real service (once, on
+2026-11-24: `providers check --full` 5/5 and the toy pilot); every other dialect has never been exercised.** A field the
 documentation pages did not confirm is listed as unverified and the dialect is tolerant there. Where a
 page could not be fetched or did not say, nothing was filled in from memory.
 
@@ -159,7 +176,7 @@ unchanged, so the kind is visible only through `hera providers check` (which pri
 | `llamacpp` | https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md, .../docs/function-calling.md; checked 2026-11-18 | max_tokens versus n_predict mapping on the chat endpoint; tool_choice support; finish_reason values (the docs example shows "tool"); error body shape; tool call ids (the docs example has none) | Tool calling needs the server started with --jinja and a tool-aware chat template; otherwise tools are ignored or answered in plain text. reasoning_format none leaves thoughts in content, deepseek moves them to reasoning_content, deepseek-legacy keeps <think> tags AND fills reasoning_content. parallel_tool_calls works only on some templates and is off by default. Tool call ids may be missing: HERA numbers them. |
 | `ollama` | https://docs.ollama.com/api/openai-compatibility, https://docs.ollama.com/capabilities/tool-calling; checked 2026-11-18 | response object shape on /v1/chat/completions; tool call ids and argument type on the compatible endpoint (the native API returns objects and no ids); usage field names; finish_reason values; error body shape | tool_choice, n, logit_bias and user are not supported: HERA drops tool_choice. The native API returns tool arguments as an OBJECT (not a JSON string) and no call ids; HERA accepts both. reasoning_effort none cannot switch thinking off on gpt-oss style models. |
 | `vllm` | https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html, .../features/reasoning_outputs.html; checked 2026-11-18 | tool calling flags and tool_choice support (the tool page body could not be read); max_tokens versus max_completion_tokens; parallel_tool_calls; chat_template_kwargs enable_thinking; finish_reason and usage detail; error body shape; API key header name | The page read was old: it listed tools and tool_choice as unsupported and said reasoning output does not combine with tool calling. Treat tool calling as untested. Reasoning text appears in reasoning_content only when the server runs a reasoning parser; otherwise <think> tags stay in content (HERA strips them). Extra sampling and guided-decoding fields are vLLM extensions, not sent. |
-| `mlx_lm` | https://raw.githubusercontent.com/ml-explore/mlx-lm/main/mlx_lm/SERVER.md; checked 2026-11-18 | tools and tool_choice (not listed in the page); tool call format; thinking handling; error body shape; authentication (page says none); chat_template_kwargs | max_tokens defaults to 512 when absent (HERA always sends it). finish_reason is stop or length only. The documented request fields do not include tools: a model may answer in plain text (HERA then nudges), or ignore the field. |
+| `mlx_lm` | https://raw.githubusercontent.com/ml-explore/mlx-lm/main/mlx_lm/SERVER.md; checked 2026-11-18 | tools and tool_choice (not listed in the page); tool call format; thinking handling; error body shape; authentication (page says none); chat_template_kwargs | max_tokens defaults to 512 when absent (HERA always sends it). finish_reason is stop or length only. The documented request fields do not include tools: a model may answer in plain text (HERA then nudges), or ignore the field. Exercised once on 2026-11-24 (`providers check --full` 5/5 and the toy pilot, Qwen3.5-9B-OptiQ-4bit on a 16 GB M1 Pro). |
 
 Notes on the table: "checked 2026-11-18" means the pages named were read on that date with a page
 reader, which summarises; where it said a page "does not cover" something, the field is listed as

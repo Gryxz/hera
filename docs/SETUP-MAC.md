@@ -1,7 +1,8 @@
 # Set up HERA on your MacBook (M1)
 
-**Never run for real:** this Mac path has only been tested with stand-ins, never on a real Mac by the authors.
-Your first run is the first real one. If anything looks wrong, send `hera doctor --report`.
+**Lightly tested:** the full first-time install was never run for real on a fresh Mac yet. Only
+`./scripts/setup-mac.sh --check-only` has, on one M1 Pro (macOS 26).
+Your first full install is the first real one. If anything looks wrong, send `hera doctor --report`.
 
 You run one command. It shows a tick (✓) or a cross (✗) for each step. If a step shows ✗, the line under it that starts
 with `Fix:` is the exact command to copy and run.
@@ -51,14 +52,26 @@ It takes a few minutes the first time (the install step alone can take several m
 ✓ HERA home created (/Users/you/.hera)
 
 hera doctor
-OK   os ...
-...
-ready: 0 FAIL, 2 WARN
+Worth a look (2)
+  WARN  provider ...
+  WARN  local_model ...
+
+Good (12)
+  OK    os ...
+  ...
+
+ready: 0 FAIL, 2 WARN (...)
+HERA is ready (2 worth a look)
 ```
 
-A few `WARN` lines at the end are normal until providers are configured. Any `FAIL` or `✗` needs attention.
+A few `WARN` lines under "Worth a look" are normal until providers are configured. Any `FAIL` or `✗` needs attention.
+
+When setup ends and you have no settings yet, it runs `hera setup` to connect your local model (Ollama, LM Studio,
+or on Apple Silicon `mlx_lm.server` on port 8080). You can also run `~/hera/.venv/bin/hera setup` any time.
+
 At the end it asks whether to add a `hera` shortcut. Answer `y` if you want to type just `hera status` in future
-Terminal windows; `n` is fine too (the shortcut goes in `~/.zshrc`, or `~/.bash_profile` if your Terminal uses bash) (then use `~/hera/.venv/bin/hera status`).
+Terminal windows; `n` is fine too, then use `~/hera/.venv/bin/hera status`. (The shortcut goes in `~/.zshrc`, or
+`~/.bash_profile` if your Terminal uses bash.)
 
 ## 5. If a step shows ✗
 
@@ -67,9 +80,9 @@ Terminal windows; `n` is fine too (the shortcut goes in `~/.zshrc`, or `~/.bash_
 3. Still stuck? Run `~/hera/.venv/bin/hera doctor --report` and send the file it creates to the developer.
    More help: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
-The script never installs Homebrew, Ollama, LM Studio or models, never uses `sudo` and never downloads and runs
-anything. To only look without changing anything: `./scripts/setup-mac.sh --check-only`. To report problems but never
-install: `./scripts/setup-mac.sh --no-install`.
+The script never installs Homebrew, Ollama, LM Studio, MLX or models, never uses `sudo` and never downloads and runs
+anything. To only look without changing anything: `./scripts/setup-mac.sh --check-only`. To never install Xcode tools or
+Python (HERA itself still goes into `.venv`; use `--check-only` to change nothing): `./scripts/setup-mac.sh --no-install`.
 
 ## 6. Updating when you get a new bundle
 
@@ -81,9 +94,6 @@ cd ~/hera && ./scripts/update-from-bundle.sh ~/Downloads/hera-full.bundle
 
 It checks the file, updates the code, reinstalls and runs the doctor. If it says you have local changes, run
 `git status` and send the developer the output; do not delete anything.
-
-When setup ends and you have no settings yet, it runs `hera setup` to connect your local model (Ollama or LM
-Studio). You can also run `~/hera/.venv/bin/hera setup` any time.
 
 ## 7. The hardware check form (gate G2)
 

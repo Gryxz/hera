@@ -27,6 +27,10 @@ max_candidates_per_tier = 2
 max_turns = 30
 max_tokens = 4096
 
+# HERA asks the local model for thinking off on every request and refuses a prompt larger
+# than max_context_tokens. Some servers you start yourself ignore that request; if replies
+# still show thinking, turn it off there too, for example
+#   mlx_lm.server ... --chat-template-args '{"enable_thinking":false}'
 [local_model]
 max_context_tokens = 12000
 enable_thinking = false        # Qwen "thinks" by default; HERA wants short, direct replies
@@ -36,6 +40,7 @@ enable_thinking = false        # Qwen "thinks" by default; HERA wants short, dir
 kind = "openai_compat"
 local = true
 tier = "local"
+# timeout_s = 600              # seconds one reply may take (above 0, at most 600; local default 600)
 #
 # CHANGE 1: the exact model name your server lists (Ollama: `ollama list`;
 #           any server: curl http://127.0.0.1:PORT/v1/models).

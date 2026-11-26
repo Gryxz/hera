@@ -323,6 +323,9 @@ adapters exceeds ~30% (Q3's guess). If added, file SHA-256 stays the identity an
 token-by-token output; long generations need a per-destination timeout (W4.8 adds one, e.g. 300–600 s, bounded by
 `max_tokens`); no mid-generation cancel except by timeout; a mid-generation transport error is `may_have_arrived` and a
 retry repeats it. Acceptable for HERA's turn-based loop; streaming needs a gateway change and is out of v1.
+Loopback providers now have a per-destination timeout too: `Destination.timeout_s` (at most 600 s), set from a
+provider's `timeout_s` in hera.toml and 600 s by default for `local = true` providers; a timeout reads
+`transport error: timed out`, and the agent loop does not resend a local request that timed out.
 
 ## 7. Security model and threat table
 

@@ -33,7 +33,7 @@ with fixed wording (no exception text, no repository content).
 | Tool | Limits |
 |---|---|
 | `list_files(path=".")` | not recursive, 500 entries, reserved names hidden |
-| `read_file(path, start_line=1, max_lines=400)` | 400 lines and 64 KB per call; binary files refused |
+| `read_file(path, start_line=1, max_lines=400)` | 400 lines and 64 KB per call; binary files refused; a line too long for one call is shown cut off, with a notice, and the next call continues at the following line |
 | `search(text, path=".")` | literal substring (no regular expressions), 200 hits, excerpt 200 characters, skips symlinks and binary files |
 | `write_file(path, content)` | 256 KB; creates parent directories |
 | `replace_in_file(path, old, new)` | `old` must occur exactly once; result at most 256 KB |
@@ -53,7 +53,8 @@ every task.
 ## Statuses
 
 `submitted`, `disputed`, `out_of_turns` (turn limit, or more than 2 MB of tool results sent in one
-attempt: reason "context budget"), `no_progress` (three replies in a row without a tool call; the
+attempt, or a prompt the provider's context limit refused, which is never resent: reason "context budget"),
+`no_progress` (three replies in a row without a tool call; the
 first two get a nudge), `blocked` (the gateway refused; the reason is the gateway's fixed notice),
 `budget_censored` (a cap was reached; not a failure), `provider_error` (the same turn failed twice).
 A crash stores nothing: the row stays `running` and the next call resumes it. For statuses other
@@ -112,7 +113,7 @@ word: ready" through the gateway and prints the reply, tokens and dollars; exit 
 `run_task(conn, TaskSpec(...), providers=, policy=, on_event=)` runs a task from objective to a final
 status: it runs attempts, verifies every submitted candidate with the oracle (all checks, the
 declared scope and twin pattern from the attempt) and decides the next step with the recovery policy.
-Mock providers only: nothing here has been run against a real model.
+Tested mostly with mock providers; the first real run (local Qwen3.5-9B on MLX, toy pilot task) passed on 2026-11-24.
 
 **Candidates and attempts.** A candidate is a worktree `cand/<task>-c<n>`; an attempt is one
 `run_attempt` call (`<task>-a<seq>`). A retry is a new attempt on the SAME candidate: its messages are

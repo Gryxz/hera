@@ -18,8 +18,11 @@ Unzip, or clone, so you have a folder `~/hera`. Keep its path to letters, digits
 cd ~/hera && ./scripts/setup-linux.sh
 ```
 
-Supported: **Debian and Ubuntu** (uses `apt`) and **Fedora** (uses `dnf`). On any other Linux it only checks and
-prints what to fix. It never installs.
+Supported: **Debian and Ubuntu** (uses `apt`; derivatives that say `ID_LIKE=debian` or `ubuntu`, such as Linux
+Mint, count too) and **Fedora** (uses `dnf`). RHEL and its clones (Rocky, Alma, CentOS Stream) and Amazon Linux also
+use `dnf`, but their `python3` package is 3.9 before version 10: there setup installs `python3` only on version 10 or
+newer, and otherwise stops before installing anything. On any other Linux it only checks and prints what to fix.
+It never installs.
 
 If something is missing, setup **shows the exact commands and asks once** (`Install these now? [y/N]`, default No).
 The list is fixed:
@@ -36,7 +39,7 @@ runs a downloaded script, and never changes security settings.
 Options:
 
 - `--check-only`: look and show the commands, change nothing.
-- `--no-install`: report problems and print fixes, never install.
+- `--no-install`: report problems and print fixes, never install system packages (HERA itself is still installed into `.venv`).
 - `--yes`: say yes to the install and the shortcut.
 
 ## 3. What "good" looks like
@@ -52,7 +55,11 @@ asks whether to add a `hera` shortcut to `~/.bashrc`.
   software sources to work around it.
 - **Sandbox blocked on Ubuntu 24.04:** bubblewrap is installed but Ubuntu stops it. This is a decision for the
   owner of the computer; read the entry in [TROUBLESHOOTING.md](TROUBLESHOOTING.md) before changing anything.
-- **Folder under `/mnt/` on WSL2:** move the folder into your Linux home (`~/hera`).
+- **Folder under `/mnt/` on WSL2:** move the folder into your Linux home (`~/hera`). If `~/hera` already exists
+  (for example from an earlier copy), the `Fix:` line first renames it to `~/hera.old-<date>` (nothing is deleted),
+  so the new copy does not land inside it as `~/hera/hera`.
+- **"python3 package ... older than 3.11" on Rocky, Alma, CentOS or Amazon Linux:** before version 10 these ship
+  Python 3.9. Use version 10 or newer, a current Fedora, or Ubuntu 24.04.
 - Anything else: copy the `Fix:` command, run it, run setup again. Still stuck: `hera doctor --report`.
 
 ## 5. Updating

@@ -5,9 +5,11 @@ approved decide whether a change is done, and the model never grades its own wor
 a model running on your own computer (for example Qwen through Ollama or LM Studio). It needs no API key and
 costs nothing.
 
-**Honest status:** HERA has about 3,950 automated tests, all run against stand-in model servers. It has **not yet
-been run against a real model**. The settings in step 3 were checked against HERA's stand-in OpenAI-style server.
-If your first check fails, see "If something goes wrong" at the bottom and send the report.
+**Honest status:** HERA has about 4,900 automated tests, most run against stand-in model servers. First real run
+(2026-11-24): a 16 GB M1 Pro Mac with Qwen3.5-9B-OptiQ-4bit on `mlx_lm.server` passed `hera providers check default
+--full` (5/5) and the toy pilot task (`examples/pilot`, first attempt, $0). Ollama, LM Studio, llama.cpp and the
+Linux and Windows paths are still untested with real models. If your first check fails, see "If something goes
+wrong" at the bottom and send the report.
 
 ---
 
@@ -22,8 +24,8 @@ If your first check fails, see "If something goes wrong" at the bottom and send 
   - MLX `mlx_lm.server`: port 8080.
 - Python and git are checked by setup, and it offers to install them if they are missing (see the box below).
 
-**Never run for real:** the setup scripts for **Mac, Windows and Fedora have only been tested with stand-ins**,
-never on a real machine of that kind. Ubuntu/Debian Linux was exercised more, but also without real installs.
+**Setup scripts:** `setup-mac.sh` has been run on one real Mac (M1 Pro, macOS 26). The **Windows and Fedora**
+scripts have only been tested with stand-ins and were never run for real. Ubuntu/Debian Linux was exercised more, but also without real installs.
 If a step fails, run `hera doctor --report` and send the file.
 
 ## 2. Install HERA (one command)
@@ -54,7 +56,8 @@ Details: `docs/SETUP-MAC.md`, `docs/SETUP-LINUX.md`, `docs/SETUP-WINDOWS.md`.
 > - **It never weakens your computer.** No security, firewall or AppArmor settings are changed.
 > - **`--check-only` changes nothing.** It only reports what is missing and the commands it would run
 >   (Windows: `-CheckOnly`).
-> - **`--no-install` never installs.** It reports problems and prints the fix, like older versions did.
+> - **`--no-install` never installs system tools** (Xcode tools, Python or system packages). It reports problems
+>   and prints the fix, like older versions did. HERA itself is still installed into `.venv`.
 >   (Windows: `-NoInstall`.)
 
 When setup finishes it runs `hera doctor`, and then offers a `hera` shortcut. `hera doctor` sorts every check into
@@ -108,6 +111,17 @@ Writing good checks is the real work, and HERA deliberately leaves that to a per
 
 A local model is free and keeps your code on your computer, so private repositories are fine. Your repo stays private
 by default.
+
+## Mac with MLX (`mlx_lm.server`): three things that bite
+
+- **The model list is the cache, not the loaded model.** `mlx_lm.server` loads whichever model a request names, and
+  `/v1/models` lists every model in your Hugging Face cache. Pick the one you want in `hera setup`, and keep `model =` in
+  `~/.hera/hera.toml` equal to it. A model that is not tuned for tool calls (for example Qwen2.5-Coder) answers the
+  tool check in plain text and fails `tool call round trip`; Qwen3.5-9B passes it.
+- **Command not found after setup?** Setup only adds the `hera` shortcut when you say yes. To get it without editing
+  `~/.zshrc`: `ln -sf ~/hera/.venv/bin/hera ~/.local/bin/hera` (use your own folder path; `~/.local/bin` must be on PATH).
+- **Pasting long commands:** if your Terminal wraps a long command into two lines, it will break at the wrap. Put it in a
+  small `.sh` file and run that instead.
 
 ## 5. If something goes wrong
 
