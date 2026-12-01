@@ -75,8 +75,15 @@ class DatasetExport:
 
 
 def canonical(obj) -> bytes:
-    """Canonical JSON bytes: sorted keys, fixed separators, ASCII only."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    """Canonical JSON bytes: sorted keys, fixed separators, ASCII only. Strict JSON: NaN and
+    +/-Infinity (which a model can put in tool arguments) are written as null."""
+    opts = {"sort_keys": True, "separators": (",", ":"), "ensure_ascii": True, "allow_nan": False}
+    try:
+        text = json.dumps(obj, **opts)
+    except ValueError:
+        # A round trip maps every non-finite constant to None; any other ValueError raises again.
+        text = json.dumps(json.loads(json.dumps(obj), parse_constant=lambda _: None), **opts)
+    return text.encode("ascii")
 
 
 def split_point(task_id: str, salt: str = SPLIT_SALT) -> float:

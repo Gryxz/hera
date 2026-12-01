@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -129,6 +130,24 @@ def _gb(n: int | None) -> float | None:
     return None if n is None else round(n / GIB, 2)
 
 
+def _search_path() -> str:
+    """PATH without empty or relative entries: those would find programs in the working directory."""
+    return os.pathsep.join(d for d in os.environ.get("PATH", os.defpath).split(os.pathsep) if os.path.isabs(d))
+
+
+def _drain(stream, buf: bytearray, stop: threading.Event) -> None:
+    """Read `stream` to the end, keeping only the first MAX_OUTPUT bytes. Owns and closes the stream."""
+    with stream:
+        try:
+            while not stop.is_set():
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                buf += chunk[:MAX_OUTPUT - len(buf)]
+        except OSError:
+            pass
+
+
 # ---- the host: every contact with the machine goes through here (tests replace it) -----------------------
 @dataclass(frozen=True)
 class CmdResult:
@@ -171,7 +190,10 @@ class RealHost:
         return os.path.exists(path)
 
     def which(self, name: str, system_only: bool = False) -> str | None:
-        return shutil.which(name, path=SYSTEM_DIRS) if system_only else shutil.which(name)
+        path = SYSTEM_DIRS if system_only else _search_path()
+        found = shutil.which(name, path=path) if path else None
+        # Windows searches the current directory whatever `path` says; such a result is relative
+        return found if found and os.path.isabs(found) else None
 
     def module_version(self, module: str, dist: str) -> tuple[bool, str | None]:
         """(importable, version) without importing the module."""
@@ -194,17 +216,39 @@ class RealHost:
         exe = self.which(argv[0], system_only=argv[0] in SYSTEM_TOOLS)
         if exe is None:
             return CmdResult(False, "", "", "not found")
-        env = {k: os.environ[k] for k in ("PATH", "HOME", "SYSTEMROOT") if k in os.environ}
+        env = {k: os.environ[k] for k in ("HOME", "SYSTEMROOT") if k in os.environ}
+        if "PATH" in os.environ:
+            env["PATH"] = _search_path()
         env["LC_ALL"] = "C"
+        deadline = time.monotonic() + timeout
+        out_buf, err_buf = bytearray(), bytearray()
+        stop = threading.Event()
         try:
-            p = subprocess.run([exe, *argv[1:]], stdin=subprocess.DEVNULL, capture_output=True,
-                               timeout=timeout, check=False, env=env, shell=False)
-        except subprocess.TimeoutExpired:
-            return CmdResult(False, "", "", f"timed out after {timeout:g}s")
+            p = subprocess.Popen([exe, *argv[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, bufsize=0, env=env, shell=False)
         except (OSError, ValueError) as e:
             return CmdResult(False, "", "", f"could not run ({type(e).__name__})")
-        out = p.stdout[:MAX_OUTPUT].decode("utf-8", "replace")
-        err = p.stderr[:MAX_OUTPUT].decode("utf-8", "replace")
+        try:
+            readers = [threading.Thread(target=_drain, args=(stream, buf, stop), daemon=True)
+                       for stream, buf in ((p.stdout, out_buf), (p.stderr, err_buf))]
+            for t in readers:
+                t.start()
+            p.wait(timeout=timeout)
+            for t in readers:
+                t.join(max(0.0, deadline - time.monotonic()))
+            if any(t.is_alive() for t in readers):      # something else still holds a pipe open
+                return CmdResult(False, "", "", f"timed out after {timeout:g}s")
+        except subprocess.TimeoutExpired:
+            return CmdResult(False, "", "", f"timed out after {timeout:g}s")
+        except (OSError, RuntimeError) as e:
+            return CmdResult(False, "", "", f"could not run ({type(e).__name__})")
+        finally:
+            stop.set()
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        out = out_buf.decode("utf-8", "replace")
+        err = err_buf.decode("utf-8", "replace")
         if p.returncode != 0:
             return CmdResult(False, out, err, f"exit status {p.returncode}")
         return CmdResult(True, out, err)
@@ -589,8 +633,9 @@ class LocalCapabilityProvider:
                     rocm_tool = h.which("rocm-smi") is not None
                     rocm_dir = h.exists("/opt/rocm")
                     names: dict[str, str] = {}
-                    amd = [c for c in cards if re.fullmatch(r"card\d+", c)
-                           and (h.read_text(f"/sys/class/drm/{c}/device/vendor") or "").strip() == "0x1002"]
+                    vendors = {c: (h.read_text(f"/sys/class/drm/{c}/device/vendor") or "").strip()
+                               for c in cards if re.fullmatch(r"card\d+", c)}
+                    amd = [c for c, vendor in vendors.items() if vendor == "0x1002"]
                     if amd and rocm_tool:
                         rr = h.run(["rocm-smi", "--showproductname", "--json"], 5)
                         acc.det("rocm-smi", rr)
@@ -613,6 +658,13 @@ class LocalCapabilityProvider:
                         found.append(Gpu("amd", name, None, _gb(total), _gb(free), api, tuple(sorted(unk))))
                         if api:
                             evidence["rocm"] = "AMD GPU in sysfs and ROCm tooling present"
+                    # only AMD is read from sysfs: other cards nobody identified are not "no GPU"
+                    smi = f"nvidia-smi: {acc.detectors['nvidia-smi']}"
+                    if "cuda" not in evidence and "0x10de" in vendors.values():
+                        acc.miss("gpus", f"NVIDIA card in sysfs not listed; {smi}")
+                    if not found and len(vendors) > len(amd):
+                        ran = False
+                        acc.miss("gpus", f"non-AMD card in sysfs not identified; {smi}")
                 vk = h.run(["vulkaninfo", "--summary"], 5)
                 acc.det("vulkaninfo", vk)
                 if vk.ok and parse_vulkaninfo_has_gpu(vk.stdout):

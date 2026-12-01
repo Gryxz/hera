@@ -47,12 +47,21 @@ class Lesson:
     supersedes: str | None = None
 
 
+def _check_utf8(v: str, name: str) -> None:
+    """Refuse text with no UTF-8 form (a lone surrogate): it can be neither stored nor queried."""
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError:
+        raise LessonError(f"{name} is not valid Unicode text") from None
+
+
 def _text(data: dict, name: str, limit: int) -> str:
     v = data[name]
     if not isinstance(v, str) or not v.strip():
         raise LessonError(f"{name} must be a non-empty string")
     if len(v) > limit:
         raise LessonError(f"{name} is longer than {limit} characters")
+    _check_utf8(v, name)
     return v
 
 
@@ -77,6 +86,8 @@ def _validate(data: object) -> dict:
         raise LessonError("a lesson needs at least one evidence id (receipt or attempt)")
     if not all(isinstance(e, str) and e.strip() and e == e.strip() for e in ev):
         raise LessonError("evidence ids must be non-empty strings")
+    for e in ev:
+        _check_utf8(e, "evidence id")
     out["evidence"] = sorted(set(ev))
     actor = data["created_by"]
     if not isinstance(actor, str) or not _ACTOR.fullmatch(actor):
@@ -118,7 +129,10 @@ def add(conn: sqlite3.Connection, store, data: dict) -> str:
         if successor is not None and successor != hashlib.sha256(_bytes(fields)).hexdigest():
             raise LessonError(f"lesson {old} is already superseded by {successor}")
     lesson_id = store.put(_bytes(fields))
-    index.record(conn, store, lesson_id, kind="config", label=None, origin=ORIGIN)
+    row = index.record(conn, store, lesson_id, kind="config", label=None, origin=ORIGIN)
+    if row["origin"] != ORIGIN or row["kind"] != "config":      # an indexed hash keeps both
+        raise LessonError(f"cannot add lesson: {lesson_id} is already indexed as {row['kind']} "
+                          f"from {row['origin']}")
     if not index.is_pinned(conn, lesson_id):
         index.pin(conn, lesson_id, PIN_NAME, actor=fields["created_by"])
     return lesson_id

@@ -13,7 +13,8 @@ Five items, each pass or fail, never guessed:
                 tool call + tool message, HERA's format) is accepted and answered
   max_tokens    a request that invites a long answer stops at max_tokens
   thinking_off  no reply anywhere in the run carries reasoning: no reasoning/reasoning_content/thinking
-                field, no <think> block in the content
+                field, no reasoning part and no <think> block in the content; the item's own probe
+                must be answered
 
 No reply text is printed or logged: only counts and field names.
 """
@@ -26,6 +27,7 @@ from .modelhost import HostError, ModelHost
 from .providers.base import INVALID_TOOL, Message, ProviderBlocked, ProviderError
 
 REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking", "reasoning_details")
+REASONING_PART_TYPES = ("thinking", "reasoning", "reasoning_text", "redacted_thinking")
 CHAT_PROMPT = b"Reply with the single word: ready"
 ARITH_PROMPT = b"What is 17 times 23? Reply with the number only."
 COUNT_PROMPT = b"Count from 1 to 200, one number per line."
@@ -48,18 +50,25 @@ class CheckItem:
 
 
 class _Tap:
-    """Stands in for the provider's gateway for one run and keeps the last raw SendResult (the
-    provider parses replies down to text and tool calls; the thinking check needs the raw JSON)."""
+    """Stands in for the provider's gateway for one run and keeps every raw reply, including those the
+    provider then rejects (the provider parses replies down to text and tool calls; the thinking check
+    needs the raw JSON)."""
     def __init__(self, gateway) -> None:
         self._gw = gateway
-        self.last = None
+        self.raws: list[dict] = []
 
     def __getattr__(self, name):
         return getattr(self._gw, name)
 
     def send(self, *args, **kwargs):
-        self.last = self._gw.send(*args, **kwargs)
-        return self.last
+        result = self._gw.send(*args, **kwargs)
+        try:
+            raw = json.loads(result.body)
+        except (ValueError, TypeError, AttributeError):
+            raw = None
+        if isinstance(raw, dict) and raw.get("choices"):      # an error body is not a reply
+            self.raws.append(raw)
+        return result
 
 
 def _msg(role: str, n: int, data: bytes, **kw) -> Message:
@@ -70,12 +79,11 @@ class _Run:
     def __init__(self, provider) -> None:
         self.provider = provider
         self.tap = _Tap(provider.gateway)
-        self.raws: list[dict] = []
+        self.raws = self.tap.raws
         self.n = 0
 
     def ask(self, messages, max_tokens: int, tools=()):
-        """(reply, error). The raw reply JSON is kept for the thinking check."""
-        self.tap.last = None
+        """(reply, error). The tap keeps the raw reply JSON for the thinking check."""
         try:
             reply = self.provider.complete(messages, max_tokens=max_tokens, purpose="host-check",
                                            tools=tools)
@@ -83,10 +91,6 @@ class _Run:
             return None, f"the request was blocked: {e.reason}"
         except ProviderError as e:
             return None, "the provider failed" + (f" (HTTP {e.status})" if e.status else f": {e}")
-        try:
-            self.raws.append(json.loads(self.tap.last.body))
-        except (ValueError, AttributeError):
-            pass
         return reply, ""
 
 
@@ -107,6 +111,17 @@ def reasoning_findings(raws: list[dict]) -> list[str]:
             if msg.get(f):
                 found.add(f)
         content = msg.get("content")
+        if isinstance(content, list):          # list-of-parts form, which the provider also accepts
+            texts = []
+            for part in content:
+                if isinstance(part, str):
+                    texts.append(part)
+                elif isinstance(part, dict):
+                    if part.get("type") in REASONING_PART_TYPES:
+                        found.add("reasoning part in content")
+                    elif isinstance(part.get("text"), str):
+                        texts.append(part["text"])
+            content = "".join(texts)
         if isinstance(content, str) and ("<think>" in content.lower() or "</think>" in content.lower()):
             found.add("<think> in content")
     return sorted(found)
@@ -183,12 +198,12 @@ def _check_max_tokens(run: _Run) -> CheckItem:
 
 def _check_thinking(run: _Run) -> CheckItem:
     reply, err = run.ask([_msg("user", 6, ARITH_PROMPT)], 64)
-    if reply is None and not run.raws:
-        return CheckItem("thinking_off", False, err)
     found = reasoning_findings(run.raws)
     if found:
         return CheckItem("thinking_off", False, f"reasoning found in the replies ({', '.join(found)}): "
                          f"thinking is ON; HERA requires it off")
+    if reply is None:                          # the reply this item asked for was not usable
+        return CheckItem("thinking_off", False, err)
     return CheckItem("thinking_off", True, f"no reasoning in {len(run.raws)} reply(ies)")
 
 
