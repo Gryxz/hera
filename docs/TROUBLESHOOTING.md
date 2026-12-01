@@ -158,6 +158,12 @@ with WSL2, see the entry above. Nothing was written.
 
 ## Common Mac problems
 
+**Remote provider fails with `transport error: URLError` behind a proxy** (`proxy` WARN). HERA's gateway ignores
+`HTTPS_PROXY`, `ALL_PROXY` and the system proxy settings on purpose: a proxy could carry a send to a local model,
+which skips the label and scanner checks, off this machine. If your network only lets traffic out through a proxy,
+set `HERA_HTTPS_PROXY` to the proxy URL (for example `export HERA_HTTPS_PROXY=http://proxy.example:3128`). HERA then
+uses it for remote `https://` providers only; local models and loopback addresses never go through a proxy.
+
 **Terminal runs under Rosetta** (`arch` FAIL). Quit Terminal. In Finder open Applications > Utilities, click Terminal
 once, choose File > Get Info and untick "Open using Rosetta". Open Terminal again; `uname -m` must print `arm64`.
 Install an arm64 Python 3.11 or newer: `brew install python@3.12` (with the Apple Silicon Homebrew, see below) or the

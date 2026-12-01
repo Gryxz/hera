@@ -198,6 +198,22 @@ def check_openssl() -> Check:
     return Check("openssl", OK, f"{text} ({flavour}) can make an ECDSA P-256 key")
 
 
+def check_proxy() -> Check:
+    """HERA's gateway never uses ambient proxy settings. Say so when they are set, so a proxy-only
+    network shows up here and not only as a 'transport error' on the first remote send."""
+    from .privacy.gateway import PROXY_ENV
+    ambient = [k for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+               if os.environ.get(k, "").strip()]
+    if os.environ.get(PROXY_ENV, "").strip():
+        return Check("proxy", OK, f"{PROXY_ENV} is set: remote https providers go through that proxy; "
+                     "local models never do")
+    if ambient:
+        return Check("proxy", WARN, f"{', '.join(ambient)} is set, but HERA ignores ambient proxy settings, "
+                     "so remote providers connect directly",
+                     f"if this network only allows egress through the proxy, set {PROXY_ENV} to the same URL")
+    return Check("proxy", OK, "no proxy configured (HERA connects directly)")
+
+
 def check_filesystem(label: str, directory: Path, info: compat.PlatformInfo) -> Check:
     mount = compat.is_windows_mount(directory, info.is_wsl2)
     if mount:
@@ -697,7 +713,7 @@ GROUPS = ((FAIL, "Needs fixing"), (WARN, "Worth a look"), (OK, "Good"))
 def collect() -> list[Check]:
     info = compat.platform_info()
     return [check_os(info), check_arch(info), check_python(info), check_install(info), check_git(),
-            check_sandbox(info), check_node(), check_pytest(), check_openssl(),
+            check_sandbox(info), check_node(), check_pytest(), check_openssl(), check_proxy(),
             check_filesystem("HERA_HOME", paths.hera_home(), info),
             check_filesystem("current directory", Path.cwd(), info),
             check_home(), check_store(), check_labels(), check_disk(), check_memory(info),

@@ -52,6 +52,19 @@ def verify(conn: sqlite3.Connection) -> tuple[bool, int | None]:
     """Return (ok, first_bad_seq). Seqs must run 1, 2, 3, ... with no gaps, and the last
     one must match SQLite's AUTOINCREMENT counter, so deleting the newest rows (or all
     of them) is caught as well as edits and deletions in the middle."""
+    # Read the rows and the counter in one read transaction, so under WAL both see the
+    # same snapshot and a send that lands in between is not reported as tampering.
+    own_txn = not conn.in_transaction
+    if own_txn:
+        conn.execute("BEGIN")
+    try:
+        return _verify_snapshot(conn)
+    finally:
+        if own_txn and conn.in_transaction:
+            conn.execute("ROLLBACK")
+
+
+def _verify_snapshot(conn: sqlite3.Connection) -> tuple[bool, int | None]:
     prev = GENESIS
     last_seq = 0
     for row in conn.execute("SELECT * FROM transmissions ORDER BY seq"):

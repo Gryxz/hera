@@ -16,6 +16,7 @@ import io
 import ipaddress
 import json
 import math
+import os
 import re
 import select
 import socket
@@ -75,6 +76,23 @@ class Destination:
     # own read deadline in seconds for the plain HTTP transport (None: the Gateway's `timeout`);
     # lets a slow local model take longer than a remote provider. 0 < timeout_s <= MAX_TIMEOUT_S
     timeout_s: float | None = None
+
+
+PROXY_ENV = "HERA_HTTPS_PROXY"
+
+
+def remote_proxy_for(dest: "Destination") -> dict:
+    """The proxy map for one plain-HTTP send. Empty (no proxy) unless HERA_HTTPS_PROXY is set to an
+    http(s) URL and the destination is remote https. Local and loopback destinations never use a
+    proxy, and ambient HTTPS_PROXY/system settings are ignored on purpose."""
+    proxy = os.environ.get(PROXY_ENV, "").strip()
+    if not proxy or dest.local or is_loopback_url(dest.url):
+        return {}
+    if urllib.parse.urlsplit(dest.url).scheme.lower() != "https":
+        return {}
+    if urllib.parse.urlsplit(proxy).scheme.lower() not in ("http", "https"):
+        return {}
+    return {"https": proxy}
 
 
 def is_loopback_url(url: str) -> bool:
@@ -1088,9 +1106,11 @@ class Gateway:
                 return SendResult(sent=False, reason="internal error")
         req = urllib.request.Request(dest.url, data=payload, method="POST",
                                      headers=dict(dest.headers))
-        # an explicit empty ProxyHandler replaces the default one: a proxy would carry a local
-        # send, which skipped every label and scanner check, off this machine
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+        # an explicit ProxyHandler replaces the default one, so ambient proxy settings are never
+        # used: a proxy would carry a local send, which skipped every label and scanner check, off
+        # this machine. Only an explicit HERA_HTTPS_PROXY is honoured, and only for remote https.
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(remote_proxy_for(dest)), _NoRedirect)
         timeout = dest.timeout_s if dest.timeout_s is not None else self.timeout
         try:
             with opener.open(req, timeout=timeout) as resp:
