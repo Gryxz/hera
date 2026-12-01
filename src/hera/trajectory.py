@@ -2,8 +2,9 @@
 
 A trajectory is the sequence of model turns and tool results of one attempt, copied out of ``turns``
 once the attempt is finished, so a verified attempt can later become training data. It holds model
-text and repository text, so it carries the repository's class (``repo_class``) and stays on this
-machine like the rest of the store. Recording refuses when the class is unknown (default-deny).
+text and repository text, so it carries the repository's class (``repo_class``), or ``sensitive`` when
+any artefact label of the attempt is ``sensitive``, and stays on this machine like the rest of the
+store. Recording refuses when the repository class is unknown (default-deny).
 
 A teacher review is what the rung-3 ``diagnose`` call of the recovery ladder produced for one attempt:
 the outcome (``ok`` with text, or why it was skipped), and which provider and model gave it. It is
@@ -55,15 +56,31 @@ def _repo_class(conn: sqlite3.Connection, task_id: str) -> str:
     return row["class"]
 
 
+def has_sensitive_label(conn: sqlite3.Connection, attempt_id: str) -> bool:
+    """Whether any label of the attempt's artefacts (ids ``<attempt_id>:...``) is ``sensitive``."""
+    prefix = attempt_id + ":"
+    return conn.execute("SELECT 1 FROM labels WHERE substr(artefact_id, 1, ?) = ? AND repo_class = 'sensitive'"
+                        " LIMIT 1", (len(prefix), prefix)).fetchone() is not None
+
+
 def record_trajectory(conn: sqlite3.Connection, attempt_id: str, receipt_id: str | None = None) -> int:
     """Copy the finished attempt's turns into ``trajectories``; return the new row id.
 
-    ``receipt_id`` links the receipt that verified the attempt, if any. One record per attempt."""
-    att = conn.execute("SELECT task_id FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+    ``receipt_id`` links the receipt that verified the attempt, if any; it must belong to the attempt's
+    task. A running attempt is refused. One record per attempt."""
+    att = conn.execute("SELECT task_id, status FROM attempts WHERE id=?", (attempt_id,)).fetchone()
     if att is None:
         raise KeyError(f"unknown attempt {attempt_id!r}")
+    if att["status"] == "running":
+        raise ValueError(f"attempt {attempt_id!r} is still running")
     task_id = att["task_id"]
+    if receipt_id is not None:
+        rec = conn.execute("SELECT task_id FROM receipts WHERE id=?", (receipt_id,)).fetchone()
+        if rec is not None and rec["task_id"] != task_id:      # an unknown id fails the foreign key
+            raise ValueError(f"receipt {receipt_id!r} does not belong to task {task_id!r}")
     repo_class = _repo_class(conn, task_id)
+    if has_sensitive_label(conn, attempt_id):
+        repo_class = "sensitive"
     steps = json.dumps(steps_of(conn, attempt_id), sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(steps.encode("utf-8")).hexdigest()
     return _commit(conn, "INSERT INTO trajectories(attempt_id, task_id, receipt_id, repo_class, steps_json,"

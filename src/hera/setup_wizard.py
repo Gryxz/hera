@@ -172,6 +172,24 @@ def _parse_choice(options: dict):
     return parse
 
 
+def _parse_model_choice(models: list):
+    """A menu number first (it is what the prompt asks for), then the exact name, then a name that differs only
+    in case, when exactly one does."""
+    numbers = {str(i): m for i, m in enumerate(models, 1)}
+
+    def parse(raw: str):
+        key = raw.strip()
+        if key in numbers:
+            return numbers[key]
+        if key in models:
+            return key
+        twins = [m for m in models if m.lower() == key.lower()]
+        if len(twins) == 1:
+            return twins[0]
+        raise _Refused(f"Answer one of: {', '.join(numbers)}.")
+    return parse
+
+
 def _parse_yes_no(raw: str) -> bool:
     key = raw.strip().lower()
     if key in ("y", "yes"):
@@ -401,10 +419,23 @@ def _ps_output() -> str | None:
     """The command lines of the running processes (``ps``, local only, no network). None when ps fails."""
     import subprocess
     try:
-        r = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, errors="replace", timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None
+
+
+def _runs_mlx_server(tokens: list) -> bool:
+    """True when the command line runs mlx_lm.server (``mlx_lm.server``, ``-m mlx_lm.server``, ``mlx_lm
+    server``), not when it only mentions it, e.g. in the name of a log file."""
+    base = [t.rsplit("/", 1)[-1] for t in tokens]
+    runner = bool(base) and (base[0].lower().startswith("python") or base[0] in ("uv", "uvx", "pipx", "env"))
+    for i, name in enumerate(base):
+        if not (i == 0 or runner or tokens[i - 1] == "-m"):
+            continue
+        if name == "mlx_lm.server" or (name == "mlx_lm" and tokens[i + 1:i + 2] == ["server"]):
+            return True
+    return False
 
 
 def _ps_servers(ps_output: str | None):
@@ -418,7 +449,7 @@ def _ps_servers(ps_output: str | None):
             tokens = shlex.split(line)
         except ValueError:
             continue
-        if "mlx_lm.server" in line or "mlx_lm server" in line:
+        if _runs_mlx_server(tokens):
             kind = "mlx_lm"
         elif any(t.rsplit("/", 1)[-1] == "llama-server" for t in tokens):
             kind = "llamacpp"
@@ -514,7 +545,7 @@ def _step_local(args, io: _IO, result: dict, port_flag, model_flag) -> dict | No
     for i, m in enumerate(models, 1):
         io.say(f"   {i}) {m}" + ("  (running)" if m == running else ""))
     model = io.ask(f"Which model? 1-{len(models)} [{pick + 1}]:",
-                   _parse_choice({**{str(i): m for i, m in enumerate(models, 1)}, **{m.lower(): m for m in models}}),
+                   _parse_model_choice(models),
                    default=models[pick])
     return {"server": server, "model": model}
 

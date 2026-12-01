@@ -17,6 +17,7 @@ The tools change often; the table is data so a correction is a one-line change p
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Mapping, Sequence
@@ -329,7 +330,8 @@ def _backends(rec: CapabilityRecord) -> list[str]:
 def _installed(port: RuntimePort, rec: CapabilityRecord) -> tuple[bool | None, str]:
     if rec.runtimes is None:
         return None, "could not tell whether it is installed (the runtime probe failed)"
-    found = [r for r in rec.runtimes if r.name in port.detect]
+    # llama-cli is recorded as llama.cpp too, but it cannot serve: it alone is not "installed"
+    found = [r for r in rec.runtimes if r.name in port.detect and r.via != "llama-cli"]
     if found:
         found = sorted(found, key=lambda r: r.via != port.argv[0])   # name the program the supervisor launches
         r = found[0]
@@ -549,13 +551,17 @@ def render_launch(port: RuntimePort, *, model: str, port_no: int, context: int, 
         checked, digests = modelpolicy.check_model(model, file_only=port.model_is_local_file)
         values["{model}"] = str(checked)
 
+    def replacement(m: re.Match) -> str:
+        if m.group(0) not in values:
+            raise ValueError(f"unfilled placeholder in the {port.id} launch template: {m.string!r}")
+        return values[m.group(0)]
+
     def fill(text: str) -> str:
-        for k, v in values.items():
-            text = text.replace(k, v)
-        return text
+        # one pass over the template: a substituted value (the checked model path) is never rewritten
+        return _PLACEHOLDER.sub(replacement, text)
     argv = [fill(a) for a in port.argv]
     if override.executable:
-        argv[0] = override.executable
+        argv[0] = os.path.expanduser(override.executable)      # as doctor._exe_found reads it
     env = [(k, fill(v)) for k, v in port.env]
     if port.memory.mode == "flag":
         argv += [fill(a) for a in port.memory.args]
@@ -564,7 +570,9 @@ def render_launch(port: RuntimePort, *, model: str, port_no: int, context: int, 
     if not enable_thinking:
         argv += list(port.thinking.launch_args)
         env += list(port.thinking.env)
-    left = [t for t in argv + [v for _, v in env] if _PLACEHOLDER.search(t)]
+    # text fill() did not produce; a filled template may hold braces that came from a value (a path)
+    unfilled = [override.executable, *port.thinking.launch_args, *(v for _, v in port.thinking.env)]
+    left = [t for t in unfilled if _PLACEHOLDER.search(t)]
     if left:
         raise ValueError(f"unfilled placeholder in the {port.id} launch template: {left[0]!r}")
     argv += list(extra)

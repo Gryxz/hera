@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 
 from .artifacts import index, manifest
 from .report import _receipt_facts
-from .trajectory import build_trajectory
+from .trajectory import build_trajectory, has_sensitive_label
 from .types import RepoClass
 
 FORMAT = "hera-dataset/1"
@@ -113,8 +113,9 @@ def _parse_class(value) -> RepoClass | None:
 
 
 def _repo_class(conn: sqlite3.Connection, task_id: str, attempt_id: str) -> RepoClass | None:
-    """The stricter of the policy class now and the class recorded with the trajectory, if any.
-    None when either is missing or not a known class (the attempt is then never exported)."""
+    """The stricter of the policy class now and the class recorded with the trajectory, if any;
+    ``sensitive`` when any artefact label of the attempt is. None when the policy class is missing or
+    either class is not a known one (the attempt is then never exported)."""
     row = conn.execute("SELECT p.class FROM tasks t JOIN repo_policy p ON p.repo_id = t.repo_id WHERE t.id=?",
                        (task_id,)).fetchone()
     cls = _parse_class(row[0]) if row is not None else None
@@ -126,6 +127,8 @@ def _repo_class(conn: sqlite3.Connection, task_id: str, attempt_id: str) -> Repo
         if recorded is None:
             return None
         cls = max(cls, recorded, key=index.STRICTNESS.__getitem__)
+    if has_sensitive_label(conn, attempt_id):
+        return RepoClass.SENSITIVE
     return cls
 
 
