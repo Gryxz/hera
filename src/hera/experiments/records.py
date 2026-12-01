@@ -198,8 +198,12 @@ def evidence(conn: sqlite3.Connection, experiment_id: str, objects) -> tuple:
 
 
 def live_results(conn: sqlite3.Connection, experiment_id: str) -> tuple[list[tuple[str, str | None]], list[int]]:
-    """Live verdicts (newest receipt per task) in the order they were recorded, with their ids."""
-    rows = sorted((r for r in newest_per_task(conn, experiment_id) if r["purpose"] == "live"), key=lambda r: r["id"])
+    """Live verdicts (newest receipt per task) in the order each task was first recorded, with their
+    ids: re-verifying a task does not move it out of the first rollback window."""
+    first = dict(conn.execute("SELECT task_id, MIN(id) FROM evaluations WHERE experiment_id=? AND purpose='live' "
+                              "GROUP BY task_id", (experiment_id,)).fetchall())
+    rows = sorted((r for r in newest_per_task(conn, experiment_id) if r["purpose"] == "live"),
+                  key=lambda r: first.get(r["task_id"], r["id"]))
     return [(r["task_id"], r["verdict"]) for r in rows], [r["id"] for r in rows]
 
 

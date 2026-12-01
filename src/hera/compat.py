@@ -75,7 +75,7 @@ def probe_case_sensitive(directory: str | os.PathLike) -> bool | None:
     """Whether the file system holding ``directory`` is case-sensitive, by creating a temporary file
     and looking it up with its case swapped. The nearest existing parent is probed if the directory
     does not exist yet. None if no file could be created there (read-only, no permission)."""
-    d = os.path.abspath(os.fspath(directory))
+    d = os.path.realpath(os.fspath(directory))      # resolve `link/..` as the OS does, not as text
     while not os.path.isdir(d):
         parent = os.path.dirname(d)
         if parent == d:

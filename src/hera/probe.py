@@ -151,7 +151,7 @@ def local_result(status: int, body: bytes, options=LOCAL_OPTIONS) -> dict:
     stripped). Without probabilities it is False and the report says the server is unusable."""
     try:
         obj = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         obj = None
     ok = status == 200 and isinstance(obj, dict)
     out = {"ok": ok, "http_status": status, "response_shape": shape_of(body), "option_tokens_present": False,
@@ -172,8 +172,14 @@ def local_result(status: int, body: bytes, options=LOCAL_OPTIONS) -> dict:
         out["note"] = (f"token probabilities present but option token(s) {', '.join(missing)} not among the "
                        f"{len(cands)} candidates: {UNUSABLE}")
         return out
-    out.update(option_tokens_present=True, usable_for_score=True,
-               note="every option token is among the first token's candidates")
+    out["option_tokens_present"] = True
+    # usable only if the scorer itself would score this reply (valid probabilities, every option > 0)
+    from .inference.adapters.llamacpp import score_reply
+    _, reason = score_reply(status, body, list(options), list(options))
+    if reason:
+        out["note"] = f"the option tokens are present but the scorer would abstain ({reason}): {UNUSABLE}"
+        return out
+    out.update(usable_for_score=True, note="every option token is among the first token's candidates")
     return out
 
 

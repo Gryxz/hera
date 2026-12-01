@@ -24,7 +24,8 @@ HELDOUT_FORMAT = "hera-heldout/1"
 NEWEST_PER_TASK_SQL = (
     "SELECT e.*, v.verdict AS verdict FROM evaluations e LEFT JOIN verdicts v ON v.receipt_id = e.receipt_id "
     "WHERE e.experiment_id = ? AND e.id = (SELECT MAX(e2.id) FROM evaluations e2 "
-    "WHERE e2.experiment_id = e.experiment_id AND e2.task_id = e.task_id) ORDER BY e.task_id")
+    "WHERE e2.experiment_id = e.experiment_id AND e2.task_id = e.task_id AND e2.purpose = e.purpose) "
+    "ORDER BY e.task_id, e.purpose")   # per purpose: a live result never hides a held-out one
 
 
 def _rows(conn: sqlite3.Connection, sql: str, args: tuple) -> list[sqlite3.Row]:
@@ -48,7 +49,7 @@ def heldout_tasks(objects, heldout_hash: str) -> frozenset[str]:
 
 
 def newest_per_task(conn: sqlite3.Connection, experiment_id: str) -> list[sqlite3.Row]:
-    """The newest evaluation per ``(experiment, task)`` (section 3, dispute supersession), with the
+    """The newest evaluation per ``(experiment, task, purpose)`` (section 3, dispute supersession), with the
     verdict of its receipt. ``decide`` reads only these rows."""
     return _rows(conn, NEWEST_PER_TASK_SQL, (experiment_id,))
 

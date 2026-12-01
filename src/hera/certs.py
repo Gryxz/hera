@@ -23,7 +23,8 @@ NAME_RE = re.compile(r"[a-z0-9-]{1,32}")
 CURVE = "prime256v1"          # the name OpenSSL and LibreSSL both use for NIST P-256
 DAYS = 3650
 TIMEOUT = 30
-_PEM = re.compile(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.S)
+# markers only at the start of a line, as OpenSSL reads them (a mid-line one is comment text)
+_PEM = re.compile(r"^-----BEGIN CERTIFICATE-----[ \t\r]*\n(.*?)^-----END CERTIFICATE-----", re.S | re.M)
 
 
 class CertError(Exception):
@@ -67,7 +68,8 @@ def _run(argv: list[str]) -> bytes:
 
 
 def _write_new(path: Path, data: bytes, mode: int) -> None:
-    """Create ``path`` (never overwrite) with exactly ``mode``."""
+    """Create ``path`` (never overwrite) with exactly ``mode``. On a failed write the file this call
+    created is removed again; a file that already existed is never touched."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         if hasattr(os, "fchmod"):
@@ -75,9 +77,14 @@ def _write_new(path: Path, data: bytes, mode: int) -> None:
         with os.fdopen(fd, "wb") as f:
             fd = -1
             f.write(data)
-    finally:
+    except BaseException:
         if fd != -1:
             os.close(fd)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def make_keypair(name: str, dest_dir: Path | str | None = None) -> tuple[Path, Path]:
@@ -108,11 +115,10 @@ def make_keypair(name: str, dest_dir: Path | str | None = None) -> tuple[Path, P
             raise CertError("openssl did not produce a certificate")
         _write_new(cert_path, cert_pem, 0o644)
     except BaseException:
-        for p in (key_path, cert_path):   # leave no half pair behind (both were created by this call)
-            try:
-                p.unlink()
-            except OSError:
-                pass
+        try:                              # leave no half pair behind; only the key is ours to remove
+            key_path.unlink()             # (a failed _write_new removes its own file, never another's)
+        except OSError:
+            pass
         raise
     return key_path, cert_path
 

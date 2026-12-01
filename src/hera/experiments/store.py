@@ -125,12 +125,18 @@ def _check_short(value, where: str, depth: int = 0) -> None:
     if value is None or isinstance(value, bool):
         return
     if isinstance(value, int):
+        if abs(value) > 2 ** 53:
+            raise LedgerError(f"{where}: integer too large")
         return
     if isinstance(value, float):
         if not math.isfinite(value):
             raise LedgerError(f"{where}: not a finite number")
         return
     if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise LedgerError(f"{where}: not valid Unicode text") from None
         if len(value) > MAX_STRING or any(ch in value for ch in "/\\") or any(
                 ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise LedgerError(f"{where}: only identifiers and short names (no paths, no text)")
@@ -343,13 +349,28 @@ def verify(conn: sqlite3.Connection) -> tuple[bool, int | None]:
     Recomputes the chain, then checks that every row of the five row tables equals the payload of
     exactly one event of its type (same experiment). ``first_bad_seq`` is the lowest seq of a broken
     link, an edited event or an event whose row was edited, removed or duplicated; it is ``None``
-    with ``ok`` False only when the fault is a row that has no event at all."""
+    with ``ok`` False only when the fault is a row that has no event at all. All reads come from one
+    snapshot, so a concurrent writer cannot make an intact ledger look broken."""
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN")
+    try:
+        return _verify_snapshot(conn)
+    finally:
+        if own:
+            conn.execute("ROLLBACK")
+
+
+def _verify_snapshot(conn: sqlite3.Connection) -> tuple[bool, int | None]:
     bad: list[int] = []
     prev = GENESIS
     row_events: dict[str, list[sqlite3.Row]] = {table: [] for table in ROW_EVENTS}
     for ev in events(conn):
-        if ev["prev_hash"] != prev or ev["this_hash"] != _digest(
-                prev, ev["at"], ev["experiment_id"], ev["type"], ev["payload_json"]):
+        try:      # a value edited in from a SQLite shell (a BLOB, inf) is tampering, not a crash
+            digest = _digest(prev, ev["at"], ev["experiment_id"], ev["type"], ev["payload_json"])
+        except (TypeError, ValueError):
+            digest = None
+        if ev["prev_hash"] != prev or ev["this_hash"] != digest:
             bad.append(ev["seq"])
             break
         prev = ev["this_hash"]
@@ -373,8 +394,11 @@ def verify(conn: sqlite3.Connection) -> tuple[bool, int | None]:
                 continue
             owner = None if stored is None else (stored["id"] if table == "experiments"
                                                   else stored["experiment_id"])
-            if key in matched or stored is None or owner != ev["experiment_id"] \
-                    or _canon(stored) != _canon(payload):
+            try:
+                same = stored is not None and _canon(stored) == _canon(payload)
+            except (TypeError, ValueError):
+                same = False
+            if key in matched or not same or owner != ev["experiment_id"]:
                 bad.append(ev["seq"])
                 continue
             matched.add(key)
