@@ -193,7 +193,7 @@ def snapshot_dict(cfg: Config) -> dict:
     for name, p in sorted(cfg.providers.items()):
         providers[name] = {"kind": p.kind, "url": p.url, "model": p.model, "tier": p.tier,
                            "local": p.local, "send_store_false": p.send_store_false,
-                           "dialect": p.dialect,
+                           "dialect": p.dialect, "timeout_s": p.timeout_s,
                            "extra_header_names": sorted(h for h in p.extra_headers if not _secret_like(h))}
     return {"format": "hera-config/1",
             "budget": _scrub(asdict(cfg.budget)),

@@ -61,6 +61,7 @@ done
 if [ -t 1 ]; then G=$'\033[32m'; R=$'\033[31m'; B=$'\033[1m'; N=$'\033[0m'; else G=""; R=""; B=""; N=""; fi
 ok()   { printf '%s✓%s %s\n' "$G" "$N" "$1"; }
 fail() { printf '%s✗%s %s\n' "$R" "$N" "$1"; shift; for l in "$@"; do printf '  Fix: %s\n' "$l"; done; exit 1; }
+is_yes() { case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in y|yes) return 0 ;; esac; return 1; }  # one rule for every prompt
 
 # Show the exact command (INSTALL_CMD is both printed and run, so shown == run), then ask once.
 # Returns 0 only for a clear yes. Default is no; with no terminal and no --yes nothing is installed.
@@ -74,7 +75,7 @@ offer_install() {  # $1 = what is missing; the command is in INSTALL_CMD
   if [ "$YES" = 1 ]; then return 0; fi
   if [ -t 0 ]; then
     read -r -p "Install this now? [y/N] " ans || ans=""
-    case "$ans" in y|Y|yes|YES|Yes) return 0 ;; esac
+    if is_yes "$ans"; then return 0; fi
     return 1
   fi
   echo "(no terminal to ask in, so nothing is installed; add --yes to agree in advance)"
@@ -226,7 +227,7 @@ else
     yes) want=1 ;;
     no) want=0 ;;
     ask) if [ -t 0 ]; then read -r -p "Add a 'hera' shortcut to $RCFILE so you can just type hera? [y/N] " ans || ans=""
-           case "$ans" in y|Y|yes|YES) want=1 ;; esac
+           if is_yes "$ans"; then want=1; fi
          fi ;;
   esac
   if [ "$want" = 1 ]; then
@@ -244,9 +245,10 @@ set +e; "$VENV/bin/hera" doctor; rc=$?; set -e
 if [ ! -f "$HHOME/hera.toml" ] && "$VENV/bin/hera" setup --help >/dev/null 2>&1; then
   if [ -t 0 ]; then
     echo; echo "${B}hera setup${N}"
-    # the wizard writes nothing when no model server answers yet; that is not a failed install
+    # a wizard that stops (no model server yet, a file it could not write, ...) is not a failed install:
+    # HERA is installed, so say the wizard did not finish (it printed why) and how to run it again
     set +e; "$VENV/bin/hera" setup; src=$?; set -e
-    [ "$src" -eq 0 ] || echo "Next: start your model server (Ollama, LM Studio or mlx_lm), then run   $VENV/bin/hera setup"
+    [ "$src" -eq 0 ] || echo "Next: start your model server (Ollama, LM Studio or mlx_lm) or fix the problem shown above, then run   $VENV/bin/hera setup"
   else
     echo "Next: choose your AI settings with   $VENV/bin/hera setup"
   fi

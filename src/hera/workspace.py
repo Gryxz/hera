@@ -187,6 +187,15 @@ class Worktree:
         return self.head()
 
 
+def _same_dir(a, b) -> bool:
+    """True when ``a`` and ``b`` are the same directory on disk. A path compare is not enough on a
+    case-insensitive volume: git reports the on-disk letter case, the user may type another."""
+    try:
+        return Path(a).resolve() == Path(b).resolve() or os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 class TaskRepo:
     def __init__(self, task_id: str, base_commit: str):
         self.task_id = _check_id(task_id, "task id")
@@ -209,7 +218,7 @@ class TaskRepo:
         # a git clone error; the clone below still decides for anything that passes this
         probe = _git(["rev-parse", "--absolute-git-dir"], cwd=src, check=False)
         found = probe.stdout.decode("utf-8", "replace").strip() if probe.returncode == 0 else ""
-        if not found or not (Path(found).resolve() == src or (src / ".git").exists()):
+        if not found or not (_same_dir(found, src) or (src / ".git").exists()):
             raise ValueError("source repository path is not a git repository")
         work = paths.work_dir()
         root = work / task_id

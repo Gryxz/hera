@@ -302,7 +302,10 @@ set +e; "$VENV/bin/hera" doctor; rc=$?; set -e
 if [ ! -f "$HHOME/hera.toml" ] && "$VENV/bin/hera" setup --help >/dev/null 2>&1; then
   if [ -t 0 ]; then
     echo; echo "${B}hera setup${N}"
-    "$VENV/bin/hera" setup || fail "hera setup did not finish." "$VENV/bin/hera setup"
+    # a wizard that stops (no model server yet, a file it could not write, ...) is not a failed install:
+    # HERA is installed, so say the wizard did not finish (it printed why) and how to run it again
+    set +e; "$VENV/bin/hera" setup; src=$?; set -e
+    [ "$src" -eq 0 ] || echo "Next: start your model server (Ollama, LM Studio or mlx_lm) or fix the problem shown above, then run   $VENV/bin/hera setup"
   else
     echo "Next: choose your AI settings with   $VENV/bin/hera setup"
   fi

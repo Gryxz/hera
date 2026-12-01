@@ -6,6 +6,7 @@ one block whatever the file size. No database index here (W1.3) and no tree arti
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import os
@@ -17,6 +18,11 @@ from typing import BinaryIO, Callable, Iterable, Iterator
 
 from .. import paths
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - no flock on this platform
+    fcntl = None
+
 BLOCK_SIZE = 1 << 20  # 1 MiB
 _ID = re.compile(r"[0-9a-f]{64}")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -26,6 +32,25 @@ _RDONLY = os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _BINARY
 
 # Every read of file content goes through this one name, so a test can measure block sizes.
 _read = os.read
+
+
+OBJECTS_LOCK = "objects.lock"
+
+
+@contextlib.contextmanager
+def objects_lock(root: str | os.PathLike):
+    """Exclusive lock on a store's objects, taken by put's dedup-or-rename step and by gc around
+    its re-check and unlink, so a put of an object gc is deleting either renews it before gc
+    re-checks (gc keeps it) or runs after the unlink (put writes it again)."""
+    if fcntl is None:  # pragma: no cover
+        yield
+        return
+    fd = os.open(Path(root) / OBJECTS_LOCK, os.O_RDWR | os.O_CREAT | _CLOEXEC | _NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
 
 
 class ArtifactNotFound(KeyError):
@@ -180,19 +205,20 @@ class LocalArtifactStore:
     def _commit(self, tmp_name: str, content_hash: str) -> None:
         """put steps 6 to 8: dedup, chmod 0444, rename into the fan-out directory, fsync it."""
         target = self.object_path(content_hash)
-        try:
-            existing = os.lstat(target)
-        except FileNotFoundError:
-            existing = None
-        if existing is not None and stat.S_ISREG(existing.st_mode):
-            # renew the mtime: a fresh put must restart gc's grace window on a deduped object
-            os.utime(target, follow_symlinks=False)
-            _unlink_quietly(tmp_name)
-            return
-        os.chmod(tmp_name, 0o444)
-        target.parent.mkdir(exist_ok=True)
-        os.replace(tmp_name, target)
-        _fsync_dir(target.parent)
+        with objects_lock(self.root):  # excludes gc's re-check-and-unlink (see objects_lock)
+            try:
+                existing = os.lstat(target)
+            except FileNotFoundError:
+                existing = None
+            if existing is not None and stat.S_ISREG(existing.st_mode):
+                # renew the mtime: a fresh put must restart gc's grace window on a deduped object
+                os.utime(target, follow_symlinks=False)
+                _unlink_quietly(tmp_name)
+                return
+            os.chmod(tmp_name, 0o444)
+            target.parent.mkdir(exist_ok=True)
+            os.replace(tmp_name, target)
+            _fsync_dir(target.parent)
 
     # -- read ----------------------------------------------------------------------------------
     def _open_object(self, content_hash: str) -> int:

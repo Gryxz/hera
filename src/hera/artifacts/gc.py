@@ -1,7 +1,8 @@
 """Artifact garbage collection (docs/ARTIFACTS.md section 8).
 
-``plan()`` only reads. ``apply()`` deletes the candidates ``plan()`` found: the index row first, in its
-own transaction (a foreign-key or trigger refusal skips that candidate), then the file.
+``plan()`` only reads. ``apply()`` deletes the candidates ``plan()`` found: for each object it re-checks
+the roots, deletes the index row (a foreign-key or trigger refusal skips that candidate) and unlinks the
+file in one transaction that also holds the store's objects lock (see ``apply``).
 
 Roots, never removed: pinned artifacts; artifacts named by any ``index.REFERENCING_TABLES`` column; any
 object or ``*.tmp`` / ``*.part`` file whose mtime is younger than the grace period; and every member
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import index, manifest
-from .store import LocalArtifactStore
+from .store import LocalArtifactStore, objects_lock
 
 GRACE_SECONDS = 24 * 3600
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -119,8 +120,8 @@ def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | No
 
 
 def _still_unrooted(conn: sqlite3.Connection, c: Candidate, now: float, grace: float) -> str | None:
-    """Inside the write lock: why an 'unindexed' candidate became a root since plan(), or None."""
-    if conn.execute("SELECT 1 FROM artifacts WHERE hash=?", (c.ident,)).fetchone():
+    """Inside the write lock: why a candidate became a root since plan(), or None."""
+    if c.kind == "unindexed" and conn.execute("SELECT 1 FROM artifacts WHERE hash=?", (c.ident,)).fetchone():
         return "indexed since gc plan"
     if conn.execute("SELECT 1 FROM artifact_pins WHERE hash=? LIMIT 1", (c.ident,)).fetchone():
         return "pinned since gc plan"
@@ -141,44 +142,43 @@ def _still_unrooted(conn: sqlite3.Connection, c: Candidate, now: float, grace: f
 def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
     """Delete the planned candidates; return (removed, skipped with reason).
 
-    An 'unindexed' object is re-checked and unlinked while holding the write lock, so a concurrent
-    put() (which renews the mtime) or record()/pin made after plan() keeps it."""
+    An object (indexed or not) is re-checked, its index row deleted and its file unlinked while
+    holding both the database write lock and the store's objects lock, all before COMMIT. So a
+    concurrent put() (which renews the mtime under the objects lock) or a record()/pin made after
+    plan() keeps it, and no record() can commit between the row delete and the unlink."""
     removed, skipped = [], []
     now = time.time() if plan_.now is None else plan_.now
     for c in plan_.candidates:
-        if c.kind == "unindexed":
+        if c.kind in ("unindexed", "indexed"):
+            reason = None
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    reason = _still_unrooted(conn, c, now, plan_.grace)
-                    if reason is None:
-                        try:
-                            os.unlink(c.path)
-                        except FileNotFoundError:
-                            pass
-                        except OSError as exc:
-                            reason = str(exc)
-                finally:
-                    conn.execute("COMMIT")
-            except sqlite3.Error as exc:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
+                    # <root>/sha256/<2 hex>/<62 hex>: the lock lives at the store root
+                    with objects_lock(c.path.parent.parent.parent):
+                        reason = _still_unrooted(conn, c, now, plan_.grace)
+                        if reason is None and c.kind == "indexed":
+                            conn.execute("DELETE FROM artifacts WHERE hash=?", (c.ident,))
+                        if reason is None:
+                            try:
+                                os.unlink(c.path)
+                            except FileNotFoundError:
+                                pass
+                            except OSError as exc:
+                                reason = str(exc)
+                    # an indexed object whose file stayed keeps its row too
+                    conn.execute("ROLLBACK" if reason is not None and c.kind == "indexed" else "COMMIT")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            except (sqlite3.Error, OSError) as exc:
                 reason = str(exc)
             if reason is None:
                 removed.append(c)
             else:
                 skipped.append((c, reason))
             continue
-        if c.kind == "indexed":
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                conn.execute("DELETE FROM artifacts WHERE hash=?", (c.ident,))
-                conn.execute("COMMIT")
-            except sqlite3.Error as exc:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                skipped.append((c, str(exc)))
-                continue
         try:
             os.unlink(c.path)
         except FileNotFoundError:

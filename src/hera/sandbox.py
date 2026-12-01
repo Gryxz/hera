@@ -180,6 +180,14 @@ def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Seq
         "(version 1)",
         "(allow default)",
         "(deny network*)",
+        # (allow default) leaves IPC that outlives a run or crosses runs: a POSIX shared-memory
+        # segment, a mach service name, a user preference (cfprefsd writes it to disk for us) or
+        # the pasteboard would carry what one run may read (hidden checks) to a later run that
+        # may not. POSIX semaphores stay allowed: multiprocessing needs them.
+        "(deny ipc-posix-shm*)",
+        "(deny mach-register)",
+        "(deny user-preference-write)",
+        '(deny mach-lookup (global-name "com.apple.pasteboard.1"))',
         "(deny file-write*)",
         "(allow file-write* " + " ".join(f"(subpath {_sb(p)})" for p in write_ok) + ")",
         '(allow file-write* (literal "/dev/null") (literal "/dev/zero") '
@@ -385,34 +393,70 @@ def _carries_profile(lib, pid: int, ok: bytes, no: bytes) -> bool:
             and lib.sandbox_check(pid, b"file-read-data", flags, ctypes.c_char_p(no)) == 1)
 
 
-def _kill_escaped(marks: tuple[str, str]) -> int:
+def _scan_profile(lib, ok: bytes, no: bytes, skip) -> tuple[list[int], list[int]] | None:
+    """(pids carrying this run's profile, other pids), not looking at the pids in ``skip``;
+    None when the process list cannot be read."""
+    import ctypes
+    n = lib.proc_listallpids(None, 0)
+    if n <= 0:
+        return None
+    buf = (ctypes.c_int * (n + 256))()
+    n = lib.proc_listallpids(buf, ctypes.sizeof(buf))
+    if n <= 0:
+        return None
+    ours, theirs = [], []
+    for pid in buf[:n]:
+        if pid > 1 and pid not in skip:
+            (ours if _carries_profile(lib, pid, ok, no) else theirs).append(pid)
+    return ours, theirs
+
+
+def _kill_escaped(marks: tuple[str, str], deadline_s: float = 10.0) -> int:
     """macOS: SIGKILL every process still running under this run's profile (one that left the
     process group with setsid, which ``_kill_group`` cannot reach). Returns how many were killed.
-    Best effort: without the system calls it does nothing, as before."""
+    Best effort: without the system calls it does nothing, as before.
+
+    Listing and killing are not atomic, so a process that keeps forking and exiting would get a
+    new pid between the two. Each one found is first stopped (SIGSTOP: a stopped process cannot
+    fork), and the list is read again until a pass over every pid finds no running one; only then
+    are they all killed. In between, pids already found to be someone else's are not checked
+    again (a pass over every pid can take longer than one fork); the pass that ends the loop
+    checks them all, so a reused pid is still found."""
     lib = _darwin_libsystem()
     if lib is None:
         return 0
-    import ctypes
     ok, no = (os.fsencode(m) for m in marks)
-    me, killed = os.getpid(), 0
-    for _ in range(5):                  # a straggler may fork while it is being killed
-        n = lib.proc_listallpids(None, 0)
-        if n <= 0:
-            return killed
-        buf = (ctypes.c_int * (n + 256))()
-        n = lib.proc_listallpids(buf, ctypes.sizeof(buf))
-        if n <= 0:
-            return killed
-        found = [pid for pid in buf[:n] if pid > 1 and pid != me and _carries_profile(lib, pid, ok, no)]
-        if not found:
-            return killed
-        for pid in found:
+    me = os.getpid()
+    stopped: set[int] = set()
+    others: set[int] = set()
+    end = time.monotonic() + deadline_s
+    full = True                         # the first pass checks every pid
+    while time.monotonic() < end:
+        scan = _scan_profile(lib, ok, no, ({me} | stopped) if full else ({me} | stopped | others))
+        if scan is None:
+            break
+        ours, theirs = scan
+        others.update(theirs)
+        for pid in ours:
             try:
-                os.kill(pid, signal.SIGKILL)
-                killed += 1
+                os.kill(pid, signal.SIGSTOP)
+                stopped.add(pid)
             except (ProcessLookupError, PermissionError):
-                pass
-        time.sleep(0.05)
+                pass                    # gone, but a child it forked may still run: look again
+        if ours:
+            full = False
+            continue
+        if full:
+            break
+        time.sleep(0.01)                # let a stop already sent take effect, then check every pid
+        full = True
+    killed = 0
+    for pid in stopped:                 # stopped, so still alive and the pid not reused
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
+        except (ProcessLookupError, PermissionError):
+            pass
     return killed
 
 

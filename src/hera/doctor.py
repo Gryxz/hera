@@ -204,7 +204,12 @@ def check_proxy() -> Check:
     from .privacy.gateway import PROXY_ENV
     ambient = [k for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
                if os.environ.get(k, "").strip()]
-    if os.environ.get(PROXY_ENV, "").strip():
+    proxy = os.environ.get(PROXY_ENV, "").strip()
+    if proxy and urllib.parse.urlsplit(proxy).scheme.lower() not in ("http", "https"):
+        return Check("proxy", WARN, f"{PROXY_ENV} is set but is not an http:// or https:// URL, so HERA ignores "
+                     "it and remote providers connect directly",
+                     f"write it as a URL, for example `export {PROXY_ENV}=http://host:port`")
+    if proxy:
         return Check("proxy", OK, f"{PROXY_ENV} is set: remote https providers go through that proxy; "
                      "local models never do")
     if ambient:
@@ -469,15 +474,26 @@ SETUP_MARK = "# added by HERA setup"
 SHELL_RC_FILES = (".zshrc", ".bash_profile", ".bashrc")
 
 
+def _alias_target(line: str) -> str | None:
+    """The real path a setup-written `alias hera="'<path>'"` line points at (symlinks resolved), or None.
+    The scripts write the folder as the shell spelled it (`pwd`), which may go through a symlink."""
+    m = re.match(r"""\s*alias\s+hera=\"'(.*)'\"\s""", line)
+    if not m:
+        return None
+    path = m.group(1).replace("'\\''", "'")                  # setup-linux.sh's '\'' escape for a quote
+    path = re.sub(r'\\([\\"$`])', r"\1", path)              # setup-mac.sh's backslash escapes
+    return os.path.realpath(path)
+
+
 def _shortcut_rc(bindir: Path) -> Path | None:
     """The shell startup file holding the setup scripts' `hera` alias to this environment's `hera`, or None.
     Reads only those files' lines; an alias is invisible to a Python subprocess (shutil.which)."""
-    target = str(bindir / "hera")
+    spelled, target = str(bindir / "hera"), os.path.realpath(bindir / "hera")
     for name in SHELL_RC_FILES:
         rc = Path(os.path.expanduser("~")) / name
         try:
             with open(rc, encoding="utf-8", errors="replace") as fh:
-                if any(SETUP_MARK in line and target in line for line in fh):
+                if any(SETUP_MARK in line and (spelled in line or _alias_target(line) == target) for line in fh):
                     return rc
         except OSError:
             continue

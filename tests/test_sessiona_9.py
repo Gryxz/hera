@@ -17,12 +17,14 @@ def test_to_text_strips_invisible_format_characters(ch):
 
 def test_clean_applies_nfkc():
     assert clean("ＧＬＯＢＥＸ") == "GLOBEX"
-    assert clean("café") == "café"
+    # accents are folded away (NFKD, combining marks dropped) so a trailing accent cannot hide a match
+    assert clean("cafe\u0301") == "cafe" and clean("caf\u00e9") == "cafe"
 
 
 def test_clean_keeps_ordinary_text():
-    text = "Hello, world.\n\tTabs and newlines stay. café 日本"
+    text = "Hello, world.\n\tTabs and newlines stay. cafe 日本"
     assert clean(text) == text
+    assert clean(text.replace("cafe", "café")) == text
 
 
 @pytest.mark.parametrize("ch", SPLITTERS)

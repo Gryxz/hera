@@ -43,7 +43,7 @@ def cost_usd(price: TierPrice, u: Usage) -> float:
 
 # A paid call in flight: `reserve` writes one before the request leaves, `record` (or `release`)
 # removes it. The caps count these, so concurrent tasks under one HERA_HOME cannot all pass the
-# same pre-call total. Same DDL as the store migration; IF NOT EXISTS so either may create it.
+# same pre-call total. Created on first use by a Ledger (IF NOT EXISTS, so any process may).
 RESERVATIONS_DDL = ("CREATE TABLE IF NOT EXISTS spend_reservations (id INTEGER PRIMARY KEY, "
                     "at REAL NOT NULL, task_id TEXT, tier TEXT NOT NULL, usd REAL NOT NULL, "
                     "pid INTEGER NOT NULL)")
@@ -65,12 +65,22 @@ class Ledger:
     def __init__(self, conn: sqlite3.Connection, budget: Budget, prices: dict[str, TierPrice]):
         self.conn, self.budget, self.prices = conn, budget, prices
         self._reservations = False          # no store, or a read-only one: reserve() fails closed
-        if conn is not None:
+        # reservations a record() was attempted for: that request left, so release() must never
+        # drop them (a failed record keeps the hold counted; the dead-pid sweep charges it later)
+        self._billed: set[int] = set()
+        self._ensure_reservations()
+
+    def _ensure_reservations(self) -> bool:
+        """Create the reservations table if needed. A failure (a read-only store, or a write lock
+        held past the busy timeout) leaves reservations off for now; reserve() tries again, so a
+        momentary lock at construction does not disable paid calls for this Ledger's life."""
+        if self.conn is not None and not self._reservations:
             try:
-                conn.execute(RESERVATIONS_DDL)
+                self.conn.execute(RESERVATIONS_DDL)
                 self._reservations = True
             except sqlite3.OperationalError:
                 pass
+        return self._reservations
 
     @contextlib.contextmanager
     def _write_txn(self):
@@ -100,7 +110,10 @@ class Ledger:
                destination: str = "", model_id: str = "", at: float | None = None,
                reservation_id: int | None = None) -> float:
         """Record a call. With `reservation_id`, the call's reservation is removed in the same
-        transaction, so the caps never see the call twice or not at all."""
+        transaction, so the caps never see the call twice or not at all. If that transaction
+        fails, the reservation stays and keeps counting: a later release() of it is a no-op."""
+        if reservation_id is not None:
+            self._billed.add(reservation_id)    # the request left: never release this hold
         if tier not in self.prices:
             raise KeyError(f"no price for tier {tier!r}; refusing to record an unpriced call")
         usage = _bounded(usage)
@@ -116,6 +129,9 @@ class Ledger:
         with self._write_txn():
             self.conn.execute(insert, row)
             self.conn.execute("DELETE FROM spend_reservations WHERE id=?", (reservation_id,))
+        if not self.conn.in_transaction:
+            # committed: the row is gone and its id may be reused by a later reservation
+            self._billed.discard(reservation_id)
         return usd
 
     def reserve(self, *, task_id: str | None, tier: str, estimate_usd: float = 0.0,
@@ -126,7 +142,7 @@ class Ledger:
         None for a local call. Raises BudgetExceeded, reserving nothing, if a cap would be crossed."""
         if tier == "local":
             return None
-        if not self._reservations:
+        if not self._ensure_reservations():
             raise BudgetExceeded("reservation", 0.0, 0.0)     # cannot hold the spend: fail closed
         now = time.time() if now is None else now
         with self._write_txn():
@@ -139,8 +155,9 @@ class Ledger:
         return cur.lastrowid
 
     def release(self, reservation_id: int | None) -> None:
-        """Drop a reservation for a request that was never sent or certainly not billed."""
-        if reservation_id is None or not self._reservations:
+        """Drop a reservation for a request that was never sent or certainly not billed. A
+        reservation that record() was called for is kept: that call left and may be billed."""
+        if reservation_id is None or not self._reservations or reservation_id in self._billed:
             return
         self.conn.execute("DELETE FROM spend_reservations WHERE id=?", (reservation_id,))
 

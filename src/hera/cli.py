@@ -627,8 +627,14 @@ def _checks_freeze(a) -> int:
                 if not origin:
                     raise ValueError("the task workspace does not record its source repository, so it cannot be checked")
                 source = Path(origin)
-                if Path(a.repo).expanduser().resolve() != source:
-                    raise ValueError("the task already exists with a different source repository")
+                given = Path(a.repo).expanduser()
+                try:                            # the same folder, however its name is spelled (case, Unicode form)
+                    same = os.path.samefile(given, source)
+                except OSError:                 # one side is gone: only an exact path match counts
+                    same = given.resolve() == source
+                if not same:
+                    raise ValueError("the task already exists with a different source repository "
+                                     f"(it was frozen from {source})")
             except FileNotFoundError:
                 repo = TaskRepo.create(a.task, a.repo, a.base)
                 source = Path(a.repo).expanduser().resolve()

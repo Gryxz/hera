@@ -10,6 +10,7 @@ Tier 2 (unit W4.8): `build_tier2_pool` registers one worker-kind destination per
 returns a `WorkerPool` for one model."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import sqlite3
 from typing import Callable, Mapping, Sequence
@@ -121,12 +122,23 @@ def _problem(spec: ProviderSpec, env: Mapping[str, str], tiers) -> str:
     return ""
 
 
+# the upper bound modelhost accepts for max_context_tokens
+_UNSET_CONTEXT_LIMIT = 10_000_000
+
+
 def _local_settings(name: str, spec, attach, config: Config, settings: HostSettings):
     """[local_model] settings for a local provider with no host, but only when the user set
-    max_context_tokens or enable_thinking: without them the request stays exactly as before."""
+    max_context_tokens or enable_thinking: without them the request stays exactly as before.
+    The context limit applies only when max_context_tokens itself was set (thinking alone must not
+    impose the 12000-token default). With a command set, [local_model] describes the hosted model,
+    so a local provider the host does not serve gets none of it."""
     raw = config.local_model
-    if (name not in attach and spec.tier == "local" and isinstance(raw, dict)
+    if (name not in attach and spec.tier == "local" and not settings.command and isinstance(raw, dict)
             and {"max_context_tokens", "enable_thinking"} & set(raw)):
+        if "max_context_tokens" not in raw:
+            # the adapter (whose file is pinned) always checks the limit: give it the largest one
+            # [local_model] accepts, so in effect the local server's own limit decides
+            return dataclasses.replace(settings, max_context_tokens=_UNSET_CONTEXT_LIMIT)
         return settings
     return None
 
