@@ -227,7 +227,7 @@ def _validate_lock(data) -> dict:
     if not isinstance(models, dict):
         raise ModelRefused(f"{LOCK_NAME}: models must be a table of digest -> entry")
     for digest, e in models.items():
-        if not _DIGEST.match(str(digest)):
+        if not _DIGEST.fullmatch(str(digest)):
             raise ModelRefused(f"{LOCK_NAME}: {digest!r} is not a sha256:<64 lowercase hex> digest")
         if not isinstance(e, dict) or set(e) - _ENTRY_KEYS or not {"name", "format", "size"} <= set(e):
             raise ModelRefused(f"{LOCK_NAME}: {digest}: an entry is {{name, format, size}} and an optional note")

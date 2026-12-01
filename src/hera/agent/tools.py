@@ -747,6 +747,8 @@ class ToolBox:
             return _err("old text was not found")
         if n > 1:
             return _err(f"old text occurs {n} times; it must occur exactly once")
+        if text.find(old, text.find(old) + 1) != -1:          # str.count skips overlapping matches
+            return _err("old text occurs more than once (overlapping); it must occur exactly once")
         data = text.replace(old, new, 1).encode("utf-8")
         if len(data) > WRITE_MAX_BYTES:
             return _err("the result would be larger than the 256 KB limit")

@@ -118,11 +118,22 @@ def _advice_plain(advice: Any) -> dict:
     plain = _plain(advice)
     if not isinstance(plain, dict):
         raise DecisionLogError("advice must be a mapping or a dataclass")
-    reason = plain.get("abstain_reason")
-    if isinstance(reason, str) and len(reason) > ABSTAIN_REASON_CAP:
-        plain["abstain_reason"] = reason[:ABSTAIN_REASON_CAP]
+    _cap_reasons(plain)
     _check_scores_raw(plain)
     return plain
+
+
+def _cap_reasons(obj: Any) -> None:
+    """Cap every ``abstain_reason`` at any depth (a shadow Consult nests its Advice)."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "abstain_reason" and isinstance(v, str) and len(v) > ABSTAIN_REASON_CAP:
+                obj[k] = v[:ABSTAIN_REASON_CAP]
+            else:
+                _cap_reasons(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            _cap_reasons(v)
 
 
 def check_propensities(candidates: Sequence[str], propensities: Mapping[str, Any]) -> dict[str, Fraction]:

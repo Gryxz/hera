@@ -275,10 +275,23 @@ def draw(key: bytes, decision_id_: str) -> Fraction:
     return Fraction(int.from_bytes(digest, "big"), 1 << 256)
 
 
+def _string_keys(node: object) -> None:
+    """json.dumps turns an int or bool key into a string; refuse every non-string key at any depth."""
+    if isinstance(node, Mapping):
+        for k, v in node.items():
+            if type(k) is not str:
+                raise TypeError("state keys must be strings")
+            _string_keys(v)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            _string_keys(v)
+
+
 def state_bytes(state: Mapping) -> bytes:
     """Canonical bytes of the context: sorted keys, fixed separators, ASCII, no NaN."""
     if not isinstance(state, Mapping):
         raise TypeError("state must be a mapping")
+    _string_keys(state)
     return json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
                       allow_nan=False).encode("ascii")
 
