@@ -78,8 +78,12 @@ def is_finished(conn: sqlite3.Connection, experiment_id: str) -> bool:
     return types == {"finished"}
 
 
-def _passed_heldout(conn: sqlite3.Connection, experiment_id: str) -> bool:
-    return any(r["purpose"] == "heldout" and r["verdict"] == "PASS" for r in newest_per_task(conn, experiment_id))
+def _passed_heldout(conn: sqlite3.Connection, experiment_id: str, subject_hash: str | None = None) -> bool:
+    """A held-out PASS (newest receipt per task); with ``subject_hash``, one that judged that exact output,
+    so a PASS on one output never makes a sibling output usable."""
+    return any(r["purpose"] == "heldout" and r["verdict"] == "PASS"
+               and (subject_hash is None or r["subject_hash"] == subject_hash)
+               for r in newest_per_task(conn, experiment_id))
 
 
 # -- usable (section 5 rule 6) ---------------------------------------------------------------------
@@ -163,7 +167,7 @@ def usable(conn: sqlite3.Connection, content_hash: str, purpose: str, experiment
             exp = store.get(conn, exp_id)
             if exp is None or exp["target"] is None or (kinds is not None and exp["kind"] not in kinds):
                 continue
-            if incumbent(conn, exp["target"]) == exp_id and _passed_heldout(conn, exp_id):
+            if incumbent(conn, exp["target"]) == exp_id and _passed_heldout(conn, exp_id, content_hash):
                 return derived is None or _derived_ok(conn, exp_id, content_hash, objects, derived)
         return False
     except (LedgerError, sqlite3.Error):

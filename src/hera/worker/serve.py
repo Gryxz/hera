@@ -304,7 +304,10 @@ def chat_subset(body: bytes, *, model: str, max_tokens: int) -> bytes:
         if obj["reasoning_effort"] not in _REASONING:
             raise Refused(400, "reasoning_effort is not a known level")
         out["reasoning_effort"] = obj["reasoning_effort"]
-    return json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        return json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:                           # a lone surrogate escape ("\ud800") in the request
+        raise Refused(400, "the request holds text that is not valid Unicode") from None
 
 
 def _json_object(data: bytes):

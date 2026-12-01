@@ -131,6 +131,9 @@ def _check_argv(argv: Sequence[str]) -> list[str]:
     return out
 
 
+_MAX_LIMIT = 2 ** 62
+
+
 def _check_limits(limits: Mapping) -> sandbox.Limits:
     if not isinstance(limits, Mapping):
         raise ValueError("limits must be a mapping")
@@ -143,6 +146,8 @@ def _check_limits(limits: Mapping) -> sandbox.Limits:
         kinds = (int, float) if k == "wall_s" else (int,)
         if isinstance(v, bool) or not isinstance(v, kinds) or not v > 0:
             raise ValueError(f"limit {k} must be a positive number")
+        if k != "wall_s" and v > _MAX_LIMIT:             # setrlimit fails in the child beyond this
+            raise ValueError(f"limit {k} is too large")
     return sandbox.Limits(**limits)
 
 
@@ -235,7 +240,11 @@ class LocalWorkerRuntime:
         token = self.lease.current()
         if token is None:                                # no live lease: never start
             return self._result("fenced", "none", cwd_artifact)
-        result = self._execute(argv, cwd_artifact, lim, token)
+        try:
+            result = self._execute(argv, cwd_artifact, lim, token)
+        except BaseException:
+            self.lease.finish(token, ok=False)           # never leave the slot RUNNING
+            raise
         if result["status"] == "fenced" or not self.lease.finish(token, ok=result["status"] == "ok"):
             return self._result("fenced", "none", cwd_artifact)
         return result
