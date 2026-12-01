@@ -325,7 +325,10 @@ def parse_record(data: bytes) -> dict:
     its six keys and their types. Anything else raises `ValueError`."""
     if type(data) is not bytes or len(data) > RECORD_CAP_BYTES:
         raise ValueError("output record too large")
-    obj = json.loads(data.decode("ascii"))
+    try:
+        obj = json.loads(data.decode("ascii"))
+    except RecursionError:                         # worker-made bytes nested past the parser's depth
+        raise ValueError("output record nested too deeply") from None
     if type(obj) is not dict or set(obj) != RECORD_KEYS:
         raise ValueError("output record has other fields")
     if not (obj["exit"] is None or type(obj["exit"]) is int):

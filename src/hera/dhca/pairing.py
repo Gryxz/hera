@@ -51,6 +51,7 @@ PLACEHOLDER_HOST = "REPLACE-WITH-WORKER-ADDRESS"
 REPLY_STATUSES = ("paired", "wrong_code", "locked", "expired", "closed", "failed")
 
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_HEX_NUM = re.compile(r"0x[0-9a-f]*", re.ASCII)
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 _PEM = re.compile(r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/]{64}\n)*[A-Za-z0-9+/=]{1,64}\n)"
                   r"-----END CERTIFICATE-----\n", re.ASCII)
@@ -118,7 +119,10 @@ def check_host(host: object) -> str:
                                "use the worker's Tailscale name or 100.x.y.z address")
         return h
     labels = h.split(".")
-    if not all(_LABEL.fullmatch(lab) for lab in labels) or labels[-1].isdigit():
+    # A last label that is decimal or `0x` hex makes the resolver read the whole name as an IPv4
+    # number (inet_aton: `0x7f000001`, `127.0.0.0x1` are 127.0.0.1), so it is never a name.
+    if (not all(_LABEL.fullmatch(lab) for lab in labels) or labels[-1].isdigit()
+            or _HEX_NUM.fullmatch(labels[-1])):
         raise PairingError("the address must be the worker's name or IPv4 address")
     if h == "localhost" or h.endswith(".localhost"):
         raise PairingError("that address points at this same computer (loopback); "
@@ -157,7 +161,8 @@ def parse_line(text: object) -> PairLine:
         raise PairingError("the pairing line must have address=, fingerprint= and code=, in that order")
     address, fp, code = (p[len(k):] for p, k in zip(parts[1:], keys))
     host, sep, port_text = address.rpartition(":")
-    if not sep or not port_text.isdigit() or len(port_text) > 5 or port_text.startswith("0"):
+    if (not sep or not port_text.isascii() or not port_text.isdigit() or len(port_text) > 5
+            or port_text.startswith("0")):
         raise PairingError("the address must be HOST:PORT, for example my-pc.tailnet.ts.net:8443")
     host = check_host(host)
     port = check_port(int(port_text))

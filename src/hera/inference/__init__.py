@@ -97,6 +97,15 @@ def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and -_INT_MAX - 1 <= v <= _INT_MAX
 
 
+def _utf8(s: str) -> bool:
+    """False for a string with a lone surrogate, which has no UTF-8 encoding."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _check_values(value, where: str) -> None:
     """Only objects, lists, strings, ints, bools and null; no floats; strings at most MAX_STRING chars."""
     if value is None or isinstance(value, bool):
@@ -108,6 +117,8 @@ def _check_values(value, where: str) -> None:
     if isinstance(value, str):
         if len(value) > MAX_STRING:
             raise _bad(f"{where}: string longer than {MAX_STRING} characters")
+        if not _utf8(value):
+            raise _bad(f"{where}: string is not valid Unicode")
         return
     if isinstance(value, list):
         for i, v in enumerate(value):
@@ -119,6 +130,8 @@ def _check_values(value, where: str) -> None:
                 raise _bad(f"{where}: object key is not a string")
             if len(k) > MAX_STRING:
                 raise _bad(f"{where}: key longer than {MAX_STRING} characters")
+            if not _utf8(k):
+                raise _bad(f"{where}: key is not valid Unicode")
             _check_values(v, f"{where}.{k}")
         return
     raise _bad(f"{where}: {type(value).__name__} is not an allowed JSON value")

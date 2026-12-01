@@ -240,14 +240,36 @@ def remove_key(text: str, key: str | None) -> str:
     with or without ``/`` escaped. Longer forms go first so no fragment of one is left behind."""
     if not key:
         return text
+    for form in _key_forms(key):
+        text = text.replace(form, REMOVED)
+    return text
+
+
+def _key_forms(key: str) -> list[str]:
     escaped = json.dumps(key, ensure_ascii=True)[1:-1]
     forms = {key, escaped, escaped.replace("/", "\\/")}
     for safe in ("", "/"):
         q = urllib.parse.quote(key, safe=safe)
         forms |= {q, _lower_hex(q)}
-    for form in sorted(forms, key=len, reverse=True):
-        text = text.replace(form, REMOVED)
-    return text
+    return sorted(forms, key=len, reverse=True)
+
+
+TAIL_MIN = 4
+
+
+def remove_key_tail(text: str, key: str | None) -> str:
+    """For a body cut short: a tail that is the start of any form of the key becomes ``[removed]``,
+    so a key echoed across the cut leaves no prefix behind. Tails shorter than TAIL_MIN characters
+    are left alone: they carry no usable part of a key and would mangle many ordinary cut bodies."""
+    if not key:
+        return text
+    cut = 0
+    for form in _key_forms(key):
+        for n in range(len(form) - 1, max(cut, TAIL_MIN - 1), -1):
+            if text.endswith(form[:n]):
+                cut = n
+                break
+    return text[:len(text) - cut] + REMOVED if cut else text
 
 
 def _lower_hex(q: str) -> str:
@@ -401,6 +423,8 @@ def frame(p: P.ToolPack, status: int, body: bytes, truncated: bool, key: str | N
         text = "error: the response is not text"
     else:
         text = remove_key(body.decode("utf-8", "replace"), key)
+        if truncated:
+            text = remove_key_tail(text, key)
     return f"{head}\n{FRAME_RULE}\n{text}"
 
 

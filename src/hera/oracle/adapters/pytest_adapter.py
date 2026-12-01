@@ -54,8 +54,10 @@ PROTECTED_GLOBS = (
     "pytest_*.py",
 )
 
-_SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?:, )?)+)\s+in [0-9.]+s(?: \(\d+:\d+:\d+\))?(?: =+)?$")
-_COUNT = re.compile(r"(\d+) ([a-z]+)")
+# pytest 9 adds items such as "2 subtests passed" (built-in ``subtests`` and unittest ``subTest``).
+# Passed subtests have no JUnit record, so they are counted under their own key and never compared.
+_SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ (?:subtests )?[a-z]+(?:, )?)+)\s+in [0-9.]+s(?: \(\d+:\d+:\d+\))?(?: =+)?$")
+_COUNT = re.compile(r"(\d+) ((?:subtests )?[a-z]+)")
 
 
 # ---- glob matching -------------------------------------------------------------------
