@@ -302,7 +302,7 @@ def parse_job_spec(data: bytes) -> JobSpec:
                          object_pairs_hook=_no_duplicates)
     except InferenceRefused:
         raise
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise _bad("not UTF-8 JSON") from None
     _validate(obj)
     if _dumps(obj) != data:

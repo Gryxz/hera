@@ -418,7 +418,7 @@ class WorkerService:
             _check_limits(limits)
             check_id(spec.inputs[0])
         except (ArtifactNotFound, ArtifactCorrupt, InferenceRefused, OSError, ValueError,
-                TypeError, IndexError, KeyError):
+                TypeError, IndexError, KeyError, RecursionError):
             return "unsupported"                         # never a dropped connection (W4.4b review)
         return argv, spec.inputs[0], limits
 
@@ -582,8 +582,25 @@ class WorkerService:
         self._hashers[h] = (committed, digest)
         return digest
 
+    def _adopt_leftover(self, h: str) -> None:
+        """A crash between the last slice's fsync and adoption leaves a complete `.part` of whole
+        slices; it can never be resumed (committed == size), so adopt it now (or drop it if bad)."""
+        try:
+            committed = self._committed(h)
+            if not committed or self._hasher(h, committed).hexdigest() != h:
+                return
+        except OSError:
+            return
+        self._hashers.pop(h, None)
+        try:
+            self.store.adopt_part(h, committed)
+        except (ArtifactCorrupt, ArtifactNotFound, ValueError, OSError):
+            self._drop_part(h)
+
     def _on_blob_has(self, msg: P.BlobHasRequest, _data: bytes):
         h = msg.hash
+        if not self.store.has(h):
+            self._adopt_leftover(h)
         if self.store.has(h):
             return P.BlobHasReply(hash=h, present=True, size=self._size(h), committed=0), b""
         try:
@@ -597,6 +614,8 @@ class WorkerService:
 
         def reply(status: str, committed: int) -> tuple:
             return P.BlobPutReply(hash=h, status=status, committed=committed), b""
+        if not self.store.has(h):
+            self._adopt_leftover(h)
         if self.store.has(h):
             return reply("ok", 0)                        # already stored: nothing partial
         try:
@@ -938,7 +957,7 @@ class _Pairing:
         self.armed()
         path = self.cfg.pairing_file
         try:
-            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
+            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | getattr(os, "O_NONBLOCK", 0))  # a FIFO is not waited on
         except FileNotFoundError:
             return
         except OSError:

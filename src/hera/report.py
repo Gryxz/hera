@@ -208,7 +208,8 @@ def attempt_records(conn: sqlite3.Connection, *, since: float | None = None,
                 in_process_only=facts["in_process_only"] if facts else (),
                 unsandboxed=facts["unsandboxed"] if facts else None,
                 declared_scope=tuple(json.loads(a["declared_scope_json"] or "[]")),
-                out_of_scope=facts["out_of_scope"] if facts else None,
+                # no declared scope: oracle.audit skipped the scope check, so nothing is known
+                out_of_scope=facts["out_of_scope"] if facts and json.loads(a["declared_scope_json"] or "[]") else None,
                 started_at=a["started_at"] or 0.0, ended_at=a["ended_at"] or 0.0, arm=arm,
                 judgement=judgement))
         for i, r in enumerate(recs):
