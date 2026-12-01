@@ -431,32 +431,42 @@ def _kill_escaped(marks: tuple[str, str], deadline_s: float = 10.0) -> int:
     others: set[int] = set()
     end = time.monotonic() + deadline_s
     full = True                         # the first pass checks every pid
-    while time.monotonic() < end:
-        scan = _scan_profile(lib, ok, no, ({me} | stopped) if full else ({me} | stopped | others))
-        if scan is None:
-            break
-        ours, theirs = scan
-        others.update(theirs)
-        for pid in ours:
+    try:
+        while time.monotonic() < end:
+            scan = _scan_profile(lib, ok, no, ({me} | stopped) if full else ({me} | stopped | others))
+            if scan is None:
+                break
+            ours, theirs = scan
+            others.update(theirs)
+            for pid in ours:
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                except (ProcessLookupError, PermissionError):
+                    continue            # gone, but a child it forked may still run: look again
+                # the pid may have exited and been reused between the scan and the stop: check it
+                # again now that it cannot exec or exit on its own, and let a stranger go on
+                if _carries_profile(lib, pid, ok, no):
+                    stopped.add(pid)
+                else:
+                    try:
+                        os.kill(pid, signal.SIGCONT)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+            if ours:
+                full = False
+                continue
+            if full:
+                break
+            time.sleep(0.01)            # let a stop already sent take effect, then check every pid
+            full = True
+    finally:                            # never leave a stopped process behind, even on an error
+        killed = 0
+        for pid in stopped:             # stopped and re-checked: ours, and the pid not reused
             try:
-                os.kill(pid, signal.SIGSTOP)
-                stopped.add(pid)
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
             except (ProcessLookupError, PermissionError):
-                pass                    # gone, but a child it forked may still run: look again
-        if ours:
-            full = False
-            continue
-        if full:
-            break
-        time.sleep(0.01)                # let a stop already sent take effect, then check every pid
-        full = True
-    killed = 0
-    for pid in stopped:                 # stopped, so still alive and the pid not reused
-        try:
-            os.kill(pid, signal.SIGKILL)
-            killed += 1
-        except (ProcessLookupError, PermissionError):
-            pass
+                pass
     return killed
 
 

@@ -152,6 +152,9 @@ class Ledger:
             cur = self.conn.execute(
                 "INSERT INTO spend_reservations(at,task_id,tier,usd,pid) VALUES(?,?,?,?,?)",
                 (now, task_id, tier, float(estimate_usd), os.getpid()))
+        # a fresh row: an id left in _billed by an earlier record() whose delete committed later
+        # (inside a caller's transaction) names a gone row, so this new hold may be released
+        self._billed.discard(cur.lastrowid)
         return cur.lastrowid
 
     def release(self, reservation_id: int | None) -> None:
