@@ -31,6 +31,9 @@ Codex's own sandbox can break HERA's tests in two ways:
 
 Never "fix" either one by editing tests or sandbox code.
 
+Checks that only mean something on the real Mac and PC (the real keychain, the macOS sandbox, `bwrap` under WSL2,
+two-machine pairing, the GPU) have their own loop: [CODEX-LIVE-DEVICE-LOOP.md](CODEX-LIVE-DEVICE-LOOP.md).
+
 ---
 
 ## What to do in one iteration (Codex: follow this)
@@ -47,6 +50,10 @@ Never "fix" either one by editing tests or sandbox code.
      blockers merge and `docs/dev-notes/DACP-TASKS.md` exists. Branch: `dacp-m1`.
 
 ### Step 1: pick exactly ONE item
+- **Phase A, if `docs/dev-notes/CODEX-FIX-RECIPES.md` exists:** pick the first unfixed ID in the order of that
+  file (it replaces the order below), and in steps 2 and 3 follow that bug's recipe exactly. Read its section 0
+  first. Two bugs, DATASET-1 and PROMO-1, are not found by the "OPEN BUG" grep; the recipes file says how to
+  find them.
 - **Phase A.** Pick the first unfixed ID in this order:
   1. high: SANDBOX-1, SCANNERS-5, ARTIFACTS-3, DECIDE-1;
   2. medium: DHCA-1..3, SANDBOX-2/4, ARTIFACTS-1/2, then the remaining mediums in the order of the OPEN-BUGS.md table;

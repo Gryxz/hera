@@ -36,7 +36,6 @@ def test_generic_assignment_regex_is_not_quadratic():
     assert time.perf_counter() - t < 0.5
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-5: card number followed by space-separated expiry/CVV digits is swallowed by the greedy card regex and fails Luhn")
 @pytest.mark.parametrize("tail", ["12/25", "123"])
 def test_card_followed_by_expiry_or_cvv(tail):
     assert "pii:payment_card" in scan_pii(f"card 4111 1111 1111 1111 {tail}".encode())

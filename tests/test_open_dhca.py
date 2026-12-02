@@ -48,8 +48,6 @@ def _run(state: State, epoch: int = 2) -> D._Run:
 
 # ---------------------------------------------------------------- DHCA-1
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: worker's unknown_job poll reply carries epoch 0 "
-                                       "and dispatch._poll feeds it as a stale reply, so it is ignored")
 def test_unknown_job_poll_reply_requeues_unsure_offer():
     # hera/worker/server.py _on_poll always answers unknown_job with epoch=0 (PollReply doc:
     # "0 when the worker knows no epoch for the job").
@@ -61,8 +59,6 @@ def test_unknown_job_poll_reply_requeues_unsure_offer():
     assert run.lease.state is State.QUEUED
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: unknown_job poll reply (epoch 0) on a RUNNING "
-                                       "lease is ignored instead of expiring it at once")
 def test_unknown_job_poll_reply_expires_running_lease():
     reply = P.PollReply(job_id=JOB, epoch=0, status="unknown_job", reason="none")
     d = _dispatcher(reply)
@@ -71,8 +67,6 @@ def test_unknown_job_poll_reply_expires_running_lease():
     assert run.lease.state is State.EXPIRED
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: unknown_job result reply (epoch 0) while "
-                                       "COLLECTING is ignored instead of expiring the lease")
 def test_unknown_job_result_reply_expires_collecting_lease():
     reply = P.ResultReply(job_id=JOB, epoch=0, status="unknown_job", exit_code=0)
     d = _dispatcher(reply)
@@ -83,8 +77,6 @@ def test_unknown_job_result_reply_expires_collecting_lease():
 
 # ---------------------------------------------------------------- DHCA-2
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-2: _verify downloads an output record of any "
-                                       "worker-claimed size before parse_record's 64 KiB cap is applied")
 def test_oversize_record_is_refused_before_download(tmp_path, monkeypatch):
     record, out, err, tree = _h("record"), _h("stdout"), _h("stderr"), _h("tree")
     huge = 50 * 2 ** 30                                   # 50 GiB claimed for a <= 64 KiB record
@@ -105,11 +97,23 @@ def test_oversize_record_is_refused_before_download(tmp_path, monkeypatch):
     assert all(size <= D.RECORD_CAP_BYTES for h, size in asked if h == record), asked
 
 
+def test_oversize_second_output_is_refused_before_download(tmp_path, monkeypatch):
+    record, out, err, tree = _h("record"), _h("stdout"), _h("stderr"), _h("tree")
+    reply = P.ResultReply(job_id=JOB, epoch=2, status="ok", exit_code=0, output_manifest_hash=tree,
+                          outputs=(P.OutputEntry(hash=record, size=100),
+                                   P.OutputEntry(hash=out, size=D.MAX_RESULT_OBJECT_BYTES + 1),
+                                   P.OutputEntry(hash=err, size=1), P.OutputEntry(hash=tree, size=10)))
+    d = _dispatcher(reply, tmp_path)
+    d._allowed = lambda wid, reported=(): frozenset({record, out, err, tree})
+    asked = []
+    monkeypatch.setattr(D.T, "download", lambda *a, **kw: asked.append(a))
+    d.gateway = None
+    assert d._verify(_run(State.COLLECTING), reply) == "mismatch"
+    assert asked == []
+
+
 # ---------------------------------------------------------------- DHCA-3
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-3: an orphaned held lease row (coordinator crashed "
-                                       "mid-job) counts as in-flight forever, so the worker is never "
-                                       "eligible again (at_max_concurrent)")
 def test_orphaned_lease_does_not_block_worker_forever(conn):
     import dataclasses
     from hera.dhca import scheduler as S

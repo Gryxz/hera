@@ -284,6 +284,21 @@ def _count_user_procs() -> int | None:
         return None
 
 
+_RLIM_MAX = 2 ** 63 - 1
+
+
+def _check_rlimits(limits: Limits) -> None:
+    """In the parent, before fork: a limit setrlimit cannot take is a caller mistake (ValueError)."""
+    if int(limits.cpu_s) + 1 > _RLIM_MAX or int(limits.cpu_s) < 0:
+        raise ValueError("limit cpu_s is out of range")
+    for name, value in (("max_file_mb", limits.max_file_mb), ("memory_mb", limits.memory_mb)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0 \
+                or value * 1024 * 1024 > _RLIM_MAX:
+            raise ValueError(f"limit {name} is out of range")
+
+
 def _make_preexec(limits: Limits):
     nproc = None
     if limits.max_procs is not None:
@@ -559,6 +574,7 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
             cmd[0] = shutil.which("bwrap") or "bwrap"
         else:
             cmd = argv
+        _check_rlimits(limits)
         preexec = _make_preexec(limits)
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, cwd=cwd_p, env=child_env, stdin=(subprocess.DEVNULL if stdin_data is None else subprocess.PIPE),

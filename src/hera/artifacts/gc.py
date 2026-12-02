@@ -26,6 +26,10 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX62 = re.compile(r"[0-9a-f]{62}")
 
 
+class GcError(RuntimeError):
+    """gc cannot build a complete root set."""
+
+
 @dataclass
 class Candidate:
     kind: str                 # "indexed" | "unindexed" | "temp"
@@ -40,6 +44,8 @@ class Plan:
     kept_roots: int = 0
     now: float | None = None          # the clock and grace plan() used; apply() re-checks with them
     grace: float = GRACE_SECONDS
+    roots: frozenset = frozenset()            # the root closure plan() computed
+    store: LocalArtifactStore | None = None
 
     @property
     def total_bytes(self) -> int:
@@ -62,7 +68,13 @@ def _members(store: LocalArtifactStore, h: str) -> list[str]:
     try:
         path = store.object_path(h)
         st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > manifest.MAX_MANIFEST_BYTES:
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        if st.st_size > manifest.MAX_MANIFEST_BYTES:
+            with open(path, "rb") as fh:
+                head = fh.read(12)
+            if head == b'{"entries":[':            # how every canonical manifest starts
+                raise GcError(f"tree manifest {h} is over the size limit; refusing to collect")
             return []
         data = path.read_bytes()
     except (OSError, ValueError):
@@ -101,7 +113,7 @@ def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | No
             if m not in roots:
                 roots.add(m)
                 stack.append(m)
-    result = Plan(kept_roots=len(roots), now=now, grace=grace)
+    result = Plan(kept_roots=len(roots), now=now, grace=grace, roots=frozenset(roots), store=store)
     for h in sorted(set(indexed) | set(on_disk)):
         if h in roots:
             continue
@@ -139,6 +151,23 @@ def _still_unrooted(conn: sqlite3.Connection, c: Candidate, now: float, grace: f
     return None
 
 
+def _closure(store: LocalArtifactStore, start) -> set[str]:
+    seen = set(start)
+    stack = list(seen)
+    while stack:
+        for m in _members(store, stack.pop()):
+            if m not in seen:
+                seen.add(m)
+                stack.append(m)
+    return seen
+
+
+def _new_db_roots(conn: sqlite3.Connection, plan_: Plan) -> frozenset:
+    """Pinned or referenced now, but not a root when plan() ran."""
+    cur = {r[0] for r in conn.execute("SELECT DISTINCT hash FROM artifact_pins")} | _referenced(conn)
+    return frozenset(cur - plan_.roots)
+
+
 def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
     """Delete the planned candidates; return (removed, skipped with reason).
 
@@ -148,6 +177,11 @@ def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[
     plan() keeps it, and no record() can commit between the row delete and the unlink."""
     removed, skipped = [], []
     now = time.time() if plan_.now is None else plan_.now
+    cache: dict = {}
+    fresh: set[str] = set()
+    if plan_.store is not None:                   # objects written since plan(): a received tree manifest
+        wall = max(now, time.time())
+        fresh = {h for h, _p, st in _objects(plan_.store) if wall - st.st_mtime < plan_.grace} - plan_.roots
     for c in plan_.candidates:
         if c.kind in ("unindexed", "indexed"):
             reason = None
@@ -157,6 +191,12 @@ def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[
                     # <root>/sha256/<2 hex>/<62 hex>: the lock lives at the store root
                     with objects_lock(c.path.parent.parent.parent):
                         reason = _still_unrooted(conn, c, now, plan_.grace)
+                        if reason is None and plan_.store is not None:
+                            key = _new_db_roots(conn, plan_)
+                            if key not in cache:
+                                cache[key] = _closure(plan_.store, key | fresh)
+                            if c.ident in cache[key]:
+                                reason = "member of a tree rooted since gc plan"
                         if reason is None and c.kind == "indexed":
                             conn.execute("DELETE FROM artifacts WHERE hash=?", (c.ident,))
                         if reason is None:
@@ -180,6 +220,13 @@ def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[
                 skipped.append((c, reason))
             continue
         try:
+            st = os.lstat(c.path)
+            if not stat.S_ISREG(st.st_mode):
+                skipped.append((c, "not a regular file"))
+                continue
+            if max(now, time.time()) - st.st_mtime < plan_.grace:
+                skipped.append((c, "written again since gc plan"))
+                continue
             os.unlink(c.path)
         except FileNotFoundError:
             pass
