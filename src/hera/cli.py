@@ -243,15 +243,13 @@ def main(argv: list[str] | None = None) -> int:
         if not paths.db_path().exists():
             print("not initialised; run `hera init`", file=sys.stderr)
             return 1
+        from .ui import views
         conn = db.connect(paths.db_path())
-        calls, usd = conn.execute("SELECT COUNT(*), COALESCE(SUM(usd),0) FROM model_calls").fetchone()
-        sent = conn.execute("SELECT COUNT(*) FROM transmissions WHERE decision='sent'").fetchone()[0]
-        blocked = conn.execute("SELECT COUNT(*) FROM transmissions WHERE decision='blocked'").fetchone()[0]
-        ok, bad = translog.verify(conn)
-        print(f"model calls: {calls}  spend: ${usd:.4f}")
-        print(f"transmissions: {sent} sent, {blocked} blocked")
-        print("transmission log chain: " + ("intact" if ok else f"BROKEN at seq {bad}"))
-        return 0 if ok else 2
+        ov = views.overview(conn)
+        print(f"model calls: {ov.model_calls}  spend: ${ov.spend_usd:.4f}")
+        print(f"transmissions: {ov.sent} sent, {ov.blocked} blocked")
+        print("transmission log chain: " + ("intact" if ov.chain_ok else f"BROKEN at seq {ov.chain_bad_seq}"))
+        return 0 if ov.chain_ok else 2
     return 1
 
 
@@ -1310,18 +1308,20 @@ def _task_judge(a) -> int:
 
 
 def _task_status(a) -> int:
-    from .agent.orchestrator import load_events
+    import json
+    from .ui import views
     conn = _open_db()
     if conn is None:
         return 2
     try:
-        row = conn.execute("SELECT status FROM tasks WHERE id=?", (a.id,)).fetchone()
-        events = load_events(conn, a.id)
+        tv = views.task_events(conn, a.id, limit=None)
+        events = [{"seq": e.seq, "at": e.at, "kind": e.kind, "detail": json.loads(e.detail_json or "{}")}
+                  for e in tv.events]
         summary_line = _task_summary_line(conn, a.id)
         health_line = _task_health_line(conn, a.id)
     finally:
         conn.close()
-    if row is None and not events:
+    if tv.status is None and not events:
         print(f"error: no such task: {a.id}", file=sys.stderr)
         return 2
     print(summary_line)
@@ -1329,7 +1329,7 @@ def _task_status(a) -> int:
         print(health_line)
     for ev in events:
         print(f"[{ev['seq']}] {format_event(ev)}")
-    print(f"status: {row['status'] if row else 'unknown'}")
+    print(f"status: {tv.status if tv.status is not None else 'unknown'}")
     return 0
 
 
@@ -1907,15 +1907,10 @@ def _exp(a) -> int:
                     print(f"{mark} #{d['id']} {d['action']} {d['experiment_id']} previous={d['previous_id'] or '-'} "
                           f"by {d['actor']} overridden={d['overridden']}")
                 return 0
-            sql, args = "SELECT id, kind, target, created FROM experiments", ()
-            if a.kind is not None:
-                sql, args = sql + " WHERE kind=?", (a.kind,)
-            incumbents = {r[0] for r in conn.execute(
-                "SELECT d.experiment_id FROM decisions d WHERE d.id = (SELECT MAX(id) FROM decisions "
-                "WHERE target = d.target)")}
-            for r in conn.execute(sql + " ORDER BY created DESC, id", args).fetchall():
-                print(f"{'*' if r[0] in incumbents else ' '} {r[0]} {r[1]} {r[2] or '-'} "
-                      f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(r[3]))} {_exp_status(xstore, conn, r[0])}")
+            from .ui import views
+            for r in views.experiments(conn, kind=a.kind):
+                print(f"{'*' if r.incumbent else ' '} {r.id} {r.kind} {r.target or '-'} "
+                      f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(r.created))} {r.status}")
             return 0
         if a.ecmd == "show":
             row = xstore.get(conn, a.id)
@@ -2224,7 +2219,7 @@ def _tool(a) -> int:
 # labels and enabled flag are trust fields, set by a person here and never taken from a probe reply.
 _WORKER_ID_RE = r"[a-z0-9-]{1,32}"
 _WORKER_LABELS = ("public", "personal", "proprietary")
-_FP_SHOWN = 12               # characters of a fingerprint ever printed
+_FP_SHOWN = 12               # characters of a fingerprint ever printed (ui/views.py shows the same)
 _WORKER_SEAMS: dict = {}     # tests only: Gateway(resolver=..., worker_connector=...) for `worker probe`
 
 
@@ -2349,11 +2344,10 @@ def _worker_add(a) -> int:
 
 
 def _worker_rows(conn) -> list[dict]:
-    from .dhca import scheduler
-    busy = scheduler.in_flight_counts(conn)
-    return [{"worker_id": c.worker_id, "url": c.endpoint_url, "fingerprint_prefix": c.cert_fingerprint[:_FP_SHOWN],
-             "labels": list(c.allowed_labels), "enabled": c.enabled, "jobs_running": busy.get(c.worker_id, 0)}
-            for c in scheduler.load_worker_configs(conn)]
+    from .ui import views
+    return [{"worker_id": w.worker_id, "url": w.url, "fingerprint_prefix": w.fingerprint_prefix,
+             "labels": list(w.labels), "enabled": w.enabled, "jobs_running": w.jobs_running}
+            for w in views.workers(conn)]
 
 
 def _worker_list(a) -> int:
@@ -2667,16 +2661,13 @@ def _jobs(a) -> int:
     if a.limit < 1:
         print("error: --limit must be at least 1", file=sys.stderr)
         return 2
+    import dataclasses
+    from .ui import views
     conn = _open_db()
     if conn is None:
         return 1
     try:
-        q = "SELECT job_id, task_id, worker_id, state, attempt_no, epoch, granted_at FROM job_leases"
-        args: tuple = ()
-        if a.task:
-            q, args = q + " WHERE task_id=?", (a.task,)
-        rows = [dict(zip(("job_id", "task_id", "worker_id", "state", "attempt", "epoch", "granted_at"), r))
-                for r in conn.execute(q + " ORDER BY granted_at DESC, job_id LIMIT ?", (*args, a.limit))]
+        rows = [dataclasses.asdict(j) for j in views.jobs(conn, a.task, a.limit)]
     finally:
         conn.close()
     if a.json:
