@@ -13,17 +13,32 @@ here by running the Python code, never typed by hand.
   bytes, read the way the gateway reads them: `read(cap + 1)` for tool and worker calls and
   `read()` for model calls (through urllib).
 
-Usage, from the repository root, with Python 3.13 (the version the vectors were made with):
+There are no request vectors, on purpose: `hera-http1` writes requests in one fixed format that
+its own documentation specifies (`write_request`), and its unit tests check those exact bytes.
+http.client's request side has more freedom than the gateway uses, so it is not the reference.
+
+Usage, from the repository root, with Python 3.13 (the vectors were made with 3.13.18, `MADE_WITH`):
 
     PYTHONPATH=src python tests/gen_native_vectors.py           # rewrite the vector files
     PYTHONPATH=src python tests/gen_native_vectors.py --check   # exit 1 if a file is not current
 
 Then run `cargo test -p hera-netcheck -p hera-http1 --locked` in `rust/`.
 
-Byte strings are stored as JSON strings in which each character is one byte (ISO-8859-1), so the
-files stay readable; one with a run of 32 or more equal bytes is a list of such strings and
-`[byte, count]` runs. Every file is a list with one case per line, so a change shows up as a small
-diff. Random cases use fixed seeds, so two runs write identical files.
+Patch releases of 3.13 can change what these files hold (for example the `ipaddress` tables, or
+the bounds `http.client` puts on interim responses and trailers), so `--check` under another patch
+release reports a stale file with both version numbers. The patch version itself is kept out of
+the vector files.
+
+Byte strings (`_pack`): a byte string is stored as a JSON string with one character per byte,
+character U+00NN for byte 0xNN (ISO-8859-1), written with `ensure_ascii`, so bytes 0x00-0x1F and
+0x7F-0xFF appear as `\\u00NN` escapes and the files stay ASCII and readable. A byte string that
+holds a run of 32 or more equal bytes is instead a JSON list whose items are, in order, such
+strings and `[character, count]` pairs, each pair standing for `count` copies of the one-byte
+`character`; concatenating the items gives the bytes. Header names and values use the same form,
+because http.client decodes them as ISO-8859-1.
+
+Every file is a list with one case per line, so a change shows up as a small diff. Random cases
+use fixed seeds, so two runs write identical files.
 """
 from __future__ import annotations
 
@@ -31,6 +46,7 @@ import argparse
 import io
 import ipaddress
 import json
+import platform
 import random
 import sys
 import unicodedata
@@ -47,6 +63,11 @@ from hera.privacy.gateway import (
 )
 
 PYTHON = "3.13"
+# The exact release the committed files were made with. Kept out of the files themselves.
+MADE_WITH = "3.13.18"
+# http.client reads Content-Length with int(), which refuses more decimal digits than this limit
+# (CPython's default, which the gateway runs with). Pinned so the environment cannot change it.
+INT_MAX_STR_DIGITS = 4300
 ROOT = Path(__file__).resolve().parent / "vectors"
 # The gateway's caps are far larger; a small cap makes truncation easy to exercise.
 CAPS = (0, 7, 1_000_000)
@@ -54,15 +75,28 @@ CAPS = (0, 7, 1_000_000)
 
 # -- addresses -------------------------------------------------------------------------------
 
+def _private(owner: object, name: str):
+    """`owner.name`, a private attribute of `ipaddress`; its absence ends the run, naming it."""
+    try:
+        return getattr(owner, name)
+    except AttributeError:
+        raise SystemExit(f"ipaddress has no {getattr(owner, '__name__', owner)}.{name} in Python "
+                         f"{platform.python_version()}: update _boundaries()") from None
+
+
 def _boundaries() -> list[str]:
     """First, last, and the neighbours just outside, of every network ipaddress classifies with."""
-    v4, v6 = ipaddress._IPv4Constants, ipaddress._IPv6Constants
-    nets = [v4._linklocal_network, v4._loopback_network, v4._multicast_network,
-            v4._public_network, v4._reserved_network, ipaddress.ip_network("0.0.0.0/8"),
-            *v4._private_networks, *v4._private_networks_exceptions,
-            v6._linklocal_network, v6._multicast_network, v6._sitelocal_network,
+    v4 = _private(ipaddress, "_IPv4Constants")
+    v6 = _private(ipaddress, "_IPv6Constants")
+    nets = [_private(v4, "_linklocal_network"), _private(v4, "_loopback_network"),
+            _private(v4, "_multicast_network"), _private(v4, "_public_network"),
+            _private(v4, "_reserved_network"), ipaddress.ip_network("0.0.0.0/8"),
+            *_private(v4, "_private_networks"), *_private(v4, "_private_networks_exceptions"),
+            _private(v6, "_linklocal_network"), _private(v6, "_multicast_network"),
+            _private(v6, "_sitelocal_network"),
             ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("2002::/16"),
-            *v6._private_networks, *v6._private_networks_exceptions, *v6._reserved_networks]
+            *_private(v6, "_private_networks"), *_private(v6, "_private_networks_exceptions"),
+            *_private(v6, "_reserved_networks")]
     out = []
     for net in nets:
         first, last = int(net.network_address), int(net.broadcast_address)
@@ -246,15 +280,17 @@ def url_cases() -> list[dict]:
 def netloc_nfkc() -> dict:
     """Characters whose NFKC form holds one of `/?#@:`; `_checknetloc` refuses a netloc with one.
 
-    Holds only if no canonical composition can absorb one of those ASCII characters; checked here,
-    so the Rust rule "refuse if any character is in this table" equals Python's rule."""
+    Holds only if no canonical composition can absorb one of those ASCII characters, that is, if
+    none appears anywhere in a canonical decomposition; checked here, so the Rust rule "refuse if
+    any character is in this table" equals Python's rule."""
     forbidden = "/?#@:"
     for code in range(0x110000):
         decomposition = unicodedata.decomposition(chr(code))
         if decomposition and not decomposition.startswith("<"):
-            first = chr(int(decomposition.split()[0], 16))
-            if first in forbidden:
-                raise SystemExit(f"U+{code:04X} composes from {first!r}: the table rule is wrong")
+            for part in decomposition.split():
+                if chr(int(part, 16)) in forbidden:
+                    raise SystemExit(f"U+{code:04X} composes from {chr(int(part, 16))!r}: "
+                                     "the table rule is wrong")
     chars = [code for code in range(0x80, 0x110000)
              if any(c in unicodedata.normalize("NFKC", chr(code)) for c in forbidden)]
     return {"unicode_version": unicodedata.unidata_version, "forbidden": forbidden,
@@ -451,6 +487,17 @@ _RESPONSE_EDGES: list[tuple[str, bytes]] = [
     ("binary body until close", b"HTTP/1.1 200 OK\r\n\r\n\x00\xff\xfe" * 5),
 ]
 
+# Cases added at review. They are not mutation seeds, so the seeded mutations stay the same cases.
+_REVIEW_EDGES: list[tuple[str, bytes]] = [
+    ("http/1.0, chunked", b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\r\nabc\r\n0\r\n\r\n"),
+    ("100 then chunked 200", b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\r\nabc\r\n0\r\n\r\n"),
+    ("content-length above every cap+1, short body", b"HTTP/1.1 200 OK\r\nContent-Length: 1000002\r\n\r\nhello"),
+    ("content-length at the int() digit limit", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"9" * INT_MAX_STR_DIGITS + b"\r\n\r\nhello"),
+    ("content-length over the int() digit limit", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"9" * (INT_MAX_STR_DIGITS + 1) + b"\r\n\r\nhello"),
+    ("content-length, leading zeros over the digit limit", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"0" * INT_MAX_STR_DIGITS + b"4\r\n\r\nhello"),
+    ("content-length, underscores do not count as digits", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"0_" * (INT_MAX_STR_DIGITS - 1) + b"4\r\n\r\nhello"),
+]
+
 
 def _framing_cases() -> list[tuple[str, bytes]]:
     """Every pairing of a framing header with a body that fits, is short, or is too long."""
@@ -512,7 +559,8 @@ def _pack(raw: bytes) -> str | list:
 
 def response_cases() -> list[dict]:
     seeds = [raw for name, raw in _RESPONSE_EDGES if len(raw) < 300 and raw]
-    named = _RESPONSE_EDGES + _framing_cases() + _mutations(random.Random(4242), seeds, 600)
+    named = (_RESPONSE_EDGES + _framing_cases() + _mutations(random.Random(4242), seeds, 600)
+             + _REVIEW_EDGES)
     cases = []
     for name, raw in named:
         case = {"name": name, "raw": _pack(raw),
@@ -548,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"the vectors are made with Python {PYTHON}; this is {sys.version.split()[0]}",
               file=sys.stderr)
         return 2
+    sys.set_int_max_str_digits(INT_MAX_STR_DIGITS)
     stale = []
     for path, text in vector_files().items():
         current = path.read_text(encoding="ascii") if path.exists() else None
@@ -561,6 +610,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         if stale:
             print("vector files not current (rerun without --check): " + ", ".join(rel))
+            running = platform.python_version()
+            if running != MADE_WITH:
+                print(f"the committed files were made with Python {MADE_WITH}; this is {running}. "
+                      "Patch releases differ in the ipaddress tables (and in http.client), so "
+                      f"check with {MADE_WITH} before regenerating.")
             return 1
         print("vector files are current")
         return 0
