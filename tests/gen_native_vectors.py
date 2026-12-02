@@ -499,6 +499,10 @@ _REVIEW_EDGES: list[tuple[str, bytes]] = [
     ("content-length over the int() digit limit", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"9" * (INT_MAX_STR_DIGITS + 1) + b"\r\n\r\nhello"),
     ("content-length, leading zeros over the digit limit", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"0" * INT_MAX_STR_DIGITS + b"4\r\n\r\nhello"),
     ("content-length, underscores do not count as digits", b"HTTP/1.1 200 OK\r\nContent-Length: " + b"0_" * (INT_MAX_STR_DIGITS - 1) + b"4\r\n\r\nhello"),
+    # read(-1) on the buffer reads to the end, so -1 differs from the other negative sizes.
+    ("chunked, size -1", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\nhello\r\n0\r\n\r\n"),
+    ("chunked, size -1 after a chunk", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n-0x1\r\nhello\r\n0\r\n\r\n"),
+    ("chunked, size -2", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-2\r\nhello\r\n0\r\n\r\n"),
 ]
 
 
