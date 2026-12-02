@@ -497,7 +497,8 @@ def _shortcut_rc(bindir: Path) -> Path | None:
         rc = Path(os.path.expanduser("~")) / name
         try:
             with open(rc, encoding="utf-8", errors="replace") as fh:
-                if any(SETUP_MARK in line and (spelled in line or _alias_target(line) == target) for line in fh):
+                if any(SETUP_MARK in line and not line.lstrip().startswith("#")
+                       and (spelled in line or _alias_target(line) == target) for line in fh):
                     return rc
         except OSError:
             continue

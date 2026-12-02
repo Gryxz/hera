@@ -41,7 +41,6 @@ def test_report_survives_non_utf8_environment(home, monkeypatch, tmp_path):
     assert path.read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DOCTOR-4: _shortcut_rc counts a commented-out hera alias line as a working shortcut (false OK)")
 def test_commented_out_shortcut_is_not_reported_working(monkeypatch, tmp_path):
     fake_home = tmp_path / "u"
     fake_home.mkdir()
