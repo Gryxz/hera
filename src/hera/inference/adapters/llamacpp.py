@@ -53,6 +53,13 @@ def render_prompt(text: str, order: Sequence[str]) -> str:
     return text + "\n" + "\n".join(lines) + "\n" + INSTRUCTION
 
 
+def _finite(v) -> bool:
+    try:
+        return math.isfinite(v)
+    except OverflowError:                 # a JSON int too large for a float
+        return False
+
+
 def _masses(items) -> list[tuple[str, float]] | None:
     """(token, probability) per candidate, or None if the list is not a candidate list. ``logprob`` is
     turned into a probability with exp; ``prob`` is taken as it is. Non-finite or negative → None."""
@@ -67,12 +74,12 @@ def _masses(items) -> list[tuple[str, float]] | None:
             return None
         if "logprob" in c:
             v = c["logprob"]
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v > 0:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not _finite(v) or v > 0:
                 return None
             p = math.exp(v)
         else:
             v = c.get("prob")
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not _finite(v) or not 0 <= v <= 1:
                 return None
             p = float(v)
         out.append((tok, p))

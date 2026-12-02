@@ -11,8 +11,6 @@ import pytest
 from hera.inference.adapters.llamacpp import score_reply
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG INFERENCE-2: llamacpp _masses calls math.isfinite on a huge JSON "
-                                       "int prob/logprob -> OverflowError escapes score_reply instead of abstaining")
 @pytest.mark.parametrize("field,value", [("prob", 10 ** 400), ("logprob", -10 ** 400)])
 def test_score_reply_huge_int_probability_abstains(field, value):
     body = json.dumps({"completion_probabilities": [{"probs": [
