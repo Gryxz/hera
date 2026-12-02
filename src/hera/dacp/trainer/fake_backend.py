@@ -65,8 +65,8 @@ class Backend:
 
     def preflight(self, model_dir, job) -> dict:
         return dict(device_ok=True, mem_total_mb=1024, mem_free_mb=1024, model_load_ms=0, steps_per_ks=1_000_000,
-                    tokens_per_s=1_000_000, peak_mem_mb=1, compute_dtype="fp32",
-                    tokenizer_probe=hashlib.sha256(b"fake").hexdigest())
+                    tok_per_s=1_000_000, peak_mem_mb=1, compute_dtype="fp32",
+                    vocab_probe=hashlib.sha256(b"fake").hexdigest())
 
     def train(self, model_dir, job, a, b, examples, control) -> dict:
         if not examples:
@@ -88,8 +88,8 @@ class Backend:
                     arr[j] = fl32(arr[j] + RATE * (t[j] - arr[j]))
             steps += 1
         count = steps * job.batch
-        tokens = sum(len(examples[i % len(examples)].tokens) for i in range(count))
-        return {"b": cur, "steps_done": steps, "examples": count, "tokens": tokens, "loss_first_e6": before,
+        tok_count = sum(len(examples[i % len(examples)].tokens) for i in range(count))
+        return {"b": cur, "steps_done": steps, "examples": count, "tok_count": tok_count, "loss_first_e6": before,
                 "loss_last_e6": loss_e6(job, cur), "peak_mem_mb": 1, "yielded": yielded, "compute_dtype": "fp32"}
 
     def evaluate(self, model_dir, job, a, candidates, sets) -> list[dict]:

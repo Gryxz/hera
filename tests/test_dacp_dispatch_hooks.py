@@ -237,3 +237,43 @@ def test_censor_ends_a_running_lease_and_releases_the_worker(one):
     assert [m.KIND for m in bridge.requests].count("release") == 1
     assert R.OUTCOME_KIND not in kinds(c.conn)
     svc.wait_idle(30)
+
+
+def test_a_train_result_must_list_the_three_leading_slots(one):
+    """Architect answer 2026-12-02: for a `train` job the first three outputs are always record, stdout,
+    stderr (T15 lists all three even when two hashes are equal), so `outputs[3:]` can never start one place
+    early and let an unsized object through. A shorter list is a mismatch before any download."""
+    c, svc, bridge, _ = one
+
+    def drop_one(msg, out):
+        if msg.KIND != "result":
+            return out
+        reply = P.unframe(out)[0]
+        if reply.status != "ok":
+            return out
+        return P.frame(P.encode(dataclasses.replace(reply, outputs=reply.outputs[:2])))
+    bridge.rewrite = drop_one
+    out = c.dispatcher(FakeClock(), lease_config=ONE_TRY).run_job(train_job(c, "pc-1", svc, expect_sizes=(-1000,)))
+    assert out.state == "FAILED" and "result_rejected" in kinds(c.conn)
+    assert not [m for m in bridge.requests if m.KIND == "blob/get"]
+
+
+def test_equal_stdout_and_stderr_listed_twice_are_accepted(one):
+    # what the T15 worker sends when stdout and stderr are both empty: the same hash in slots 2 and 3
+    c, svc, bridge, _ = one
+    inner = with_delta_output(svc)
+
+    def same_streams(msg, out):
+        out = inner(msg, out)
+        if msg.KIND != "result":
+            return out
+        reply = P.unframe(out)[0]
+        if reply.status != "ok":
+            return out
+        o = reply.outputs                                 # today's worker drops the duplicate: record, "", delta
+        assert len(o) == 3 and o[1].size == 0
+        return P.frame(P.encode(dataclasses.replace(reply, outputs=(o[0], o[1], o[1], o[2]))))
+    bridge.rewrite = same_streams
+    quiet = ["{python}", "-c", "import os; os.makedirs('out', exist_ok=True); open('out/delta.hdt','wb').write(%r)" % DELTA]
+    out = c.dispatcher(FakeClock()).run_job(train_job(c, "pc-1", svc, expect_sizes=(len(DELTA),), argv=quiet))
+    assert out.state == "ACCEPTED"

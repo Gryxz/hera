@@ -60,7 +60,7 @@ def test_train_writes_delta_and_receipt(tmp_path):
     assert r.state == rs.state and r.delta == sha(delta_b)
     assert (r.round, r.slot, r.backend, r.trainer_version) == (3, 1, "fake", "1")
     assert r.steps_done == job.steps_h and r.yielded is False
-    assert r.examples == STEPS_H * 2 and r.tokens == sum(len(examples(8)[i % 8].tokens) for i in range(20))
+    assert r.examples == STEPS_H * 2 and r.tok_count == sum(len(examples(8)[i % 8].tokens) for i in range(20))
 
 
 def test_fake_training_moves_toward_the_target(tmp_path):
@@ -155,7 +155,7 @@ def test_preflight_writes_a_report(tmp_path):
     job, _, _ = build(tmp_path)
     assert core.run("preflight", "fake", str(tmp_path), None, None) == 0
     rep = records.decode((tmp_path / "out/preflight.json").read_bytes(), kind="dacp/preflight")
-    assert rep.device_ok and rep.base_model == job.base_model and rep.tokenizer_probe == sha(b"fake")
+    assert rep.device_ok and rep.base_model == job.base_model and rep.vocab_probe == sha(b"fake")
 
 
 def test_tokenize_round_trip(tmp_path):
@@ -192,3 +192,11 @@ def test_main_module_runs_the_same_code(tmp_path):
                        cwd=tmp_path, env={"PYTHONPATH": src, "PATH": "/usr/bin"}, capture_output=True)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "out/receipt.json").exists()
+
+
+def test_round_steps_must_equal_the_job_steps(tmp_path):
+    # M1 fixes H per job (design 7.4): a round spec naming another step count is bad input, never trained on
+    job, rs, files = build(tmp_path)
+    (tmp_path / "round.json").write_bytes(records.encode(dataclasses.replace(rs, steps_h=STEPS_H - 1)))
+    assert core.run("train", "fake", str(tmp_path), None, None) == 2
+    assert not (tmp_path / "out").exists()
