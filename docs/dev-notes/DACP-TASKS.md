@@ -110,7 +110,7 @@ Do:
      fields `P.int_kind(0, 1_000_000)`; `rank` `P.int_kind(1, 64)`; `slots` `P.int_kind(1, 8)`; `round`, `slot`,
      `attempt`, `lineage`, `seq`, `layer_from`, `layer_to`, `n_tensors`, `warmup_steps`, `batch`, `seq_cap`,
      `steps_h`, `min_steps`, `rounds_max`, `min_accept`, `eval_every`, `spot_num`, `spot_den`, `verified_rounds`,
-     `n_candidates`, `index` `SMALL`; every other integer `COUNT`; booleans `P.BOOL`; enums exactly as listed in
+     `index` `SMALL`; `n_candidates` `P.int_kind(1, 9)` (design section 4.2; corrected 2026-12-01, was `SMALL`); every other integer `COUNT`; booleans `P.BOOL`; enums exactly as listed in
      section 4.2; `targets` `P.list_kind(enum, 7)`; `label_tokens` `P.list_kind(COUNT, 64)`; `accepted_slots`,
      `rejected_slots` `P.list_kind(SMALL, 8)`; `sets` `P.list_kind(enum, 4)`; `scores`
      `P.list_kind(CandidateScore, 9)`; `heldout_pass` `P.list_kind(P.BOOL, 4096)`.
@@ -200,7 +200,8 @@ Do:
   3. `decode_tokens(data) -> tuple[dict[str, tuple[Example, ...]], int]` with the mirror-image refusals, including
      trailing bytes, a set name outside `SETS`, sets out of order, ids not ascending, and re-encode equality.
   4. `select(examples, ids: Sequence[int]) -> tuple[Example, ...]`: the examples whose position (0-based index in the
-     set) is in `ids`, in the order of `ids`; `IndexError` -> `TensorFileError`.
+     set) is in `ids`, in the order of `ids`; a position that is not an int in `0..len-1` -> `TensorFileError` (a negative position is
+     refused, never wrapped).
 Tests:
   - test_tokens_round_trip: two sets with three examples -> decode equals input; bytes identical on re-encode.
   - test_tokens_refusals: eight cases from step 3 -> `TensorFileError`.
@@ -322,7 +323,8 @@ Do (design section 4.7; style of `dhca/leases.py`):
      implementing both tables of section 4.7 row by row. `LEASE_ENDED.status` is one of `accepted`, `failed`,
      `expired`, `blocked`; `accepted` is followed by a separate `DELIVERED` event once the delta is in the store.
      Actions are the strings in the tables: `dispatch`, `screen`, `release`, `count_worker_fault`, `run_eval_1`,
-     `aggregate`, `run_eval_2`, `commit_checkpoint`, `replicate`. Log kinds as in the tables.
+     `aggregate`, `run_eval_2`, `commit_checkpoint`, `replicate`, plus `reload_lease` (one per LEASED slot on
+     RESTART). Log kinds as in the tables. ASSIGN returns the action `dispatch`.
   4. Time going backward, an event for an unknown slot, or ASSIGN to a non-OPEN slot raises `RoundError`. A late
      event for a terminal slot or round leaves the state unchanged.
   5. With `enforce=False`, a rejecting PROBE, SPOT or GATE event is logged with the suffix `_would` (for example
@@ -340,6 +342,39 @@ Tests (table-driven):
   - test_terminal_states_ignore_events; test_time_backward_raises.
 Done when: tests/test_dacp_rounds.py passes.
 Must not: read a clock or draw randomness; change `dhca/leases.py`.
+
+## T09a — State machine corrections after review
+Depends on: T09, T10
+Files: src/hera/dacp/rounds.py, src/hera/dacp/store.py (only if a test below needs it), tests/test_dacp_rounds.py,
+tests/test_dacp_store.py
+Why: the architect's answers of 2026-12-01 (design section 4.7 notes; `DACP-LEDGER.md`, "Architect answers").
+Do:
+  1. RESTART: keep the exemption from the time-went-backward check and one `reload_lease` per LEASED slot. When the
+     round is TRAINING, also set `deadline_ms = ev.now_ms + deadline_ms` (the `deadline_ms` argument of `step`).
+     In every other state leave `deadline_ms` as it is.
+  2. EVAL1_DONE in SCREENING while any slot is DELIVERED or SCREENED raises `RoundError("slots still awaiting a
+     verdict")`. (In any state other than SCREENING it stays a no-op.)
+  3. SPOT with status `reject` and `enforce=True` on a SCREENED or ACCEPTED slot: the new `Slot` is
+     `state=ACCEPTED, attempt=slot.attempt + 1, worker_id="local", lease_job_id="", reason="spot"`, and `excluded`
+     gains the old `worker_id` (once). Actions `("count_worker_fault",)`, log `("slot_replaced",)`. The caller writes
+     the old attempt's `dacp_slots` row as REJECTED with reason `spot` before it stores the new round (T24).
+     With `enforce=False` nothing changes from today (`slot_replaced_would`, state unchanged).
+  4. Add `replaced(round) -> list[int]`: slots, ascending, that are ACCEPTED with `worker_id == "local"`.
+Tests (change the existing rows that these steps contradict; do not delete any other case):
+  - test_restart_gives_a_training_round_a_fresh_deadline: TRAINING, `deadline_ms=None`, RESTART at now 10 with
+    `deadline_ms=60_000` -> `deadline_ms == 60_010`; a TICK at 60_010 then drops the open slots. A SCREENING round's
+    `deadline_ms` is unchanged by RESTART.
+  - test_a_round_loaded_from_the_store_gets_its_deadline_back_on_restart (tests/test_dacp_store.py): `upsert_round`
+    a TRAINING round, `load_round`, feed RESTART -> `deadline_ms` is not None.
+  - test_eval1_done_refuses_slots_without_a_verdict: one case with a DELIVERED slot, one with a SCREENED slot ->
+    `RoundError`; the table row "screening: too few accepted -> abandoned" uses only terminal slots.
+  - test_spot_mismatch_replaces_the_slot: ACCEPTED (attempt 1, worker `w1`, lease `j1`) + SPOT reject, enforce ->
+    the exact `Slot` of step 3 with `excluded == ("w1",)`; `accepted(round)` and `replaced(round)` both list it;
+    the same from SCREENED. The two SLOT_ROWS spot rows expect ACCEPTED.
+  - test_a_replaced_slot_round_trips: write the old attempt as REJECTED, then the round with the replaced slot;
+    `load_round` returns the same `Slot` (including `excluded`).
+Done when: tests/test_dacp_rounds.py and tests/test_dacp_store.py pass.
+Must not: read a clock; change any transition not named here; change the schema.
 
 ## T10 — Schema v15 and the DACP store
 Depends on: T03, T09
@@ -372,7 +407,10 @@ Do:
      - `dacp_spot_checks(job_id, lineage, round, slot, evaluator_delta, rel_l2_e6 INTEGER, verdict TEXT, PRIMARY
        KEY(job_id, lineage, round))`; append-only.
      Note: `dacp_checkpoints.job_id` has no foreign key to `dacp_jobs` (an imported chain is stored before the local
-     job row exists).
+     job row exists). `dacp_rounds`, `dacp_slots` and `dacp_spot_checks` do have that foreign key.
+     `dacp_slots.worker_id`, `lease_job_id` and `round_spec` are nullable; `dacp_rounds.base_checkpoint` is NOT
+     NULL. `load_round` rebuilds `Slot.excluded` and returns `deadline_ms=None`, `last_now_ms=0` (design section
+     6.2, column notes).
   3. In `artifacts/index.py` append to `REFERENCING_TABLES`: `("dacp_jobs","manifest_hash")`,
      `("dacp_rounds","base_checkpoint")`, `("dacp_rounds","eval1_report")`, `("dacp_rounds","eval2_report")`,
      `("dacp_slots","round_spec")`, `("dacp_slots","delta_hash")`, `("dacp_slots","receipt_hash")`,
@@ -528,6 +566,8 @@ Do:
   3. In `_check_params`: for `train`, `set(params) == {"entry", "backend"}`, `entry` in `("train", "eval",
      "preflight", "tokenize")`, `backend` in `("mlx", "torch", "fake")`, exactly one input, and `determinism ==
      "nondeterministic"`.
+     A `train` spec is never routed: `inference/router.py` gets no `PREFERENCE` entry for it and `route` refuses
+     it with `no_adapter` (design section 4.6).
   4. Add `TRAIN_ENTRIES` and `TRAIN_BACKENDS` tuples and a helper `train_spec(*, base_model: str, tree: str, entry:
      str, backend: str, wall_s: int) -> JobSpec`.
 Tests:
@@ -860,7 +900,7 @@ Done when: tests/test_dacp_job_create.py passes.
 Must not: accept a class other than `public`; draw randomness; read a clock.
 
 ## T22 — Round driver, part 1: plan, dispatch, collect
-Depends on: T09, T15, T17, T21
+Depends on: T09, T09a, T15, T17, T21
 Files: src/hera/dacp/coordinator.py, tests/test_dacp_round_dispatch.py (new)
 Do:
   1. `class RoundDriver` constructed with `(conn, store, gateway, dispatcher, job_hash, *, clock_ms, wall,
@@ -885,8 +925,9 @@ Do:
      tries), then raise `labels.Unsendable`.
   4. `run_training(round_no) -> rounds.Round`: create the `Round` (PLANNED -> START); loop: assign each free slot,
      in ascending slot order, to the next eligible worker in ascending `worker_id` order among participants that are
-     enabled, have a passing `preflight`, hold no slot in this round and are not in the slot's `excluded`; `start`
-     the job; then call `dispatcher.advance(run)` for every LEASED slot in turn; feed `LEASE_ENDED`; on ACCEPTED
+     enabled, have a passing `preflight`, hold no slot in this round and are not in the slot's `excluded`; build
+     the job (`build_slot`), feed `ASSIGN` with the worker and the job's id, and on the returned `dispatch` action
+     `start` the job; then call `dispatcher.advance(run)` for every LEASED slot in turn; feed `LEASE_ENDED`; on ACCEPTED
      read the accepted record's tree (`manifest.load_tree(store, outcome.record["tree"])`), take the hashes of the
      entries `out/delta.hdt` and `out/receipt.json`, require both entries to exist, both objects to be in the store
      and indexed (the dispatcher adopted them) and the delta's size to equal the expected size, write the
@@ -969,16 +1010,19 @@ Do:
      screened_slots, spot_num, spot_den)`. If a slot is drawn: `localrun.recompute_slot` on that slot's stored input
      tree with the coordinator's `LocalConfig`; store the evaluator's delta (`labels.record_public`, kind
      `checkpoint`, parents the slot's round spec and state); `verify.spot_verdict`; `store.insert_spot_check`; feed
-     `SPOT`. On a rejection with `enforce`: record `R.FAULT`, and use the evaluator's delta for that slot in the
-     aggregation (the slot counts as accepted with `worker_id = "local"` in a new `dacp_slots` row, attempt + 1).
+     `SPOT`. On a rejection with `enforce`: record `R.FAULT`; write the worker's attempt row as REJECTED with reason
+     `spot` (`upsert_slot` with the old `Slot`, state REJECTED); then store the round returned by `step`, whose slot
+     is now ACCEPTED with `worker_id = "local"` and `attempt + 1` (T09a), with `delta_hash` = the evaluator's delta.
+     Aggregation uses the evaluator's delta for every slot in `rounds.replaced(round)`; the slot is listed in the
+     checkpoint's `accepted_slots`, not in `rejected_slots`.
   2. If the local recompute itself fails (`LocalRunError`), record the spot check with verdict `unavailable`, change
      nothing else, and continue.
 Tests:
   - test_draw_happens_after_collection: `spot_draw` is not called before every slot is terminal or DELIVERED (spy).
   - test_honest_slot_passes_spot_check_with_rel_l2_zero (fake backend is exact).
   - test_lazy_zero_delta_is_caught_when_drawn: `spot_num=spot_den=1`, a worker returning an all-zero delta with a
-    receipt claiming full steps -> REJECTED with reason `spot`, the evaluator's delta is aggregated, a FAULT outcome
-    is recorded.
+    receipt claiming full steps -> the worker's attempt row is REJECTED with reason `spot`, the slot is ACCEPTED
+    as `local`, the evaluator's delta is aggregated, a FAULT outcome is recorded.
   - test_lazy_zero_delta_passes_the_probe_alone: with `spot_num=0` the same slot is ACCEPTED (documents the limit).
   - test_calibration_mode_records_but_does_not_replace.
   - test_spot_key_never_leaves: after a full round no `transmissions` payload hash equals the SHA-256 of the key
@@ -997,7 +1041,8 @@ Do:
      `heldout_pass` against the genesis state's, evaluated once), ledger `link output adapter`, `note` with
      `decision.to_dict()`, `finished`; status `finished`.
   2. Restart: on entry, a `dacp_rounds` row in a non-terminal state is resumed: rebuild the `Round` with
-     `store.load_round`, feed `RESTART`; LEASED slots are continued with `dispatcher.start` on the same `Job`
+     `store.load_round`, feed `RESTART` (it returns one `reload_lease` per LEASED slot and gives a TRAINING round a
+     fresh deadline, T09a); LEASED slots are continued with `dispatcher.start` on the same `Job`
      (re-entrant, `dispatch.py:470-490`); a round in SCREENING or AGGREGATED is re-finished from stored deltas (all
      its steps are deterministic functions of stored artifacts, except the two evaluations, which are simply run
      again).

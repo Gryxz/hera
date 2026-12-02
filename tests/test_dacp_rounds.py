@@ -33,7 +33,7 @@ def states(r):
 SLOT_ROWS = [
     ("open->leased", rnd(RS.TRAINING, SS.OPEN, SS.OPEN),
      ev(REv.ASSIGN, slot=0, worker_id="w1", lease_job_id="j1"), True,
-     RS.TRAINING, [SS.LEASED, SS.OPEN], (), ("slot_leased",)),
+     RS.TRAINING, [SS.LEASED, SS.OPEN], ("dispatch",), ("slot_leased",)),
     ("leased accepted, delta not yet in store", rnd(RS.TRAINING, SS.LEASED, SS.OPEN),
      ev(REv.LEASE_ENDED, slot=0, status="accepted"), True,
      RS.TRAINING, [SS.LEASED, SS.OPEN], (), ()),
