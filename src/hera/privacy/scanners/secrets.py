@@ -27,7 +27,7 @@ _FORMATS: tuple[tuple[str, re.Pattern], ...] = tuple((n, re.compile(p)) for n, p
 ))
 
 _ASSIGN = re.compile(
-    r"""(?i)(?:password|passwd|secret|token|api[_-]?key)[\w-]*["']?\s*[:=]\s*["']?([^\s"']{8,})""")
+    r"""(?i)(?<![\w-])(?=[\w-]*?(?:password|passwd|secret|token|api[_-]?key))[\w-]++["']?\s*[:=]\s*["']?([^\s"']{8,})""")
 _PLACEHOLDER_PREFIXES = ("your_", "your-", "xxx", "<", "${", "{{", "changeme", "example")
 _ACCESSORS = ("self.", "os.environ", "process.env", "os.getenv", "getenv", "config.", "settings.")
 _DOTTED_IDENT = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+$")

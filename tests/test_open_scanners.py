@@ -26,7 +26,6 @@ def test_percent_encoded_utf8_zero_width_inside_secret():
     assert "secret:aws_access_key (decoded)" in scan_secrets(b"k=AKIA%E2%80%8BIOSFODNN7EXAMPLQ")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-4: _ASSIGN regex is quadratic on runs of keyword-prefixed word chars (ReDoS)")
 def test_generic_assignment_regex_is_not_quadratic():
     data = b"token" * 4000                       # 20 KB
     t = time.perf_counter()
@@ -45,3 +44,10 @@ def test_fuzzy_term_split_by_line_break_or_tab(sep):
     scan = make_term_scanner([{"term": "projectx", "match": "fuzzy"}])
     assert scan(b"pro ject x") == ["term:block#0"]
     assert scan(f"pro{sep}jectx".encode()) == ["term:block#0"]
+
+
+@pytest.mark.parametrize("data", [b"token" * 40000, b"a-" * 100000 + b"token", (b"token" + b" " * 50) * 4000])
+def test_generic_assignment_regex_is_linear_on_hostile_runs(data):
+    t = time.perf_counter()
+    scan_secrets(data)
+    assert time.perf_counter() - t < 2.0
