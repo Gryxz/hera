@@ -27,6 +27,12 @@ from .read import (EVALUATION_CALLERS, EVALUATION_PURPOSE, HELDOUT_FORMAT, NEWES
                    _rows, heldout_tasks, incumbent, is_finished, newest_per_task, usable)
 from .store import LedgerError
 
+# the public names of this module, including the read.py re-exports above (kept on purpose, see SEC.1b)
+__all__ = ["CONTRIBUTION_ROLES", "EVALUATION_CALLERS", "EVALUATION_PURPOSE", "HELDOUT_FORMAT", "LedgerError",
+           "NEWEST_PER_TASK_SQL", "PURPOSES", "add_contribution", "add_decision", "add_evaluation", "contributions",
+           "decisions", "disputed_tasks", "evaluations", "evidence", "heldout_tasks", "incumbent", "is_finished",
+           "live_results", "meets_floor", "newest_per_task", "usable"]
+
 CONTRIBUTION_ROLES = ("rollout", "train-shard", "eval-run", "inference")
 PURPOSES = ("heldout", "live")
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
@@ -160,7 +166,6 @@ def disputed_tasks(conn: sqlite3.Connection, experiment_id: str) -> list[str]:
 
 
 # -- decisions (W2.3, docs/EXPERIMENTS.md sections 5 and 6) ---------------------------------------
-_STATUS_EVENTS = ("started", "finished", "failed", "censored")
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
