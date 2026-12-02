@@ -31,7 +31,6 @@ def test_resumed_continuation_validates_max_usd(rig, conn, monkeypatch, bad):
     assert not any(x != x or x <= 0 for x in seen), seen
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORCH-2: run() does not refuse a spec whose repo_id differs from the stored task")
 def test_run_refuses_spec_whose_repo_id_differs_from_the_stored_task(rig, conn):
     conn.execute("INSERT INTO tasks(id, repo_id, objective, status, created_at, updated_at) VALUES(?,?,?,?,?,?)",
                  ("toy", "secret-repo", OBJECTIVE, "new", time.time(), time.time()))

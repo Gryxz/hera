@@ -1099,6 +1099,8 @@ class _Run:
         row = self.conn.execute("SELECT objective, repo_id FROM tasks WHERE id=?", (s.task_id,)).fetchone()
         if row["objective"] and row["objective"] != s.objective:
             raise TaskConfigError("this task already exists with a different objective")
+        if row["repo_id"] and row["repo_id"] != s.repo_id:
+            raise TaskConfigError("this task already exists for a different repository")
         if not row["objective"] or not row["repo_id"]:
             self.conn.execute("UPDATE tasks SET objective=?, repo_id=? WHERE id=?",
                               (s.objective, row["repo_id"] or s.repo_id, s.task_id))
