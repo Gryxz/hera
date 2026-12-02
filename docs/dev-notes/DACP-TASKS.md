@@ -826,7 +826,7 @@ Tests:
   - test_each_pause_condition; test_unknowns_never_pause; test_fair_throttles.
   - test_resume_needs_three_minutes: PAUSE at t=0, eligible samples at 10 s steps -> PAUSE until 180 s, RUN at 180
     s; an ineligible sample at 100 s restarts the wait.
-  - test_settings_table: `(8, 8000, 3000, 500)` -> mb 8; `(8, 6000, 3000, 500)` -> mb 4 (3000+1500 <= 4800);
+  - test_settings_table: `(8, 8200, 3000, 500)` -> mb 8; `(8, 6000, 3000, 500)` -> mb 4 (3000+1500 <= 4800);
     `(8, 3000, 3000, 500)` -> mb 1 with `grad_checkpoint` True; `(6, 100000, 1, 1)` -> mb 2.
 Done when: tests/test_dacp_eligibility.py passes.
 Must not: read the clock or the machine; this module is pure.
