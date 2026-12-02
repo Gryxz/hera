@@ -114,6 +114,11 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | TOOLPACKS-1 | Fix TOOLPACKS-1: a deeply nested pack TOML is a ValueError (RecursionError caught); same for SUMMARY.toml; other tomllib callers already catch Exception | src/hera/toolpacks/pack.py:349-355 parse_pack (also cli.py:2176-2181 _tool import handler) |
 | TOOLPACKS-4 | Fix TOOLPACKS-4: hera tool import and approve refuse readable paths that readable_path_problem rejects (no separate approve test added) | src/hera/toolpacks/store.py:87-119 import_pack (and cli.py:2176 _tool import) |
 
+The AGENTTOOLS-5 integration test follow-up is complete. On 2026-12-02 the owner confirmed automatic escalation
+through the existing checks when no alternate is configured. The continuation tests now reach a genuine stop
+by failing both default providers, and a separate regression test covers automatic escalation.
+Commit subject: `AGENTTOOLS-5: Cover automatic escalation and provider-error continuation`.
+
 ## Left open (not fixed in this pass)
 
 - SANDBOX-1, SANDBOX-3, SANDBOX-4, TOOLPACKS-3: left for owner/Mac (macOS-only or non-root run needed).
