@@ -72,10 +72,10 @@ SLOT_ROWS = [
      RS.SCREENING, [SS.ACCEPTED], (), ("slot_rejected_would", "slot_accepted")),
     ("accepted, spot mismatch, enforce", rnd(RS.SCREENING, SS.ACCEPTED),
      ev(REv.SPOT, slot=0, status="reject", reason="l2"), True,
-     RS.SCREENING, [SS.REJECTED], ("count_worker_fault",), ("slot_replaced",)),
+     RS.SCREENING, [SS.ACCEPTED], ("count_worker_fault",), ("slot_replaced",)),
     ("screened, spot mismatch, enforce", rnd(RS.SCREENING, SS.SCREENED),
      ev(REv.SPOT, slot=0, status="reject", reason="l2"), True,
-     RS.SCREENING, [SS.REJECTED], ("count_worker_fault",), ("slot_replaced",)),
+     RS.SCREENING, [SS.ACCEPTED], ("count_worker_fault",), ("slot_replaced",)),
     ("accepted, spot mismatch, calibration", rnd(RS.SCREENING, SS.ACCEPTED),
      ev(REv.SPOT, slot=0, status="reject", reason="l2"), False,
      RS.SCREENING, [SS.ACCEPTED], (), ("slot_replaced_would",)),
@@ -100,9 +100,9 @@ ROUND_ROWS = [
      ev(REv.TICK, now=DL), True,
      RS.SCREENING, [SS.DELIVERED, SS.DROPPED, SS.DROPPED], ("release", "run_eval_1"),
      ("slot_dropped", "slot_dropped")),
-    ("screening: too few accepted -> abandoned", rnd(RS.SCREENING, SS.REJECTED, SS.DROPPED, SS.SCREENED),
+    ("screening: too few accepted -> abandoned", rnd(RS.SCREENING, SS.REJECTED, SS.DROPPED, SS.REJECTED),
      ev(REv.EVAL1_DONE), True,
-     RS.ABANDONED, [SS.REJECTED, SS.DROPPED, SS.SCREENED], (), ("round_abandoned",)),
+     RS.ABANDONED, [SS.REJECTED, SS.DROPPED, SS.REJECTED], (), ("round_abandoned",)),
     ("screening: enough accepted -> aggregated", rnd(RS.SCREENING, SS.ACCEPTED, SS.REJECTED),
      ev(REv.EVAL1_DONE), True,
      RS.AGGREGATED, [SS.ACCEPTED, SS.REJECTED], ("aggregate", "run_eval_2"), ()),
@@ -185,10 +185,42 @@ def test_calibration_mode_never_rejects_on_probe_or_gate_but_does_on_screen():
     assert step(g, ev(REv.GATE, status="reject"), enforce=False).round.state == RS.COMMITTED
 
 
-def test_spot_mismatch_replaces_the_slot():
-    s = step(rnd(RS.SCREENING, SS.ACCEPTED), ev(REv.SPOT, slot=0, status="reject", reason="l2"))
-    assert s.round.slots[0].state == SS.REJECTED and s.round.slots[0].reason == "l2"
+@pytest.mark.parametrize("start", [SS.ACCEPTED, SS.SCREENED])
+def test_spot_mismatch_replaces_the_slot(start):
+    r = rnd(RS.SCREENING, start, per={0: dict(attempt=1, worker_id="w1", lease_job_id="j1")})
+    s = step(r, ev(REv.SPOT, slot=0, status="reject", reason="l2"))
+    assert s.round.slots[0] == Slot(0, SS.ACCEPTED, attempt=2, worker_id="local", lease_job_id="", reason="spot",
+                                    excluded=("w1",))
     assert s.actions == ("count_worker_fault",) and s.log == ("slot_replaced",)
+    assert RD.accepted(s.round) == [0] and RD.replaced(s.round) == [0]
+
+
+def test_replaced_lists_only_local_accepted_slots():
+    r = rnd(RS.SCREENING, SS.ACCEPTED, SS.ACCEPTED, SS.REJECTED, per={0: dict(worker_id="local"),
+                                                                        1: dict(worker_id="w1"),
+                                                                        2: dict(worker_id="local")})
+    assert RD.replaced(r) == [0]
+
+
+def test_eval1_done_refuses_slots_without_a_verdict():
+    for left in (SS.DELIVERED, SS.SCREENED):
+        with pytest.raises(RoundError, match="slots still awaiting a verdict"):
+            step(rnd(RS.SCREENING, SS.ACCEPTED, left), ev(REv.EVAL1_DONE))
+    # outside SCREENING it stays a no-op
+    r = rnd(RS.TRAINING, SS.DELIVERED)
+    assert step(r, ev(REv.EVAL1_DONE)).round == replace(r, last_now_ms=1000)
+
+
+def test_restart_gives_a_training_round_a_fresh_deadline():
+    r = rnd(RS.TRAINING, SS.OPEN, SS.LEASED, deadline=None)
+    s = step(r, ev(REv.RESTART, now=10), deadline_ms=60_000)
+    assert s.round.deadline_ms == 60_010
+    s = step(s.round, ev(REv.TICK, now=60_010), deadline_ms=60_000)
+    assert states(s.round) == [SS.DROPPED, SS.DROPPED] and s.round.state == RS.SCREENING
+    sc = rnd(RS.SCREENING, SS.ACCEPTED, deadline=None)
+    assert step(sc, ev(REv.RESTART, now=10), deadline_ms=60_000).round.deadline_ms is None
+    sc = rnd(RS.SCREENING, SS.ACCEPTED, deadline=123)
+    assert step(sc, ev(REv.RESTART, now=10), deadline_ms=60_000).round.deadline_ms == 123
 
 
 def test_restart_keeps_state_and_asks_to_reload_leases():

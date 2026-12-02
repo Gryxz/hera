@@ -103,6 +103,11 @@ def accepted(round_: Round) -> list[int]:
     return sorted(s.slot for s in round_.slots if s.state == SlotState.ACCEPTED)
 
 
+def replaced(round_: Round) -> list[int]:
+    """Slots the evaluator's own delta stands in for: ACCEPTED with `worker_id == "local"` (after a spot mismatch)."""
+    return sorted(s.slot for s in round_.slots if s.state == SlotState.ACCEPTED and s.worker_id == "local")
+
+
 def _with_slot(round_: Round, new: Slot) -> Round:
     return replace(round_, slots=tuple(new if s.slot == new.slot else s for s in round_.slots))
 
@@ -147,6 +152,8 @@ def step(round_: Round, ev: RoundEvent, *, deadline_ms: int, min_accept: int, en
 
     if kind == REv.RESTART:
         n = sum(1 for s in round_.slots if s.state == SlotState.LEASED)
+        if state == RoundState.TRAINING:                               # load_round returns no deadline: set it again
+            round_ = replace(round_, deadline_ms=now + deadline_ms)
         return _result(round_, now, ("reload_lease",) * n)
 
     if kind == REv.TICK:
@@ -166,6 +173,8 @@ def step(round_: Round, ev: RoundEvent, *, deadline_ms: int, min_accept: int, en
     if kind == REv.EVAL1_DONE:
         if state != RoundState.SCREENING:
             return _result(round_, now)
+        if any(s.state in (SlotState.DELIVERED, SlotState.SCREENED) for s in round_.slots):
+            raise RoundError("slots still awaiting a verdict")
         if len(accepted(round_)) < min_accept:
             return _result(replace(round_, state=RoundState.ABANDONED), now, (), ("round_abandoned",))
         return _result(replace(round_, state=RoundState.AGGREGATED), now, ("aggregate", "run_eval_2"))
@@ -246,7 +255,10 @@ def _slot_event(round_: Round, slot: Slot, ev: RoundEvent, enforce: bool, stale:
         if slot.state not in (SlotState.SCREENED, SlotState.ACCEPTED) or not _rejects(ev):
             return unchanged
         if enforce:
-            return to(SlotState.REJECTED, ("count_worker_fault",), ("slot_replaced",), reason=ev.reason)
+            # the worker's attempt is rejected by the caller (T24); the evaluator's delta takes the slot
+            excluded = slot.excluded + ((slot.worker_id,) if slot.worker_id not in slot.excluded else ())
+            return to(SlotState.ACCEPTED, ("count_worker_fault",), ("slot_replaced",), attempt=slot.attempt + 1,
+                      worker_id="local", lease_job_id="", reason="spot", excluded=excluded)
         return _result(_with_slot(round_, replace(slot, reason=ev.reason)), now, (), ("slot_replaced_would",))
 
     raise RoundError("unknown event")
