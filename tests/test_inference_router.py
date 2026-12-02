@@ -13,7 +13,7 @@ import pytest
 from hera import inference
 from hera.inference import (DETERMINISM, REFUSALS, WORKLOADS, InferenceRefused, JobSpec, ResultCache,
                             cached_or_run, encode_job_spec, job_spec_hash, label_parents, parse_job_spec,
-                            provider_fingerprint)
+                            provider_fingerprint, train_spec)
 from hera.inference.router import PREFERENCE, Route, route, snapshot_hash
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hera"
@@ -51,7 +51,12 @@ def embed_spec(**over):
     return JobSpec(**d)
 
 
-SPECS = {"command": command_spec, "chat": chat_spec, "score": score_spec, "embed": embed_spec}
+def train_spec_(**over):
+    return train_spec(**{"base_model": DIGEST, "tree": H1, "entry": "train", "backend": "fake", "wall_s": 60, **over})
+
+
+SPECS = {"command": command_spec, "chat": chat_spec, "score": score_spec, "embed": embed_spec,
+         "train": train_spec_}
 
 
 def obj(spec):
@@ -102,9 +107,9 @@ def test_interfaces_gains_no_runtime_import_of_inference():
 
 # -- 2-5. job spec ----------------------------------------------------------------------------------
 def test_workload_enum_is_exact():
-    assert WORKLOADS == ("command", "chat", "score", "embed")
+    assert WORKLOADS == ("command", "chat", "score", "embed", "train")
     assert DETERMINISM == ("exact", "seeded", "nondeterministic")
-    assert set(PREFERENCE) == set(WORKLOADS)
+    assert set(PREFERENCE) == set(WORKLOADS) - {"train"}     # no inference adapter declares `train`: it is never routed
 
 
 def test_doc_example_is_canonical():
