@@ -574,3 +574,15 @@ def test_module_exports():
     for name in ("JobSpec", "InferResult", "ScoreResult", "ResultCache", "cached_or_run", "REFUSALS",
                  "SCORE_ABSTAIN"):
         assert name in inference.__all__
+
+
+def test_train_is_never_routed_whatever_a_snapshot_claims():
+    """`train` jobs are placed by hera.dacp on a pinned worker; a snapshot entry that claims the workload (a
+    worker's claim) must get the ordinary refusal, not a KeyError on the preference table."""
+    spec = train_spec_()
+    claims = [{"adapter": "command", "destination": "local", "healthy": True, "workloads": ["train"],
+               "models": [spec.model_ref]}]
+    for snapshot in ([], claims):
+        with pytest.raises(InferenceRefused) as e:
+            route(spec, snapshot, {"local"})
+        assert e.value.code == "no_adapter"

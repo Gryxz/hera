@@ -10,6 +10,7 @@
 | T09 | done, with questions | c7549c7 | `dacp/rounds.py`; 45 tests. Questions below. |
 | T10 | done | b9e06ba | schema v15, `dacp/store.py`, 12 gc roots; 11 tests in test_dacp_store.py |
 | T13 | done | 39648dc | `train` workload in `inference/__init__.py`; 6 tests in test_dacp_jobspec.py |
+| T09a | open | | new ticket from the architect review (restart deadline, `EVAL1_DONE` guard, spot replacement); do it before T22 |
 | T06, T07, T08, T11, T12 | not in this batch | | T06 to T08 and T11 are BLOCKED-ON a design record; T12 is BLOCKED-ON DR2 |
 
 ## Questions (for the architect; none blocked a ticket)
@@ -26,3 +27,49 @@ T10 notes:
 - Choices the ticket left open: `dacp_slots.worker_id`, `lease_job_id` and `round_spec` are nullable (an OPEN slot has none yet); `dacp_slots` and `dacp_spot_checks` have a foreign key `job_id -> dacp_jobs` like `dacp_rounds` (only `dacp_checkpoints.job_id` has none, per the ticket's note); `dacp_rounds.base_checkpoint` is NOT NULL; a slot's `excluded` is not a column, so `load_round` rebuilds it from the workers of the slot's earlier attempt rows plus its own worker when its state is OPEN or DROPPED-after-a-lease-fault. `deadline_ms` and `last_now_ms` are monotonic and are not stored.
 
 T13 notes: `WORKLOADS` now has five entries, so `tests/test_inference_router.py` was updated (not weakened): the tuple check includes "train", `set(PREFERENCE) == set(WORKLOADS) - {"train"}` (the router has no preference list for `train`; no adapter declares it, so `route` refuses at step 2 with `no_adapter`), and the parametrized round-trip tests also run a `train` spec. Question: should `router.PREFERENCE` get a `train` entry, or is `train` meant to bypass the inference router entirely (T17 and T21 will say)? `train_spec(base_model=...)` takes the bare 64-hex hash and adds the `sha256:` prefix itself.
+
+## Architect review (2026-12-01, commits f910806..29df90f)
+
+Verdicts: T01 ok. T02 ok. T03 fixed (`n_candidates`). T04 ok (reference vector pinned). T05 ok. T09 fixed
+(`dispatch` action) and T09a opened. T10 ok. T13 fixed (`route` raised `KeyError` for a `train` spec when a snapshot
+entry claimed the workload). The changes to existing tests for schema v15 and for the fifth workload are expectation
+updates only: no check, list or trigger assertion was removed or loosened. The two `tests/test_doctor.py` failures
+are environmental: this container sets `HTTPS_PROXY`, which adds a WARN row; with the proxy variables unset all 114
+pass.
+
+Fixed in the review commit (tests first):
+- `rounds.step`: ASSIGN now returns the action `dispatch`, as the first slot row of design 4.7 says (it returned
+  none).
+- `records.EvalRequest.n_candidates` is `int_kind(1, 9)`.
+- `inference.router.route` refuses a workload without a preference list (`train`) with `no_adapter` before it reads
+  the snapshot.
+
+## Architect answers
+
+- **T09, TRAINING -> SCREENING while a slot is still DELIVERED: intended.** TRAINING ends when no slot is OPEN or
+  LEASED. The layer-1 screen is the first step of the SCREENING phase (T23 step a). New rule (T09a): `EVAL1_DONE`
+  while a slot is DELIVERED or SCREENED raises `RoundError`, so a slot can never be left without a verdict.
+- **T09, RESTART: `reload_lease` per LEASED slot is right, and so is skipping the time-backward check. Leaving
+  `deadline_ms` is not.** `load_round` returns `deadline_ms=None`, and a TICK never fires on a `None` deadline, so a
+  restarted TRAINING round would have no deadline at all. Decision: RESTART on a TRAINING round sets
+  `deadline_ms = now + round_deadline_ms` (T09a). Wall-clock time is never used to decide.
+- **T09, calibration logging: confirmed as implemented.** PROBE `slot_rejected_would, slot_accepted`; GATE
+  `round_rolled_back_would, round_committed`; SPOT `slot_replaced_would` with no state change; no
+  `count_worker_fault` in calibration mode. SCREENING -> AGGREGATED and `LEASE_ENDED accepted` stay silent.
+- **T09, one `release` per dropped LEASED slot: confirmed.** The caller compares the slots before and after.
+- **T09, found in review: spot replacement.** T09 left a replaced slot REJECTED while T24 aggregates the evaluator's
+  delta for it, so `accepted()` and the `min_accept` count would miss it. Decision: the worker's attempt is REJECTED
+  (its row), and the slot becomes ACCEPTED as attempt + 1 with `worker_id = "local"` (T09a; T24 reworded).
+- **T09, found in review: exclusion is per slot**, as the ticket and T22 say; the design's "for this round" was
+  corrected.
+- **T03, `n_candidates`: the design wins, 1..9** (the head plus at most eight slots; `scores` is capped at 9). The
+  ticket was wrong and is corrected; code fixed.
+- **T10: all four choices accepted.** Nullable `worker_id`, `lease_job_id`, `round_spec`; the `job_id` foreign keys
+  on `dacp_slots` and `dacp_spot_checks`; `load_round` rebuilding `excluded` from attempt rows; `deadline_ms` and
+  `last_now_ms` not stored (RESTART sets them again, T09a). Now written in design section 6.2. Noted, no action:
+  `dacp_slots` has no replace guard, which is fine because its rows may be updated anyway.
+- **T13: `train` bypasses the inference router.** No `PREFERENCE` entry. The DACP driver picks and pins the worker
+  (T17, T22). `route` refuses `train` with `no_adapter`; the narrowed assertion in `tests/test_inference_router.py`
+  (`set(PREFERENCE) == set(WORKLOADS) - {"train"}`) is the intended expectation.
+- **T05: `select` refusing negative positions is right.** The ticket now says so.
+

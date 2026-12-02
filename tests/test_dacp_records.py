@@ -259,3 +259,16 @@ def test_caps():
     ok = R.EvalReport(job=_h("j"), request=_h("r"), backend="fake", scores=tuple(_score(i, 500) for i in range(9)))
     assert R.decode(R.encode(ok)) == ok
     assert R.CAPS["dacp/job"] == 16384 and R.CAPS["dacp/eval-report"] == 65536
+
+
+def test_eval_request_takes_one_to_nine_candidates():
+    """Design section 4.2: `n_candidates` is 1..9 (the head plus at most eight slots)."""
+    ok = dict(job="a" * 64, sets=("probe",), salt=0)
+    for n in (1, 9):
+        r = R.EvalRequest(n_candidates=n, **ok)
+        assert R.decode(R.encode(r)) == r
+    for n in (0, 10, 65535):
+        with pytest.raises(P.ProtocolError):
+            R.EvalRequest(n_candidates=n, **ok)
+    with pytest.raises(R.RecordError):
+        R.decode(R.encode(R.EvalRequest(n_candidates=9, **ok)).replace(b'"n_candidates":9', b'"n_candidates":10'))

@@ -84,6 +84,8 @@ def route(spec: JobSpec, snapshot: Sequence[Mapping], permitted: AbstractSet[str
     if workload not in WORKLOADS:                                                   # 1
         raise InferenceRefused("unknown_workload", "workload is not one of " + "|".join(WORKLOADS))
     encode_job_spec(spec)                   # a malformed spec is refused as bad_spec, before routing
+    if workload not in PREFERENCE:          # `train`: placed by hera.dacp on a pinned worker, never routed here,
+        raise InferenceRefused("no_adapter", f"{workload} is not routed")    # whatever a snapshot entry claims
     entries = sorted((dict(e) for e in snapshot), key=_key)
     digest = hashlib.sha256(_canonical(entries)).hexdigest()
 

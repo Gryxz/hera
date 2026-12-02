@@ -192,7 +192,8 @@ def step(round_: Round, ev: RoundEvent, *, deadline_ms: int, min_accept: int, en
             raise RoundError("worker is excluded from this slot")
         new = replace(slot, state=SlotState.LEASED, attempt=slot.attempt + 1, worker_id=ev.worker_id,
                       lease_job_id=ev.lease_job_id, reason="")
-        return _result(_with_slot(round_, new), now, (), ("slot_leased",))
+        # `dispatch`: the caller now starts the lease it named in `lease_job_id` (design 4.7, first slot row)
+        return _result(_with_slot(round_, new), now, ("dispatch",), ("slot_leased",))
 
     if state not in (RoundState.TRAINING, RoundState.SCREENING):
         return _result(round_, now)                                    # late slot event

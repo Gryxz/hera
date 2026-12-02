@@ -262,7 +262,7 @@ class PreflightReport(P.Message):
 class EvalRequest(P.Message):
     KIND: ClassVar[str] = "dacp/eval"
     job: str = _F(_HASH)
-    n_candidates: int = _F(SMALL)
+    n_candidates: int = _F(P.int_kind(1, 9))        # design 4.2: the head plus at most eight slots
     sets: tuple = _F(P.list_kind(_EVAL_SET, 4))
     salt: int = _F(SALT)
 

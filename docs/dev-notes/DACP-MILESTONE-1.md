@@ -563,6 +563,10 @@ Job spec v2 with a new workload (T13): `{"v":2,"workload":"train","model_ref":"s
 "params":{"entry":E,"backend":B},"requires":{},"limits":{"wall_s":N},"determinism":"nondeterministic"}` with `E` in
 `train eval preflight tokenize` and `B` in `mlx torch fake`.
 
+A `train` job never goes through `inference.router.route`: the round driver picks the worker itself (ascending
+`worker_id` among preflighted participants, T22) and pins the job to it (T17). `router.PREFERENCE` has no `train`
+entry and `route` refuses a `train` spec with `no_adapter`, whatever a capability snapshot claims.
+
 The worker, not the coordinator, turns this into a command (T15): `[sys.executable, "-m", "hera.dacp.trainer",
 "--entry", E, "--backend", B]` plus `--model-dir` and `--control-dir` from its own config. A worker whose config does
 not enable `train` refuses with `unsupported`.
@@ -594,17 +598,18 @@ Slot states:
 
 | State | Event | Next | Action / log |
 |---|---|---|---|
-| OPEN | worker assigned (probe answered, preflight ok, not excluded) | LEASED | `dispatch` (build tree, `Dispatcher.start`); `slot_leased` |
+| OPEN | worker assigned (probe answered, preflight ok, not excluded) | LEASED | `dispatch` (`Dispatcher.start` on the job the driver has already built; the ASSIGN event names its job id); `slot_leased` |
 | OPEN | round deadline | DROPPED | `slot_dropped` |
 | LEASED | lease ACCEPTED and delta pulled with the exact size | DELIVERED | `screen`; `slot_delivered` |
-| LEASED | lease FAILED, or BLOCKED, or EXPIRED with attempts left in the slot (≤ 2 slot attempts) | OPEN | exclude that worker for this round; `slot_reopened` |
+| LEASED | lease FAILED, or BLOCKED, or EXPIRED with attempts left in the slot (≤ 2 slot attempts) | OPEN | exclude that worker from this slot (it may still take another free slot of the round); `slot_reopened` |
 | LEASED | same, no attempts left | DROPPED | `slot_dropped` |
-| LEASED | round deadline | DROPPED | `release` (budget event to the lease); `slot_dropped` |
+| LEASED | round deadline | DROPPED | `release` (budget event to the lease), one per dropped LEASED slot; the caller finds which by comparing the slots before and after; `slot_dropped` |
 | DELIVERED | screening verdict ok | SCREENED | `slot_screened` |
 | DELIVERED | screening verdict reject(reason) | REJECTED | `count_worker_fault` (`reliability.FAULT`); `slot_rejected` |
 | SCREENED | probe verdict ok (or `enforce = false`) | ACCEPTED | `slot_accepted` |
 | SCREENED | probe verdict reject and `enforce = true` | REJECTED | `count_worker_fault`; `slot_rejected` |
-| SCREENED / ACCEPTED | spot check mismatch and `enforce = true` | REJECTED, and the evaluator's own delta takes the slot | `count_worker_fault`; `slot_replaced` |
+| SCREENED / ACCEPTED | spot check mismatch and `enforce = true` | the worker's attempt is REJECTED (its `dacp_slots` row, reason `spot`); the slot itself becomes ACCEPTED as a new attempt (`attempt + 1`, `worker_id = "local"`, no lease) holding the evaluator's own delta, and the faulted worker joins `excluded` | `count_worker_fault`; `slot_replaced` |
+| SCREENED / ACCEPTED | spot check mismatch and `enforce = false` | unchanged (the reason is kept on the slot) | `slot_replaced_would` |
 | ACCEPTED, REJECTED, DROPPED | any | unchanged | terminal for the round |
 
 Round states:
@@ -612,13 +617,32 @@ Round states:
 | State | Event | Next | Action / log |
 |---|---|---|---|
 | PLANNED | start | TRAINING | set deadline = now + `round_deadline_ms`; `round_started` |
-| TRAINING | every slot terminal or DELIVERED/SCREENED, or deadline | SCREENING | `run_eval_1` |
-| SCREENING | fewer than `min_accept` slots ACCEPTED | ABANDONED | `round_abandoned`; head unchanged |
-| SCREENING | otherwise | AGGREGATED | `aggregate`; `run_eval_2` |
+| TRAINING | no slot is OPEN or LEASED (every slot is terminal, DELIVERED or SCREENED), or deadline | SCREENING | `run_eval_1` |
+| SCREENING | `EVAL1_DONE`, fewer than `min_accept` slots ACCEPTED | ABANDONED | `round_abandoned`; head unchanged |
+| SCREENING | `EVAL1_DONE`, otherwise | AGGREGATED | `aggregate`; `run_eval_2` (no log kind) |
 | AGGREGATED | gate pass (or `enforce = false`) | COMMITTED | `commit_checkpoint`; `replicate`; `round_committed` |
 | AGGREGATED | gate fail and `enforce = true` | ROLLED_BACK | `round_rolled_back`; head unchanged; the next round starts with zero momentum |
-| any non-terminal | coordinator restart | same | LEASED slots: reload their leases (`RESTART` event); other work is recomputed from stored artifacts |
+| any non-terminal | coordinator restart (`RESTART`) | same | one `reload_lease` per LEASED slot; a TRAINING round gets a fresh deadline `now + round_deadline_ms`; other work is recomputed from stored artifacts |
 | COMMITTED, ROLLED_BACK, ABANDONED | any | unchanged | terminal |
+
+Notes on the two tables (architect answers, 2026-12-01):
+- **TRAINING ends when training ends, not when screening ends.** A slot may still be DELIVERED (no SCREEN verdict
+  yet) when the round enters SCREENING: the stdlib screen of layer 1 is the first step of the SCREENING phase
+  (`finish_round`, T23 step a), then the probe. `run_eval_1` names that whole phase. The driver must give every
+  DELIVERED slot a SCREEN verdict and every SCREENED slot a PROBE verdict before it feeds `EVAL1_DONE`; an
+  `EVAL1_DONE` while a slot is still DELIVERED or SCREENED is a caller bug and raises `RoundError`.
+- **Restart.** `deadline_ms` and `last_now_ms` are monotonic times of one process and are not stored. `RESTART` is
+  therefore exempt from the time-went-backward check and sets `last_now_ms` to the new clock; for a TRAINING round it
+  sets `deadline_ms = now + round_deadline_ms`, so a restart can lengthen a round by at most one round deadline and a
+  restarted round can never be left without a deadline. Wall-clock times (`started_at`) stay audit-only and never
+  decide anything.
+- **Calibration mode (`enforce = false`).** A rejecting PROBE logs `slot_rejected_would` then `slot_accepted`; a
+  rejecting GATE logs `round_rolled_back_would` then `round_committed`; a rejecting SPOT logs `slot_replaced_would`
+  and changes no state. None of them emits `count_worker_fault`. A rejecting SCREEN always rejects.
+- **Silent transitions.** `LEASE_ENDED accepted` (the lease log already has it; `DELIVERED` follows) and
+  SCREENING -> AGGREGATED log nothing.
+- **Exclusion is per slot.** `Slot.excluded` lists the workers whose lease on that slot failed, expired or was
+  blocked; the driver also never gives one worker two slots of a round at the same time (T22).
 
 The next round always starts from the canonical head. An ABANDONED or ROLLED_BACK round consumes its round number, so
 shard windows never repeat. Three consecutive non-committed rounds stop the job as `stalled` for the owner.
@@ -730,6 +754,20 @@ well under a second per round (measured here). Wall-clock share is an acceptance
 | `dacp_slots` | (`job_id`, `lineage`, `round`, `slot`, `attempt`) PK, `worker_id`, `lease_job_id`, `round_spec`, `state`, `delta_hash`, `receipt_hash`, `delta_bytes`, `norm_e6`, `cos_e6`, `probe_loss_e6`, `canary_loss_e6`, `verdict`, `reason`, `would_reject` | `lease_job_id` joins `job_leases` |
 | `dacp_checkpoints` | `checkpoint_hash` PK (FK artifacts), `job_id`, `lineage`, `round`, `predecessor`, `state_hash`, `momentum_hash`, `bundle_hash`, `verified` (0/1), `origin` (`own` or `imported`), `created_at` | append-only except `verified` 0 → 1 |
 | `dacp_spot_checks` | (`job_id`, `lineage`, `round`) PK, `slot`, `evaluator_delta`, `rel_l2_e6`, `verdict` | |
+
+Column notes (architect answers, 2026-12-01):
+- `dacp_slots.worker_id`, `lease_job_id` and `round_spec` are nullable: an OPEN slot that was never leased has
+  none, and a `local` replacement attempt has no lease. `worker_id` is a worker id or `local`.
+- `dacp_rounds`, `dacp_slots` and `dacp_spot_checks` have a foreign key `job_id -> dacp_jobs`;
+  `dacp_checkpoints.job_id` has none (an imported chain is stored before the local job row exists).
+  `dacp_rounds.base_checkpoint` is NOT NULL (round 1 starts from the genesis checkpoint).
+- One `dacp_slots` row per (slot, attempt). The row with the greatest `attempt` is the slot's current state. An
+  earlier row left in state OPEN records an attempt that ended in a lease fault (`reason` says which) before the
+  slot was leased again; attempt 0 is the never-leased slot.
+- `Slot.excluded` is not a column. `load_round` rebuilds it: the workers of the slot's earlier attempt rows, plus
+  the current row's worker when that row is OPEN, or DROPPED with reason `failed`, `expired` or `blocked`.
+- `deadline_ms` and `last_now_ms` are not stored; `load_round` returns `None` and `0`, and the `RESTART` event
+  (section 4.7) sets both again.
 
 ### 6.3 Experiment-ledger records
 
