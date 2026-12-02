@@ -25,7 +25,7 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | ID | Where | Bug | Test |
 |---|---|---|---|
 | DATASET-1 | dataset.py `_repo_class` | `SKIPPED-UNCLEAR`: approved stricter-of-run-time-and-current behavior needs an atomic stricter-only write that preserves unknown stored classes as blocked. | tests/test_hunt7_dataset.py |
-| PROMO-1 | experiments/promotion.py `_rate` | Open `ORACLE_DISPUTED` verdicts count as failures in the rollback rate. Is that intended? | tests/test_hunt8_promotion.py |
+| PROMO-1 | experiments/promotion.py `_rate` | `SKIPPED-UNCLEAR`: the approved behavior is to exclude open disputes from the rollback rate and block promotion and rollback while one is open, but the recipe leaves disputed verdicts counted in stored rates and preserves human override paths for both actions. | tests/test_hunt8_promotion.py |
 
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
 
