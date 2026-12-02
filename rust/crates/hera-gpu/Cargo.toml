@@ -1,0 +1,16 @@
+[package]
+name = "hera-gpu"
+description = "GPU probe through NVML for HERA; prints one JSON object on stdout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hera-gpu"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

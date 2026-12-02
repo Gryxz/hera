@@ -1,0 +1,23 @@
+[package]
+name = "hera-ipc"
+description = "Frame codec and message types of the HERA gateway pipe protocol (version 1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Adds the two `configure` fields local test servers need (DR-RUST-2 section 4.6 item 4). A build
+# without this feature refuses those fields like any other unknown field.
+test-seams = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

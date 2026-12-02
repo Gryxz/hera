@@ -1,0 +1,76 @@
+# HERA native workspace. Design and rules: docs/dev-notes/DR-RUST-2.md (sections 3, 4.7 and 6).
+#
+# Crate names are fixed by the design; tickets must not add crates. Every crate inherits the
+# package fields, the lints and the dependency versions below with `.workspace = true`.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/hera-ipc",
+    "crates/hera-netcheck",
+    "crates/hera-http1",
+    "crates/hera-gateway",
+    "crates/hera-gpu",
+    "crates/hera-nvml-stub",
+    "crates/hera-tensor",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# The pinned toolchain (rust-toolchain.toml) is also the minimum supported Rust version.
+rust-version = "1.97.0"
+publish = false
+
+# The only crates the workspace may depend on without an owner decision (section 4.7).
+# deny.toml enforces the same list.
+[workspace.dependencies]
+# Workspace crates.
+hera-ipc = { path = "crates/hera-ipc" }
+hera-netcheck = { path = "crates/hera-netcheck" }
+hera-http1 = { path = "crates/hera-http1" }
+hera-tensor = { path = "crates/hera-tensor" }
+
+# TLS. `ring` is chosen explicitly; the default `aws-lc-rs` provider is not used.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Also reads PEM files (`pem::PemObject`). `rustls-pemfile`, allowed by section 4.7, is not listed
+# here: it is archived and `cargo deny` refuses it (RUSTSEC-2025-0134, unmaintained); its code
+# now lives in this crate.
+rustls-pki-types = { version = "1", features = ["std"] }
+rustls-native-certs = "0.8"
+
+# Parsing, encoding, hashing, errors.
+httparse = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+
+# hera-gpu only.
+libloading = "0.9"
+
+# Tests only.
+proptest = "1"
+
+[workspace.lints.rust]
+# Crates also state this in source: `#![forbid(unsafe_code)]`, or, in hera-gpu and
+# hera-nvml-stub only, a narrower rule described in section 6 item 2.
+unsafe_code = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+indexing_slicing = "deny"
+# `arithmetic_side_effects` applies only to hera-ipc, hera-http1, hera-netcheck and hera-tensor,
+# so those crates deny it in their own `lib.rs`.

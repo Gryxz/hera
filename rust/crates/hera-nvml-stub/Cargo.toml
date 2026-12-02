@@ -1,0 +1,12 @@
+[package]
+name = "hera-nvml-stub"
+description = "Test-only shared library that imitates NVML with scripted answers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
