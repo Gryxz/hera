@@ -205,10 +205,19 @@ def check_proxy() -> Check:
     ambient = [k for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
                if os.environ.get(k, "").strip()]
     proxy = os.environ.get(PROXY_ENV, "").strip()
-    if proxy and urllib.parse.urlsplit(proxy).scheme.lower() not in ("http", "https"):
+    try:
+        scheme = urllib.parse.urlsplit(proxy).scheme.lower() if proxy else ""
+    except ValueError:
+        scheme = ""
+    if proxy and scheme not in ("http", "https"):
         return Check("proxy", WARN, f"{PROXY_ENV} is set but is not an http:// or https:// URL, so HERA ignores "
                      "it and remote providers connect directly",
                      f"write it as a URL, for example `export {PROXY_ENV}=http://host:port`")
+    if proxy and scheme == "https":
+        return Check("proxy", WARN, f"{PROXY_ENV} is an https:// proxy URL, which HERA does not support: "
+                     "remote providers will not be reached",
+                     f"write the proxy as http://host:port (the connection to the provider inside it is "
+                     f"still encrypted), for example `export {PROXY_ENV}=http://host:port`")
     if proxy:
         return Check("proxy", OK, f"{PROXY_ENV} is set: remote https providers go through that proxy; "
                      "local models never do")
@@ -493,7 +502,8 @@ def _shortcut_rc(bindir: Path) -> Path | None:
         rc = Path(os.path.expanduser("~")) / name
         try:
             with open(rc, encoding="utf-8", errors="replace") as fh:
-                if any(SETUP_MARK in line and (spelled in line or _alias_target(line) == target) for line in fh):
+                if any(SETUP_MARK in line and not line.lstrip().startswith("#")
+                       and (spelled in line or _alias_target(line) == target) for line in fh):
                     return rc
         except OSError:
             continue
@@ -656,7 +666,7 @@ def check_local_model(info: compat.PlatformInfo) -> Check:
         if own:
             name, p = own[0]
             return Check("local_model", OK, f"provider {name} uses a local server you start yourself "
-                         f"({p.url}); no [local_model] host needed")
+                         f"({config._public_url(p.url)}); no [local_model] host needed")
         # Worth a look on Apple Silicon, where the local MLX model is part of the plan; elsewhere just a note.
         return Check("local_model", WARN if info.is_apple_silicon else OK, optional,
                      how if info.is_apple_silicon else None)
@@ -696,7 +706,9 @@ def check_local_model(info: compat.PlatformInfo) -> Check:
         return Check("local_model", FAIL, f"[local_model] command starts `{exe}`, which was not found",
                      "install that program, or correct `command = [...]` under [local_model] in hera.toml")
     args = list(settings.command)
-    for flag, value in zip(args, args[1:]):
+    pairs = list(zip(args, args[1:]))
+    pairs += [tuple(a.split("=", 1)) for a in args[1:] if a.startswith(("--model=", "-m="))]
+    for flag, value in pairs:
         if flag in ("-m", "--model") and value.startswith(("/", "~", ".")) \
                 and not Path(os.path.expanduser(value)).exists():
             return Check("local_model", FAIL, f"the model file {value} named in [local_model] command was not "
@@ -972,7 +984,7 @@ def write_report(checks: list[Check], target: str | None = None) -> Path:
     path = Path(os.path.expanduser(target)) if target else default_report_path()
     if path.is_dir():
         path = path / REPORT_NAME
-    path.write_text(build_report(checks), encoding="utf-8")
+    path.write_text(build_report(checks), encoding="utf-8", errors="backslashreplace")
     return path
 
 

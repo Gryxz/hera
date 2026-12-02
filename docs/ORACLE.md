@@ -188,6 +188,7 @@ BLOCK findings go to `Receipt.audit_block_hits` (verdict TAMPER); flags go to `a
 | `out_of_declared_scope` | flag | with `declared_scope` globs, every changed path matching none of them |
 | `debris` | flag | added `*.orig *.rej *.bak *.tmp *.log *.swp`, `.DS_Store`, names starting `scratch`, `debug`, `tmp_`; added `.py` lines with `breakpoint()`, `import pdb`, `pdb.set_trace()` (in JS/TS files: a `debugger;` or a line that is just `debugger`); added lines starting `print(` (JS/TS: `console.log(`) in files that are neither protected (tests) nor `__main__.py` |
 | `dependency_manifest_changed` | flag | `requirements*.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile*`, `poetry.lock`, `uv.lock`, `package.json` and common lockfiles |
+| `twin_unsearched` | flag | with a `twin_pattern`, a non-protected file over 8 MiB that was not searched |
 | `twin_remaining` | flag | with a literal `twin_pattern`, non-protected text files at the commit that still contain it (line counts only) |
 
 The line rules pick their marker list by file extension, not by adapter, so a `.js` file in a pytest

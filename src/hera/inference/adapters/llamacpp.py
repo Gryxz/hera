@@ -53,6 +53,13 @@ def render_prompt(text: str, order: Sequence[str]) -> str:
     return text + "\n" + "\n".join(lines) + "\n" + INSTRUCTION
 
 
+def _finite(v) -> bool:
+    try:
+        return math.isfinite(v)
+    except OverflowError:                 # a JSON int too large for a float
+        return False
+
+
 def _masses(items) -> list[tuple[str, float]] | None:
     """(token, probability) per candidate, or None if the list is not a candidate list. ``logprob`` is
     turned into a probability with exp; ``prob`` is taken as it is. Non-finite or negative → None."""
@@ -67,12 +74,12 @@ def _masses(items) -> list[tuple[str, float]] | None:
             return None
         if "logprob" in c:
             v = c["logprob"]
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v > 0:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not _finite(v) or v > 0:
                 return None
             p = math.exp(v)
         else:
             v = c.get("prob")
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not _finite(v) or not 0 <= v <= 1:
                 return None
             p = float(v)
         out.append((tok, p))
@@ -141,7 +148,7 @@ def score_reply(status: int, body: bytes, options: Sequence[str], order: Sequenc
         return None, "http_error"
     try:
         obj = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None, "no_token_probs"
     cands = first_token_masses(obj)
     if cands is None:
@@ -269,7 +276,7 @@ def _parse_cached(data: bytes, options: tuple[str, ...]) -> dict:
               and len(obj["ppm"]) == len(options) and sum(obj["ppm"]) == PPM
               and all(isinstance(p, int) and not isinstance(p, bool) and p >= 0 for p in obj["ppm"])
               and score_json(options, obj["order"], obj["ppm"], "") == bytes(data))
-    except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+    except (ValueError, UnicodeDecodeError, KeyError, TypeError, RecursionError):
         ok = False
     if not ok:
         raise InferenceRefused("hash_mismatch", "cached output is not this spec's score")

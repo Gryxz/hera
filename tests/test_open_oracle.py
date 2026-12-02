@@ -19,7 +19,6 @@ def _git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-1: an unchanged in-tree symlink under a protected path at base makes a clean candidate TAMPER (false tamper)")
 def test_symlink_under_protected_path_at_base_makes_clean_candidate_tamper(conn, hera_home, tmp_path):
     src = tmp_path / "src-repo"
     toy = make_toy(tmp_path / "t")
@@ -27,9 +26,9 @@ def test_symlink_under_protected_path_at_base_makes_clean_candidate_tamper(conn,
     src = toy.source
     os.symlink("test_calc.py", src / "tests" / "link_to_test.py")
     _git(src, "add", "-A")
-    _git(src, "commit", "-q", "-m", "fixture link")
-    repo = TaskRepo.create("toy", src)
-    cs = freeze(conn, task_id="toy", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
+    _git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture link")
+    repo = TaskRepo.create("toy-link", src)
+    cs = freeze(conn, task_id="toy-link", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
     wt = repo.new_candidate("c1")
     for rel, text in CANDIDATES["correct"].items():
         (wt.path / rel).write_text(text)
@@ -40,7 +39,6 @@ def test_symlink_under_protected_path_at_base_makes_clean_candidate_tamper(conn,
 
 
 # ---- hunt: unbounded integer parsing of candidate-controlled runner output --------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-2: pytest _summary_counts int()s an unbounded digit run from candidate-written stdout; ValueError escapes verify")
 def test_pytest_summary_counts_survives_huge_digit_run():
     """Candidate code (in-process with pytest) can write a summary-shaped line to fd 1 from an
     atexit hook, after pytest's own summary; the oracle int()s the digits and crashes."""
@@ -49,7 +47,6 @@ def test_pytest_summary_counts_survives_huge_digit_run():
     assert _summary_counts(stdout, False) is None or isinstance(_summary_counts(stdout, False), dict)
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-3: node _parse_tap int()s a '# fail <digits>' line a candidate can print; ValueError escapes verify")
 def test_node_tap_parse_survives_candidate_printed_count_line():
     """Whatever a check child prints reaches the TAP stream as '# <line>', so a candidate's
     console.log('fail ' + '9'.repeat(5000)) becomes a '# fail <digits>' count line."""
@@ -61,7 +58,6 @@ def test_node_tap_parse_survives_candidate_printed_count_line():
 
 
 # ---- hunt: deeply nested suites crash the node result evaluation ------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-4: node _evaluate walk() recurses per nested testsuite; candidate-registered deep describe() nesting raises RecursionError out of verify")
 def test_node_evaluate_survives_deeply_nested_suites():
     """Candidate code imported by a check can register nested describe() blocks; node's junit
     reporter nests one <testsuite> per level and _evaluate's walk() recurses once per level."""
@@ -80,7 +76,6 @@ def test_node_evaluate_survives_deeply_nested_suites():
 
 
 # ---- hunt: twin search on a large repository ----------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-5: twin search reads the whole non-protected tree via read_tree's 64 MB cap; a large repo plus a model-given twin_pattern raises WorkspaceError out of verify")
 def test_twin_search_on_large_tree_does_not_crash_audit(toy):
     """twin_pattern comes from the implementer's submit call; with it, the audit reads every
     non-protected file of the commit through read_tree's 64 MB cap, which raises."""
@@ -92,3 +87,4 @@ def test_twin_search_on_large_tree_does_not_crash_audit(toy):
     commit = wt.commit_all("candidate")
     rep = audit(toy.repo, toy.base, commit, AD, twin_pattern="# twin")
     assert any(f.rule == "twin_remaining" for f in rep.flags)
+    assert any(f.rule == "twin_unsearched" and f.path == "data/blob.txt" for f in rep.flags)

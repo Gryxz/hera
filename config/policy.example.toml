@@ -1,5 +1,6 @@
 # Copy to <HERA_HOME>/policy/policy.toml. This file stays on your machine.
-# A repository with no entry here is treated as "sensitive".
+# A repository with no entry here is treated as "sensitive". Each id may be listed once; paths must be
+# absolute (start with / or ~).
 
 [[repo]]
 id = "example-public"

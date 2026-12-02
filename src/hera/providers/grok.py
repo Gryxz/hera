@@ -15,9 +15,18 @@ import json
 from typing import Sequence
 from ..types import ModelReply
 from .base import Message
+from .normalise import _num
 from .openai_compat import OpenAICompatProvider
 
 GROK_CHAT_URL = "https://api.x.ai/v1/chat/completions"
+
+
+def _count(v) -> int:
+    """A usage field as a count; 0 when absent or not a count (the shared parser already judged it)."""
+    try:
+        return _num(v) or 0
+    except ValueError:
+        return 0
 
 
 class GrokProvider(OpenAICompatProvider):
@@ -36,10 +45,10 @@ class GrokProvider(OpenAICompatProvider):
         u = json.loads(body).get("usage")
         if isinstance(u, dict):
             details = u.get("completion_tokens_details")
-            reasoning = int((details if isinstance(details, dict) else {}).get("reasoning_tokens") or 0)
+            reasoning = _count((details if isinstance(details, dict) else {}).get("reasoning_tokens"))
             if reasoning:
-                prompt = int(u.get("prompt_tokens") or 0)
-                completion = int(u.get("completion_tokens") or 0)
+                prompt = _count(u.get("prompt_tokens"))
+                completion = _count(u.get("completion_tokens"))
                 total = u.get("total_tokens")
                 already_included = isinstance(total, int) and total == prompt + completion
                 if not already_included:

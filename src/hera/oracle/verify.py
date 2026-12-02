@@ -338,6 +338,7 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
     health = _load_health(conn, checkset)
     base = repo.base_commit
     base_tree = repo.read_tree(base, adapter.is_protected)
+    base_links = repo.read_links(base, adapter.is_protected)
     if baseline is None:
         baseline = run_baseline(repo, adapter, allow_unsandboxed=allow_unsandboxed, limits=limits)
 
@@ -356,13 +357,14 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
                 and any(c.runner == native and c.visibility == "visible" for c in included):
             co_v = repo.verification_checkout(commit)
             checkouts.append(co_v)
-            adapter.prepare(co_v, checkset, base_tree=base_tree, include_hidden=False)
+            adapter.prepare(co_v, checkset, base_tree=base_tree, include_hidden=False, base_links=base_links)
             run_v = adapter.run(co_v, checkset, include_hidden=False, limits=limits,
                                 allow_unsandboxed=allow_unsandboxed)
         # 2. check run
         co = repo.verification_checkout(commit)
         checkouts.append(co)
-        prep = adapter.prepare(co, checkset, base_tree=base_tree, include_hidden=include_hidden)
+        prep = adapter.prepare(co, checkset, base_tree=base_tree, include_hidden=include_hidden,
+                              base_links=base_links)
         if has_native:
             run = adapter.run(co, checkset, include_hidden=include_hidden, limits=limits,
                               allow_unsandboxed=allow_unsandboxed)
@@ -376,7 +378,7 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
         if has_contract:
             co_c = repo.verification_checkout(commit)
             checkouts.append(co_c)
-            adapter.prepare(co_c, checkset, base_tree=base_tree, include_hidden=False)
+            adapter.prepare(co_c, checkset, base_tree=base_tree, include_hidden=False, base_links=base_links)
             contract = ContractRunner().run(co_c, checkset, include_hidden=include_hidden, limits=limits,
                                             allow_unsandboxed=allow_unsandboxed)
         # 4. the project's pre-existing tests, in a second fresh checkout
@@ -384,7 +386,7 @@ def verify(conn: sqlite3.Connection, repo: TaskRepo, checkset: CheckSet, commit:
         if baseline.has_tests and baseline.ok:
             co2 = repo.verification_checkout(commit)
             checkouts.append(co2)
-            adapter.prepare(co2, checkset, base_tree=base_tree, include_hidden=False)
+            adapter.prepare(co2, checkset, base_tree=base_tree, include_hidden=False, base_links=base_links)
             project = adapter.run_project_tests(co2, baseline.test_paths, limits=limits,
                                                 allow_unsandboxed=allow_unsandboxed)
     finally:
