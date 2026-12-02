@@ -1,0 +1,147 @@
+"""Open bugs found in src/hera/dhca/ (pairing, dispatch, protocol, leases, scheduler, policies,
+reliability). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes
+are invented."""
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from hera.artifacts.store import LocalArtifactStore
+from hera.dhca import dispatch as D
+from hera.dhca import protocol as P
+from hera.dhca.leases import Ev, Event, Lease, LeaseConfig, State, coordinator_step
+
+JOB = "11111111-2222-4333-8444-555555555555"
+NONCE = "ab" * 32
+CFG = LeaseConfig()
+
+
+def _h(tag: str) -> str:
+    return hashlib.sha256(tag.encode()).hexdigest()
+
+
+def _dispatcher(reply, tmp_path=None):
+    """A Dispatcher with only what _poll / _fetch / _verify read; `_call` answers `reply`, `_feed`
+    applies the pure lease machine directly (no store)."""
+    d = object.__new__(D.Dispatcher)
+    d.cfg = CFG
+    d.clock_ms = lambda: 50_000
+    d._call = lambda *a, **k: reply
+    d.destinations = {}
+
+    def feed(run, ev, *, polled=False):
+        run.lease = coordinator_step(run.lease, ev, CFG).lease
+    d._feed = feed
+    if tmp_path is not None:
+        d.artifacts = LocalArtifactStore(tmp_path / "store")
+        d.staging_root = tmp_path / "staging"
+    return d
+
+
+def _run(state: State, epoch: int = 2) -> D._Run:
+    job = D.Job(JOB, "task-x", _h("spec"))
+    lease = Lease(JOB, state=state, epoch=epoch, worker_id="pc-1", lease_nonce=NONCE,
+                  deadline_ms=90_000, started_ms=10_000, last_now_ms=10_000)
+    return D._Run(job, None, (), (), lease)
+
+
+# ---------------------------------------------------------------- DHCA-1
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: worker's unknown_job poll reply carries epoch 0 "
+                                       "and dispatch._poll feeds it as a stale reply, so it is ignored")
+def test_unknown_job_poll_reply_requeues_unsure_offer():
+    # hera/worker/server.py _on_poll always answers unknown_job with epoch=0 (PollReply doc:
+    # "0 when the worker knows no epoch for the job").
+    reply = P.PollReply(job_id=JOB, epoch=0, status="unknown_job", reason="none")
+    d = _dispatcher(reply)
+    run = _run(State.OFFERED_UNSURE)
+    d._poll(run)
+    # the offer never arrived: back to QUEUED for the next worker, not left to expire
+    assert run.lease.state is State.QUEUED
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: unknown_job poll reply (epoch 0) on a RUNNING "
+                                       "lease is ignored instead of expiring it at once")
+def test_unknown_job_poll_reply_expires_running_lease():
+    reply = P.PollReply(job_id=JOB, epoch=0, status="unknown_job", reason="none")
+    d = _dispatcher(reply)
+    run = _run(State.RUNNING)
+    d._poll(run)
+    assert run.lease.state is State.EXPIRED
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: unknown_job result reply (epoch 0) while "
+                                       "COLLECTING is ignored instead of expiring the lease")
+def test_unknown_job_result_reply_expires_collecting_lease():
+    reply = P.ResultReply(job_id=JOB, epoch=0, status="unknown_job", exit_code=0)
+    d = _dispatcher(reply)
+    run = _run(State.COLLECTING)
+    d._fetch(run)
+    assert run.lease.state is State.EXPIRED
+
+
+# ---------------------------------------------------------------- DHCA-2
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-2: _verify downloads an output record of any "
+                                       "worker-claimed size before parse_record's 64 KiB cap is applied")
+def test_oversize_record_is_refused_before_download(tmp_path, monkeypatch):
+    record, out, err, tree = _h("record"), _h("stdout"), _h("stderr"), _h("tree")
+    huge = 50 * 2 ** 30                                   # 50 GiB claimed for a <= 64 KiB record
+    reply = P.ResultReply(job_id=JOB, epoch=2, status="ok", exit_code=0, output_manifest_hash=tree,
+                          outputs=(P.OutputEntry(hash=record, size=huge), P.OutputEntry(hash=out, size=1),
+                                   P.OutputEntry(hash=err, size=1), P.OutputEntry(hash=tree, size=10)))
+    d = _dispatcher(reply, tmp_path)
+    d._allowed = lambda wid, reported=(): frozenset({record, out, err, tree})
+    asked = []
+
+    def fake_download(gateway, store, h, size, **kw):
+        asked.append((h, size))
+        raise D.T.TransferError("stop here")
+    monkeypatch.setattr(D.T, "download", fake_download)
+    d.gateway = None
+    run = _run(State.COLLECTING)
+    assert d._verify(run, reply) == "mismatch"
+    assert all(size <= D.RECORD_CAP_BYTES for h, size in asked if h == record), asked
+
+
+# ---------------------------------------------------------------- DHCA-3
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-3: an orphaned held lease row (coordinator crashed "
+                                       "mid-job) counts as in-flight forever, so the worker is never "
+                                       "eligible again (at_max_concurrent)")
+def test_orphaned_lease_does_not_block_worker_forever(conn):
+    import dataclasses
+    from hera.dhca import scheduler as S
+
+    conn.execute("INSERT INTO workers(worker_id, name, endpoint_url, cert_fingerprint, allowed_labels_json, "
+                 "enabled, added_by, added_at) VALUES ('pc-1', 'pc-1', 'https://pc-1.lan.invented:8443/v1/dhca', "
+                 "?, '[\"public\"]', 1, 'human:owner', 1.0)", (_h("pin"),))
+    # A previous `hera verify --worker` process offered job OLD to pc-1 and died while it ran.
+    # run_visible_checks draws a fresh job id per run, so nothing ever drives OLD again, and lease rows
+    # can be neither deleted nor moved out of a terminal state by anything else.
+    snap = S.build_snapshot(S.JobRequirements("old", ("public",)), [], {}, {})
+    sh = S.record_snapshot(conn, snap, 1.0)
+    old = Lease("99999999-2222-4333-8444-555555555555", state=State.OFFERED, epoch=1, worker_id="pc-1",
+                lease_nonce=NONCE)
+    S.save_lease(conn, old, task_id="task-old", at=1.0, snapshot_hash=sh)
+    S.save_lease(conn, dataclasses.replace(old, state=State.RUNNING), task_id="task-old", at=2.0)
+
+    probe = P.ProbeReply(worker_id="pc-1", schema_version=1, protocol_version=P.PROTOCOL_VERSION,
+                         worker_program_version="1", probe_time_ms=1, probe_hash=_h("probe"), os="linux",
+                         arch="x86_64", sandbox_mechanism="bwrap", sandbox_ok=True, cpu_cores=4,
+                         total_ram_bytes=16 * 2 ** 30, free_ram_bytes_at_probe=8 * 2 ** 30,
+                         backends=("cpu",), gpus=(), runtimes=(), mode="jobs")
+    record = {k: v for k, v in dataclasses.asdict(probe).items() if v is not None}
+
+    class _GW:
+        destinations = {"pc-1": object()}
+
+    d = object.__new__(D.Dispatcher)                      # a fresh coordinator process, days later
+    d.conn, d.gateway, d.destinations, d.local_runtime = conn, _GW(), {}, None
+    d.versions, d.wall = D.DEFAULT_VERSIONS, lambda: 10 ** 6
+    d._probe = lambda wid: record
+    run = _run(State.QUEUED, epoch=0)
+    run.labels = ("public",)
+    d._snapshot(run)
+    assert run.order == ("pc-1",), run.blocked_reason
