@@ -49,3 +49,6 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - 2026-12-02, PROMO-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits because the approved recipe does not implement the approved rate-reporting and human-override behavior.
 - 2026-12-02, T21: confirmed `created_ms` is an explicit params field before coding. Test-first attempt reproduced the record-bound failure with a realistic millisecond timestamp. Reverted partial tests and implementation pending the record-design decision.
 - 2026-12-02, T15: tests failed before implementation; a separate safe-path regression also failed before the train-only environment fix. Preserved the existing WorkerRuntime protocol and updated the concrete signature test for the three added keyword-only arguments. Live-device check remains pending.
+- 2026-12-02, integration verification: 95 passed across continuation, worker training, local runner, DACP, network and authority boundaries, and both runtime signature checks. The branch diff leaves the privacy modules, sandbox and budget implementation, public WorkerRuntime protocol and isolation tests unchanged.
+
+BLOCKED: The remaining code queue needs the recipe and DACP decisions in Questions. Device-specific checks remain in the hardware queue.
