@@ -33,14 +33,19 @@ cargo deny check
 
 `cargo deny` is installed once with `cargo install cargo-deny --locked`.
 
-To test the gateway against local servers, build with the test seams (section 4.6 item 4):
+To test the gateway against local servers, build with the test seams (section 4.6 item 4, as
+amended by section 12). They add three `configure` fields: `test_resolve` answers host names from
+a list, `test_allow_loopback` lets a non-local destination reach loopback, and `test_connect`
+sends the TCP connection for one address to a local socket address while that address is still
+the one judged and reported. A build without the feature refuses all three like any unknown field.
 
 ```
 cargo test --workspace --locked --features hera-ipc/test-seams
 ```
 
 A build with `test-seams` reports it in `hello_ok.features`, and the Python client refuses such a
-binary outside tests.
+binary outside tests. Only `tests/test_gateway_native.py` uses a test-seams build; the six existing
+gateway test files run against a plain build.
 
 ## Rules in short
 

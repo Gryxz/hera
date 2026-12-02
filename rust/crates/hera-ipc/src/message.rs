@@ -5,6 +5,21 @@
 //! wrong: UTF-8 ([`IpcError::InvalidUtf8`]), JSON syntax ([`IpcError::InvalidJson`]), the `type`
 //! ([`IpcError::MissingType`], [`IpcError::UnknownType`]), then the schema of that type
 //! ([`IpcError::InvalidMessage`]). Unknown fields are refused at every level.
+//!
+//! # Two-step exchanges (amendment A1)
+//!
+//! Python writes a call's transmission row after the connection is open (TCP, TLS and, for a
+//! worker, the pin check) and before any request byte leaves (`_call_tool` and `_post_worker` in
+//! `gateway.py`). Besides the one-shot `exchange`, the parent can therefore split a call into
+//! steps, each answered by its own message or by a `failure` with the same `id`:
+//!
+//! 1. `resolve`, answered by `resolved`: the addresses of the destination's host, which Python
+//!    judges itself;
+//! 2. `open`, answered by `opened`: a connection to one of them, which the child holds;
+//! 3. `exchange` with the `id` of that `open`, answered by `response`: the request is written on
+//!    the held connection. Or `close`, answered by `closed`, to drop it unused.
+//!
+//! [`Open`] states the rules for the held connection.
 
 use std::io::{Read, Write};
 
@@ -20,10 +35,27 @@ use crate::frame::{RawFrame, read_frame, write_frame};
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The `type` values the parent may send.
-const PARENT_TYPES: [&str; 4] = ["hello", "configure", "exchange", "shutdown"];
+const PARENT_TYPES: [&str; 7] = [
+    "hello",
+    "configure",
+    "exchange",
+    "shutdown",
+    "resolve",
+    "open",
+    "close",
+];
 
 /// The `type` values the child may send.
-const CHILD_TYPES: [&str; 5] = ["hello_ok", "configured", "response", "failure", "fatal"];
+const CHILD_TYPES: [&str; 8] = [
+    "hello_ok",
+    "configured",
+    "response",
+    "failure",
+    "fatal",
+    "resolved",
+    "opened",
+    "closed",
+];
 
 /// A message from the parent (Python) to the gateway child.
 ///
@@ -47,6 +79,17 @@ pub enum ParentMessage {
     /// Written `Shutdown {}` rather than `Shutdown` on purpose: serde ignores extra fields on a
     /// unit variant of an internally tagged enum, and an empty struct variant refuses them.
     Shutdown {},
+    /// Asks for the addresses of a destination's host. Body: empty.
+    Resolve(Resolve),
+    /// Opens and holds a connection to one address of a destination. Body: empty.
+    Open(Open),
+    /// Drops the held connection, whatever its `id`, without writing to it. Body: empty.
+    ///
+    /// Always answered by `closed` with this `id`, also when nothing is held.
+    Close {
+        /// Chosen by the parent; echoed in `closed`.
+        id: u64,
+    },
 }
 
 impl ParentMessage {
@@ -58,6 +101,9 @@ impl ParentMessage {
             Self::Configure(_) => "configure",
             Self::Exchange(_) => "exchange",
             Self::Shutdown {} => "shutdown",
+            Self::Resolve(_) => "resolve",
+            Self::Open(_) => "open",
+            Self::Close { .. } => "close",
         }
     }
 
@@ -85,6 +131,18 @@ pub struct Configure {
     #[cfg(feature = "test-seams")]
     #[serde(default)]
     pub test_allow_loopback: bool,
+
+    /// Test builds only: a TCP connection to the first address goes to the second socket
+    /// address instead; the address is still judged and reported as the first. Wire form
+    /// `[["203.0.113.10", "127.0.0.1:45123"]]` (amendment A1).
+    ///
+    /// Python judges resolved addresses with its own functions, so a local test server has to
+    /// look like a remote address to Python and to the child's checks alike. The example's
+    /// `203.0.113.10` is a documentation address: it passes a worker's check, but the `tool`
+    /// check refuses it as not global, so a tool test needs an address that is global.
+    #[cfg(feature = "test-seams")]
+    #[serde(default)]
+    pub test_connect: Vec<(std::net::IpAddr, std::net::SocketAddr)>,
 }
 
 impl Configure {
@@ -134,6 +192,12 @@ impl Method {
 }
 
 /// The header of an `exchange` message: one request to one configured destination.
+///
+/// If the child holds a connection whose `open` had this `id` and this `dest`, the request is
+/// checked and then written on that connection, with no new resolution, connect or handshake.
+/// Otherwise this is the one-shot path: check, resolve, judge every address, connect,
+/// handshake, write, read. Model destinations always use the one-shot path. Either way the
+/// connection is closed when the exchange ends (see [`Open`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exchange {
@@ -148,6 +212,66 @@ pub struct Exchange {
     /// Header name and value pairs to send. Never secrets: the child adds those itself.
     pub headers: Vec<(String, String)>,
     /// Deadline for the whole exchange, in milliseconds. The destination's `timeout_ms` caps it.
+    pub deadline_ms: u32,
+}
+
+/// The header of a `resolve` message: the addresses of one destination's host, unjudged.
+///
+/// Answered by `resolved` with every address the host resolves to, in resolver order. The child
+/// does not judge them: Python does, with its own functions (`_checked_address` and
+/// `_checked_worker_address` in `gateway.py`), so its reason strings stay its own. A host that
+/// is an address literal answers itself, without a resolver call.
+///
+/// Answered by a `failure` instead when `dest` names no configured destination
+/// (`unknown_destination` at stage `check`), or when resolution fails or finds no address
+/// (`resolve_failed` at stage `resolve`). A `resolve`, answered or failed, leaves a held
+/// connection as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resolve {
+    /// Chosen by the parent; echoed in the `resolved` or `failure` that answers.
+    pub id: u64,
+    /// The `name` of a configured destination.
+    pub dest: String,
+}
+
+/// The header of an `open` message: connect to one address of a destination and hold the
+/// connection for the `exchange` that follows.
+///
+/// The child checks the destination and `address` by the destination's kind, as for an
+/// `exchange`, connects to exactly that address, completes the TLS handshake and, for a worker,
+/// the pin check, then answers `opened` and holds the connection. No request byte is written.
+/// `address` stays text because the child judges it: one that does not parse is refused like
+/// any address that fails the check, with a `failure`, not a `fatal`.
+///
+/// The child holds at most one connection:
+///
+/// - an `exchange` with the same `id` and `dest` uses it, and closes it when it ends;
+/// - `close` drops it;
+/// - any other `open`, a `configure`, or an `exchange` with another `id` or `dest` drops it
+///   before doing anything else;
+/// - a `resolve`, answered or failed, leaves it as it is;
+/// - after a `failure` that answers an `open` or an `exchange`, nothing is held.
+///
+/// Answered by `opened`, or by a `failure` at stage `check`, `resolve` (the check of `address`),
+/// `connect` or `handshake`. A `model` destination is refused with `invalid_request` at stage
+/// `check`, because model destinations always take the one-shot path of [`Exchange`]. A worker
+/// whose certificate does not match its pin is `pin_mismatch` at stage `handshake`, although the
+/// connection itself succeeded: Python records that case as a "blocked" row, not as a failed
+/// connect (`_post_worker` in `gateway.py`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Open {
+    /// Chosen by the parent; echoed in the `opened` or `failure` that answers. The `exchange`
+    /// that uses the connection carries the same `id`.
+    pub id: u64,
+    /// The `name` of a configured destination.
+    pub dest: String,
+    /// The address to connect to, as text; usually one that a `resolve` answered. The port is
+    /// the destination's.
+    pub address: String,
+    /// Deadline for this step (connect, handshake and pin check), in milliseconds. The
+    /// destination's `timeout_ms` caps it.
     pub deadline_ms: u32,
 }
 
@@ -179,6 +303,23 @@ pub enum ChildMessage {
         /// Why.
         code: FatalCode,
     },
+    /// Answers `resolve`. Body: empty.
+    Resolved {
+        /// The `id` of the `resolve` this answers.
+        id: u64,
+        /// Every address the host resolved to, in resolver order, unjudged. Never empty, because
+        /// the child answers `resolve_failed` instead; decoding does not check this, so the
+        /// parent must.
+        addresses: Vec<String>,
+    },
+    /// Answers `open`: the connection is open and held. Body: the peer's leaf certificate in
+    /// DER; empty for `http`.
+    Opened(Opened),
+    /// Answers `close`. Body: empty.
+    Closed {
+        /// The `id` of the `close` this answers.
+        id: u64,
+    },
 }
 
 impl ChildMessage {
@@ -191,12 +332,15 @@ impl ChildMessage {
             Self::Response(_) => "response",
             Self::Failure(_) => "failure",
             Self::Fatal { .. } => "fatal",
+            Self::Resolved { .. } => "resolved",
+            Self::Opened(_) => "opened",
+            Self::Closed { .. } => "closed",
         }
     }
 
-    /// Whether this message type carries a body. Only `response` does.
+    /// Whether this message type carries a body. Only `response` and `opened` do.
     fn takes_body(&self) -> bool {
-        matches!(self, Self::Response(_))
+        matches!(self, Self::Response(_) | Self::Opened(_))
     }
 }
 
@@ -206,7 +350,8 @@ impl ChildMessage {
 pub struct ExchangeResponse {
     /// The `id` of the exchange this answers.
     pub id: u64,
-    /// The HTTP status code. Never 3xx: those become a `redirect_refused` failure.
+    /// The HTTP status code, 3xx included: the child never follows a redirect, and Python
+    /// returns a 3xx as its status and body (`_post` in `gateway.py`; amendment A1).
     pub status: u16,
     /// Response header name and value pairs, in the order received.
     pub headers: Vec<(String, String)>,
@@ -228,7 +373,37 @@ pub struct ExchangeFailure {
     pub stage: Stage,
     /// True once any request byte may have left the machine, as `_may_have_arrived` in
     /// `gateway.py`: the request may have been received, and billed, anyway.
+    ///
+    /// Always [`may_have_arrived`](crate::codes::may_have_arrived)`(code, stage)`, which applies
+    /// this rule in order:
+    ///
+    /// - stage `read`: true;
+    /// - code `deadline`: true (every timeout counts as possibly arrived);
+    /// - stage `check` or `resolve`: false;
+    /// - stage `connect`, `handshake` or `write`: false for `connect_refused`, `tls_failed`,
+    ///   `certificate_invalid` and `pin_mismatch`, and for `connection_closed` at `handshake`;
+    ///   true for every other code.
+    ///
+    /// This reproduces `_may_have_arrived` as Python applies it on the model path. On the tool
+    /// and worker paths Python ignores this field and decides by where the call stood when it
+    /// failed (`_call_tool` and `_post_worker` in `gateway.py`).
     pub may_have_arrived: bool,
+}
+
+/// The header of an `opened` message: an `open` succeeded and the child holds the connection.
+///
+/// The body is the peer's leaf certificate in DER, so that the Python client's
+/// `peer_certificate()` can return it and Python can compare it with a worker's pin itself, as
+/// `_post_worker` in `gateway.py` does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opened {
+    /// The `id` of the `open` this answers.
+    pub id: u64,
+    /// The address actually connected to, for the transmission log.
+    pub address: String,
+    /// SHA-256 of the peer's certificate (DER) as 64 lower-case hex digits; `null` for `http`.
+    pub peer_cert_sha256: Option<String>,
 }
 
 /// A decoded frame from the parent: its message and its body.
@@ -273,7 +448,7 @@ impl ParentFrame {
 pub struct ChildFrame {
     /// The decoded header.
     pub message: ChildMessage,
-    /// The body; empty unless `message` is a `response`.
+    /// The body; empty unless `message` is a `response` or an `opened`.
     pub body: Vec<u8>,
 }
 
