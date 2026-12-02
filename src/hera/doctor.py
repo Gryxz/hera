@@ -976,7 +976,7 @@ def write_report(checks: list[Check], target: str | None = None) -> Path:
     path = Path(os.path.expanduser(target)) if target else default_report_path()
     if path.is_dir():
         path = path / REPORT_NAME
-    path.write_text(build_report(checks), encoding="utf-8")
+    path.write_text(build_report(checks), encoding="utf-8", errors="backslashreplace")
     return path
 
 
