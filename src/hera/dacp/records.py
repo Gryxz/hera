@@ -25,6 +25,7 @@ CAPS: dict[str, int] = {}          # kind -> byte cap
 SALT = P.int_kind(0, 4095)
 E6 = P.int_kind(-(2 ** 62), 2 ** 62)
 COUNT = P.int_kind(0, 2 ** 40)
+CREATED_MS = P.int_kind(0, 2 ** 53 - 1)
 SMALL = P.int_kind(0, 65535)
 
 
@@ -151,7 +152,7 @@ class JobManifest(P.Message):
     KIND: ClassVar[str] = "dacp/job"
     job_id: str = _F(P.UUID)
     coordinator_id: str = _F(P.WORKER_ID)
-    created_ms: int = _F(COUNT)
+    created_ms: int = _F(CREATED_MS)
     seed: str = _F(P.NONCE)
     base_model: str = _F(_HASH)
     train_set: str = _F(_HASH)

@@ -21,8 +21,8 @@
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
 | T15 | done | 773a870 | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
 | T20 | done | d529a80 | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
-| T21 | SKIPPED-UNCLEAR | ed9378e | The existing record bound cannot represent the required current wall-clock milliseconds. Needs architect clarification. |
-| T22 | blocked | | Requires T21 (see the manifest timestamp question). |
+| T21 | done | dd4992e | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
+| T22 | ready | | T21 completed. |
 | T23 | blocked | | Requires T22. |
 | T24 | blocked | | Requires T23. |
 | T25 | blocked | | Requires T23. |
@@ -38,15 +38,21 @@
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
+## T21 implementation decision (2026-12-02)
+
+The ledger confirmed before implementation that `created_ms` is required in `params`; the caller supplies it and
+`create_job` does not read a clock or draw randomness. The owner then approved widening only
+`JobManifest.created_ms`. Its field kind now accepts 0..`2**53-1`, the largest exactly interoperable JSON integer;
+`COUNT` and every other record field keep their existing bounds. Existing `experiments.store.create` continues to
+assign its own experiment id and creation timestamp, as required by the ticket's helper call. The job and checkpoint
+helpers receive the caller's `at`.
+
 ## Questions for the architect
 
 - T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
 - T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
 - T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
 - T30: when a simulated mid-chain state is replaced under its original hash, the store's hash-verifying `get` causes the required whole-chain check to return `(None, 0)`. The test's requirement that no head be newer than the preceding round permits this result, but the ticket also says B continues the remaining rounds without specifying what to do when no head is adopted. Should B stop with a result identifying hard verification failure, and what fields must `Result2` expose? The simulator has no `Result2` definition. The existing verification checks remain unchanged.
-- T21 confirmation before implementation (2026-12-02): `created_ms` is required in `params`, as stated above. It is an audit field supplied by the caller; `create_job` does not read a clock.
-- T21 blocker (2026-12-02): design section 4.2 defines `created_ms` as wall-clock milliseconds, while `JobManifest.created_ms` uses `COUNT` (maximum `2**40`, before current Unix milliseconds). A realistic value raises `ProtocolError: JobManifest.created_ms: integer out of range`. Should the record field use a wider integer bound? This change is outside T21's specified files and needs an architect decision before implementation.
-
 - T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED?
 - T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm.
 - T09: log kinds for non-table cases. With `enforce=False`, a rejecting PROBE logs `slot_rejected_would, slot_accepted`; a rejecting GATE logs `round_rolled_back_would, round_committed`; a rejecting SPOT logs only `slot_replaced_would` (slot unchanged). The AGGREGATED transition and `LEASE_ENDED accepted` log nothing (the tables name no log kind). Confirm.

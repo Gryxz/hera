@@ -203,6 +203,18 @@ def test_example_job_matches_the_ticket():
     assert len(R.encode(j)) < 4096
 
 
+def test_job_created_ms_round_trips_current_unix_milliseconds():
+    created_ms = 1_796_000_000_000
+    job = R.example_job(created_ms=created_ms)
+    assert R.decode(R.encode(job), kind="dacp/job").created_ms == created_ms
+
+
+@pytest.mark.parametrize("created_ms", [-1, 2 ** 53])
+def test_job_created_ms_refuses_values_outside_its_bound(created_ms):
+    with pytest.raises(P.ProtocolError):
+        R.example_job(created_ms=created_ms)
+
+
 def test_checkpoint_genesis_rules():
     genesis = dict(round=0, predecessor=None, bundle=None, eval_report=None, accepted_slots=(),
                    rejected_slots=(), momentum_reset=False)
