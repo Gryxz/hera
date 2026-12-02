@@ -53,7 +53,6 @@ def test_gc_apply_deletes_member_of_tree_pinned_after_plan(conn, store, tmp_path
     assert store.has(member), "gc deleted a member of a pinned tree"
 
 
-@pytest.mark.xfail(strict=True, reason='OPEN BUG ARTIFACTS-2: gc.apply deletes temp/.part candidates without re-checking mtime, killing a transfer that resumed after plan()')
 def test_gc_apply_deletes_part_file_that_resumed_after_plan(conn, store):
     part = store.tmp_dir / ("ab" * 32 + ".part")
     part.write_bytes(b"first slice")

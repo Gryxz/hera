@@ -220,6 +220,13 @@ def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[
                 skipped.append((c, reason))
             continue
         try:
+            st = os.lstat(c.path)
+            if not stat.S_ISREG(st.st_mode):
+                skipped.append((c, "not a regular file"))
+                continue
+            if max(now, time.time()) - st.st_mtime < plan_.grace:
+                skipped.append((c, "written again since gc plan"))
+                continue
             os.unlink(c.path)
         except FileNotFoundError:
             pass
