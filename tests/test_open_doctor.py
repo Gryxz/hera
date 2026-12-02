@@ -32,7 +32,6 @@ def test_proxy_with_malformed_ipv6_host_does_not_crash_doctor(monkeypatch):
     assert c.status == "WARN"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DOCTOR-3: write_report raises UnicodeEncodeError (escapes run's OSError handler) on a non-UTF-8 environment value")
 def test_report_survives_non_utf8_environment(home, monkeypatch, tmp_path):
     # a POSIX environment variable holding non-UTF-8 bytes arrives in os.environ as a lone surrogate
     monkeypatch.setenv("HERA_NOTE", "caf\udce9")
