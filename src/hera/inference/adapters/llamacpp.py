@@ -148,7 +148,7 @@ def score_reply(status: int, body: bytes, options: Sequence[str], order: Sequenc
         return None, "http_error"
     try:
         obj = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None, "no_token_probs"
     cands = first_token_masses(obj)
     if cands is None:
@@ -276,7 +276,7 @@ def _parse_cached(data: bytes, options: tuple[str, ...]) -> dict:
               and len(obj["ppm"]) == len(options) and sum(obj["ppm"]) == PPM
               and all(isinstance(p, int) and not isinstance(p, bool) and p >= 0 for p in obj["ppm"])
               and score_json(options, obj["order"], obj["ppm"], "") == bytes(data))
-    except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+    except (ValueError, UnicodeDecodeError, KeyError, TypeError, RecursionError):
         ok = False
     if not ok:
         raise InferenceRefused("hash_mismatch", "cached output is not this spec's score")

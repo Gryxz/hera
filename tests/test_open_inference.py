@@ -19,8 +19,6 @@ def test_score_reply_huge_int_probability_abstains(field, value):
     assert ppm is None and reason == "no_token_probs"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG INFERENCE-3: score_reply catches only ValueError from json.loads; "
-                                       "a deeply nested host reply raises RecursionError instead of abstaining")
 def test_score_reply_deeply_nested_body_abstains():
     d = 100_000
     ppm, reason = score_reply(200, ("[" * d + "]" * d).encode(), ["x", "y"], ["x", "y"])
