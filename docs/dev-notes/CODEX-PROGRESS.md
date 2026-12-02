@@ -11,10 +11,9 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T20 | Local sandboxed evaluation and recomputation with bounded output collection. | 59 passed across local runner, DACP boundaries, network and authority isolation. |
 | T21 | Added public-input and worker validation, scanned manifest creation, experiment/job registration, and a pinned genesis checkpoint. Widened only `JobManifest.created_ms` to `2**53-1` after owner approval. | 38 passed in test_dacp_job_create.py and test_dacp_records.py; 303 passed across DACP, network-isolation and authority-isolation tests excluding the known sandbox GPU fixture failure. |
 | T22 | Dispatches capped, pinned training to preflighted workers. Persists attempts, excludes base model objects and worker-origin inputs, and releases leases at the round deadline. | 15 targeted passed. DACP, network and authority isolation: 329 passed, 1 skipped and the documented macOS CUDA mock failure reproduced. |
+| T23 | Screens, evaluates and gates delivered updates. Records lease-bound contributions without changing artifact ownership. Commits a verified checkpoint and updates the pin atomically. | 16 workflow tests passed. DACP, experiment ledger, reliability, network and authority isolation: 444 passed, 1 skipped and 1 deselected for the known macOS CUDA mock failure. |
 
 ## Skipped / refuted
-
-- T23 | SKIPPED-UNCLEAR | T23 requires recording the worker and the delta hash for each delivered slot. For a shared delta hash, the contribution recorder rejects the second worker because the artifact has one immutable origin.
 
 - DATASET-1 | SKIPPED-UNCLEAR | The approved recipe's old-class-unrecognized branch would replace an unknown repo_policy.class (which existing export tests treat as unlabelled) with a current public class. Its SELECT and UPDATE are separate autocommit statements and can overwrite a concurrent stricter class with a weaker one. Existing xfail reproduction remains unchanged.
 - PROMO-1 | SKIPPED-UNCLEAR | The approved recipe leaves `_rate` counting disputed verdicts in the rates recorded by `rollback_result`. It also leaves human promotion overrides for a disputed HOLD and human rollbacks during an open dispute, though the approved behavior says to block both actions. Existing xfail reproduction remains unchanged.
@@ -24,10 +23,10 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - 2026-12-02, AGENTTOOLS-5: automatically escalate to the configured strong provider when no alternate is configured, subject to the existing checks.
 - 2026-12-02, DATASET-1: record the repository class at run time and use the stricter of the recorded and current classes for dataset export.
 - 2026-12-02, PROMO-1: exclude open disputes from the rollback rate and block promotion and rollback while a dispute is open.
+- T23: use the accepted worker lease and worker receipt to attribute identical deltas, retaining the immutable output-origin check.
 
 ## Questions
 
-- T23 | May the contribution output reference each worker's distinct receipt that binds the delta, or should an approved per-delivery provenance record represent identical deltas? The existing output-origin check forbids attributing the single indexed delta to a second worker.
 - T33 | Which preflight result contract should carry the A/B layouts? The strict report constructor rejects extra fields and the ticket does not define an alternate path.
 - T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
 
@@ -67,4 +66,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   (one failed reproduction). Removed the temporary test after recording the unresolved contract. The dispatch,
   experiment-record, reliability, network-isolation and authority-isolation test files then had 120 passes.
 
-BLOCKED: T23 needs an approved contribution provenance contract. T24–T28, T32 and T36 depend on the T23 chain. Previously recorded questions still block T30, T31, T33 and T34.
+- T23 follow-up: 14 round-finish scenarios failed before implementation because the round driver had no finish path.
+  Implemented lease-bound attribution and the screening, gating and commit steps. The 16 final workflow tests
+  pass, including shared local-origin data, mismatched leases and receipts, and retry after failed evaluation.
+
+Next: T24.

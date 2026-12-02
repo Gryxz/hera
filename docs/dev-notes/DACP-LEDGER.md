@@ -23,9 +23,9 @@
 | T20 | done | d529a80 | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
 | T21 | done | 19f1b1d | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
 | T22 | done | 7fb6a3b | Round dispatch with pinned preflighted workers, persisted slot attempts, capped downloads and deadline release. 15 in-process fake-worker tests. |
-| T23 | SKIPPED-UNCLEAR | | Identical honest deltas share an immutable origin, which conflicts with recording the delta as each worker's contribution output. |
-| T24 | blocked | | Requires T23. |
-| T25 | blocked | | Requires T23. |
+| T23 | done | this commit | Screens and measures delivered deltas, gates the aggregate, and writes round accounting and verified checkpoints. Uses a lease-bound worker receipt to attribute a delta with another immutable origin. 16 fake-workflow tests. |
+| T24 | ready | | T23 completed. |
+| T25 | ready | | T23 completed. |
 | T26 | blocked | | Requires T25. |
 | T27 | blocked | | Requires T26. |
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
@@ -60,17 +60,23 @@ helpers receive the caller's `at`.
 - Round-spec retries start above the rejected tree's salt and retain the raw and quoted-digest scanner checks.
   Exhaustion raises a refusal. Worker results that arrive after the round deadline stay out of the round.
 
-## Questions for the architect
+## T23 implementation notes
 
-- T23: What should a contribution record as its output when two honest workers deliver byte-identical deltas?
-  T23 and design section 6.3 require one row per delivered slot with `output_hash` equal to that delta.
-  `experiments.records.add_contribution` requires the output's immutable origin to match the contributing worker.
-  The T22 fake-worker harness delivers the same hash from two workers and the origin remains the first worker's.
-  Is the distinct worker receipt that binds the delta an acceptable contribution output, or should an approved
-  representation record provenance for each delivery? The existing origin check remains in force.
-- T23 reliability note: appending a screening FAULT under the accepted transport lease is supported, but
-  `outcomes_from_records` excludes later faults for an epoch with an accepted result, so the estimator will still
-  count that delivery as accepted. This is separate from whether the screening fault was recorded.
+- The owner approved per-delivery attribution through the accepted lease and each worker's receipt. For an
+  indexed delta owned by the worker, the contribution uses the delta hash. Otherwise it uses that worker's
+  receipt, after checking the lease's task, worker, accepted epoch, and result tree, as well as the receipt's
+  round specification, state, slot and delta. The slot record always retains the delivered delta hash and
+  the contribution recorder still requires the output's immutable origin to match the worker.
+- A delivered slot with an unverified receipt is audited without an attributed output. If the accepted lease
+  and result tree cannot be bound to the slot, its contribution omits the lease reference as well and no
+  fault is assigned to that lease. The slot is rejected even in calibration mode.
+- Round accounting, diagnostics, checkpoint and pin updates are transactional. Checkpoint ordinals count
+  committed checkpoints, while accounting and training use the scheduled round number.
+- The round driver appends a screening or enforcement FAULT for a verified transport delivery when required.
+  The existing reliability reader excludes later faults for an epoch with an accepted result, so this event
+  exists for audit while the transport estimator still counts the epoch as accepted.
+
+## Questions for the architect
 
 - T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
 - T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
