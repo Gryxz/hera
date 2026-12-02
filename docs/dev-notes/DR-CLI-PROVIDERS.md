@@ -1,6 +1,7 @@
 # DR-CLI-PROVIDERS: subscription-CLI fallback
 
-Date: 2026-12-02. Status: **PROPOSED, owner decision required.** Audience: the owners, and the agents who implement
+Date: 2026-12-02. Status: **ACCEPTED IN PART (2026-12-02):** OD-2, OD-3, OD-5, OD-8 and OD-11 approved as recommended (D-CLI-2 in
+`OWNER-DECISIONS-2026-12-02.md`); OD-1, OD-4, OD-6, OD-7, OD-9 and OD-10 still open. Audience: the owners, and the agents who implement
 the tickets in section 13. This file is a decision record (sections 1 and 2) and a design (sections 3 to 13). It
 contains no code.
 
