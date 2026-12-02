@@ -17,12 +17,14 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
 **Needs a design decision** (ask the user before fixing):
-- `DATASET-1` (tests/test_hunt7_dataset.py)
+- `DATASET-1` was approved for the stricter of run-time and current repository classes, but its recipe is
+  `SKIPPED-UNCLEAR`: it can replace an unknown stored class with public, and its read-then-write can race to
+  lower a class. See Questions in CODEX-PROGRESS.md.
 - `PROMO-1` (tests/test_hunt8_promotion.py)
 
 | ID | Where | Bug | Test |
 |---|---|---|---|
-| DATASET-1 | dataset.py `_repo_class` | Real runs never write `repo_policy`, so `hera dataset build` exports nothing. Decide whether to use the class at run time or the stricter of then and now. | tests/test_hunt7_dataset.py |
+| DATASET-1 | dataset.py `_repo_class` | `SKIPPED-UNCLEAR`: approved stricter-of-run-time-and-current behavior needs an atomic stricter-only write that preserves unknown stored classes as blocked. | tests/test_hunt7_dataset.py |
 | PROMO-1 | experiments/promotion.py `_rate` | Open `ORACLE_DISPUTED` verdicts count as failures in the rollback rate. Is that intended? | tests/test_hunt8_promotion.py |
 
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
@@ -122,4 +124,5 @@ Commit subject: `AGENTTOOLS-5: Cover automatic escalation and provider-error con
 ## Left open (not fixed in this pass)
 
 - SANDBOX-1, SANDBOX-3, SANDBOX-4, TOOLPACKS-3: left for owner/Mac (macOS-only or non-root run needed).
-- DATASET-1, PROMO-1: owner approved 2026-12-02 (DATASET-1: stricter of run-time and current class, write repo_policy at run time; PROMO-1: open disputes excluded from the rollback rate, promotion and rollback blocked while one is open). Recipes not yet applied (out of budget).
+- DATASET-1: owner approved 2026-12-02 to use the stricter of run-time and current class and write repo_policy at run time. Recipe paused as SKIPPED-UNCLEAR because its prescribed update can lower an existing classification; see CODEX-PROGRESS.md Questions.
+- PROMO-1: owner approved 2026-12-02 to exclude open disputes from the rollback rate and block promotion and rollback while one is open. Recipe not yet applied.
