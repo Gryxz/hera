@@ -296,7 +296,11 @@ def _providers(a) -> int:
     conn = db.connect(paths.db_path())
     host = None
     try:
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         labels = LabelStore(conn)
         gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
                           blocking=BLOCKING)
@@ -421,7 +425,11 @@ def _probe(a) -> int:
     conn = db.connect(paths.db_path())
     host = None
     try:
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         labels = LabelStore(conn)
         gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
                           blocking=BLOCKING)
@@ -2612,7 +2620,11 @@ def _pair(a) -> int:
         label = Label(PAIR_ID_PREFIX + digest, RepoClass.PUBLIC, digest, (), (PAIR_ORIGIN,))
         store = LabelStore(conn)
         store.put(label)
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         dest = Destination(wid, line.url, worker=WorkerEndpoint(fingerprint=line.fingerprint, client_cert=cert,
                                                                client_key=key, timeout_s=a.timeout))
         gateway = Gateway(conn, store, GrantStore(conn), {wid: dest}, scanners=default_scanners(policy),

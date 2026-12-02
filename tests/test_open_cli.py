@@ -29,7 +29,6 @@ def test_jobs_list_huge_limit_is_a_clean_error(hera_home, capsys):
     assert rc == 2
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-3: hera providers check/probe api/pair call load_policy outside any handler; a bad policy.toml tracebacks")
 def test_providers_check_with_broken_policy_toml_is_a_clean_error(hera_home, capsys):
     _init_home('[providers.p]\nkind = "openai_compat"\nurl = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
                'local = true\ntier = "local"\n')
@@ -37,6 +36,16 @@ def test_providers_check_with_broken_policy_toml_is_a_clean_error(hera_home, cap
     (paths.policy_dir() / "policy.toml").write_text("this is [ not toml", encoding="utf-8")
     rc = cli.main(["providers", "check", "p"])
     assert rc == 2
+
+
+def test_probe_api_with_broken_policy_toml_is_a_clean_error(hera_home, capsys, monkeypatch):
+    monkeypatch.setenv("INVENTED_KEY_ENV", "invented-key-value")
+    _init_home('[providers.p]\nkind = "openai_compat"\nurl = "https://llm.invalid/v1"\nmodel = "m"\n'
+               'key_env = "INVENTED_KEY_ENV"\ntier = "default"\n')
+    (paths.policy_dir()).mkdir(parents=True, exist_ok=True)
+    (paths.policy_dir() / "policy.toml").write_text("this is [ not toml", encoding="utf-8")
+    assert cli.main(["probe", "api", "p"]) == 2
+    assert "policy.toml" in capsys.readouterr().err
 
 
 @pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-4: config.load accepts a TOML date/nan in prices.as_of/models but snapshot_bytes then crashes")
