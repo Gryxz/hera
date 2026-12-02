@@ -17,3 +17,4 @@ real run shows one of these as a hot spot:
 - One shared "case-insensitive same path" helper (workspace, checkstore and toolpacks each have their own).
 - Remove dead flags and comments that cite "bug NN" numbers that only make sense with the local change log.
 - Run ruff and vulture once, and fix what they find.
+- doctor: check the alias in the rc file of the shell in use (not any of .zshrc, .bash_profile, .bashrc).
