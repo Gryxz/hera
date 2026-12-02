@@ -24,9 +24,8 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
 - [x] B1 (3a24706) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
   Finished runs now have a repository class available when recording trajectories locally.
-- [x] B2 PROMO-1: leave open disputes out of the rollback rate and hold rule-based promotion and rollback while one is open.
-- [ ] B3 `python -m hera.cli` dies with NameError, because the `__main__` guard sits mid-file. Move it to the end and
-  add a test.
+- [x] B2 (223a424) PROMO-1: leave open disputes out of the rollback rate and hold rule-based promotion and rollback while one is open.
+- [x] B3 `python -m hera.cli` now starts after all command parsers are defined. Verified in a subprocess.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
 - [ ] C01 T21 Job creation. First confirm the `created_ms` question in DACP-LEDGER.md. If it is unanswered, mark this
