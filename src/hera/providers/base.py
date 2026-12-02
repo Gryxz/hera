@@ -120,7 +120,7 @@ def make_tool_call(index: int, call_id, name, arguments, seen: set[str]) -> Tool
         else:
             try:
                 parsed = scrub_surrogates(json.loads(arguments))
-            except ValueError:
+            except (ValueError, RecursionError):
                 return ToolCall(cid, INVALID_TOOL, {"raw": scrub_surrogates(arguments[:_RAW_CAP])})
     else:
         parsed = scrub_surrogates(arguments)
