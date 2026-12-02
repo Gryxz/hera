@@ -113,3 +113,8 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | SCANNERS-3 | Fix SCANNERS-3: percent/hex escape runs decode as UTF-8 (fall back to per byte) | src/hera/privacy/scanners/secrets.py:107 _unescaped |
 | TOOLPACKS-1 | Fix TOOLPACKS-1: a deeply nested pack TOML is a ValueError (RecursionError caught); same for SUMMARY.toml; other tomllib callers already catch Exception | src/hera/toolpacks/pack.py:349-355 parse_pack (also cli.py:2176-2181 _tool import handler) |
 | TOOLPACKS-4 | Fix TOOLPACKS-4: hera tool import and approve refuse readable paths that readable_path_problem rejects (no separate approve test added) | src/hera/toolpacks/store.py:87-119 import_pack (and cli.py:2176 _tool import) |
+
+## Left open (not fixed in this pass)
+
+- SANDBOX-1, SANDBOX-3, SANDBOX-4, TOOLPACKS-3: left for owner/Mac (macOS-only or non-root run needed).
+- DATASET-1, PROMO-1: owner approved 2026-12-02 (DATASET-1: stricter of run-time and current class, write repo_policy at run time; PROMO-1: open disputes excluded from the rollback rate, promotion and rollback blocked while one is open). Recipes not yet applied (out of budget).
