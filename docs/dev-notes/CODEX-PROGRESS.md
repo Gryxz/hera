@@ -14,6 +14,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 
 ## Skipped / refuted
 
+- T23 | SKIPPED-UNCLEAR | T23 requires recording the worker and the delta hash for each delivered slot. For a shared delta hash, the contribution recorder rejects the second worker because the artifact has one immutable origin.
+
 - DATASET-1 | SKIPPED-UNCLEAR | The approved recipe's old-class-unrecognized branch would replace an unknown repo_policy.class (which existing export tests treat as unlabelled) with a current public class. Its SELECT and UPDATE are separate autocommit statements and can overwrite a concurrent stricter class with a weaker one. Existing xfail reproduction remains unchanged.
 - PROMO-1 | SKIPPED-UNCLEAR | The approved recipe leaves `_rate` counting disputed verdicts in the rates recorded by `rollback_result`. It also leaves human promotion overrides for a disputed HOLD and human rollbacks during an open dispute, though the approved behavior says to block both actions. Existing xfail reproduction remains unchanged.
 
@@ -25,6 +27,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 
 ## Questions
 
+- T23 | May the contribution output reference each worker's distinct receipt that binds the delta, or should an approved per-delivery provenance record represent identical deltas? The existing output-origin check forbids attributing the single indexed delta to a second worker.
 - T33 | Which preflight result contract should carry the A/B layouts? The strict report constructor rejects extra fields and the ticket does not define an alternate path.
 - T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
 
@@ -52,7 +55,16 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - 2026-12-02, integration verification: 95 passed across continuation, worker training, local runner, DACP, network and authority boundaries, and both runtime signature checks. The branch diff leaves the privacy modules, sandbox and budget implementation, public WorkerRuntime protocol and isolation tests unchanged.
 
 - 2026-12-02, T22: wrote and ran nine red dispatch scenarios before adding the driver, then verified scan retries,
-  missing labels, the shared deadline, input provenance and verified checkpoint admission. The standing macOS
-  CUDA mock failure is still present. The fifth-item full suite is being run separately on the T22 snapshot.
+  missing labels, the shared deadline, input provenance and verified checkpoint admission. The fifth-item full
+  suite on detached `7fb6a3b` ran 249 test files in four processes from a checkout path without spaces on
+  macOS with Python 3.12: 5574 passed, 13 skipped, 5 xfailed and 1 failed in 12:42. The sole failure was the
+  existing `test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda` mock, which intercepts
+  the macOS process-count subprocess.
 
-Next: T23.
+- 2026-12-02, T23: before production edits, exercised two T22 fake workers from `test_dacp_round_dispatch`.
+  Both slots were DELIVERED, with distinct workers and the same delta hash. Calling `add_contribution` once per
+  slot with that delta accepted the first write and raised `LedgerError` for the second due to the origin check
+  (one failed reproduction). Removed the temporary test after recording the unresolved contract. The dispatch,
+  experiment-record, reliability, network-isolation and authority-isolation test files then had 120 passes.
+
+BLOCKED: T23 needs an approved contribution provenance contract. T24–T28, T32 and T36 depend on the T23 chain. Previously recorded questions still block T30, T31, T33 and T34.
