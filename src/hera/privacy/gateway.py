@@ -608,6 +608,13 @@ class Gateway:
         self.connector = connector
         self.monotonic = monotonic        # send_tool's total deadline is measured on this clock
         self.worker_connector = worker_connector   # the worker path's seam (resolver is shared)
+        # DR-RUST-2 section 4.5: with none of the three seams injected, HERA_GATEWAY chooses the
+        # transport; native.select may replace them with the Rust child's (privacy/native.py)
+        self.native = None
+        if (resolver is _system_resolve and connector is _pinned_connect
+                and worker_connector is _worker_connect):
+            from . import native
+            native.select(self)
 
     def add_destination(self, d: Destination, *, key: str | None = None) -> None:
         """Register a destination after the same checks the constructor applies."""
@@ -1124,6 +1131,8 @@ class Gateway:
         except ProxyUnsupported:
             return SendResult(sent=False, reason="transport error: ProxyUnsupported",
                               transport_error=True, may_have_arrived=False)
+        if self.native is not None and self.native.carries(proxies):   # the Rust child (D-PROXY)
+            return self.native.post(self, dest, payload, proxies)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect)
         timeout = dest.timeout_s if dest.timeout_s is not None else self.timeout
         try:
