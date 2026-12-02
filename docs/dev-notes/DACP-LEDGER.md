@@ -32,6 +32,7 @@
 | T31 | SKIPPED-UNCLEAR | | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
 | T32 | blocked | | Requires T28. |
 | T33 | SKIPPED-UNCLEAR | | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
+| T34 | SKIPPED-UNCLEAR | | Inherits the same unresolved preflight layout contract from T33. |
 | T36 | blocked | | Requires T28. |
 | T21 | SKIPPED-UNCLEAR | | No production or test changes. Test-first attempt exposed an existing record bound that cannot represent the required current wall-clock milliseconds. | needs architect clarification |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
@@ -40,6 +41,7 @@
 ## Questions (for the architect; one blocks T21)
 
 - T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
+- T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
 
 - T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
 - T30: when a simulated mid-chain state is replaced under its original hash, the store's hash-verifying `get` causes the required whole-chain check to return `(None, 0)`. The test's requirement that no head be newer than the preceding round permits this result, but the ticket also says B continues the remaining rounds without specifying what to do when no head is adopted. Should B stop with a result identifying hard verification failure, and what fields must `Result2` expose? The simulator has no `Result2` definition. The existing verification checks remain unchanged.
