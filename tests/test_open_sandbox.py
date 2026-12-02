@@ -31,6 +31,9 @@ def _case_insensitive(d: Path) -> bool:
                    "read the user's login keychain through securityd (mach-lookup allowed by "
                    "(allow default)), bypassing the ~/Library file-read deny")
 def test_sandboxed_code_cannot_enumerate_login_keychain(tmp_path):
+    # reads the developer's real login keychain metadata: opt-in only, never in a normal run
+    if os.environ.get("HERA_TEST_REAL_KEYCHAIN") != "1":
+        pytest.skip("set HERA_TEST_REAL_KEYCHAIN=1 to run (touches the real login keychain)")
     cmd = ["/usr/bin/security", "dump-keychain"]
     try:
         host = subprocess.run(cmd, capture_output=True, timeout=60)
