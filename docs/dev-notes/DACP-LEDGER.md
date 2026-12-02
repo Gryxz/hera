@@ -21,9 +21,9 @@
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
 | T15 | done | 773a870 | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
 | T20 | done | d529a80 | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
-| T21 | done | dd4992e | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
-| T22 | ready | | T21 completed. |
-| T23 | blocked | | Requires T22. |
+| T21 | done | 19f1b1d | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
+| T22 | done | this commit | Round dispatch with pinned preflighted workers, persisted slot attempts, capped downloads and deadline release. 15 in-process fake-worker tests. |
+| T23 | ready | | T22 completed. |
 | T24 | blocked | | Requires T23. |
 | T25 | blocked | | Requires T23. |
 | T26 | blocked | | Requires T25. |
@@ -46,6 +46,19 @@ The ledger confirmed before implementation that `created_ms` is required in `par
 `COUNT` and every other record field keep their existing bounds. Existing `experiments.store.create` continues to
 assign its own experiment id and creation timestamp, as required by the ticket's helper call. The job and checkpoint
 helpers receive the caller's `at`.
+
+## T22 implementation notes (2026-12-02)
+
+- The driver checks the lineage of the initial job inputs and refuses worker-origin artifacts anywhere in that
+  lineage. It also refuses direct outbound worker objects. Only a verified, public checkpoint can supply the
+  coordinator state for a later round, as described in DR6 and sections 4.7 and 6.1a. Dispatch still checks every
+  upload through the existing transfer and gateway rules. Base model tree and member hashes are excluded from
+  uploads before dispatch.
+- A seeded window determines which examples belong to a shard. HTK1 serializes them by ascending id, matching T29.
+  Equal fake deltas share the first immutable artifact origin; the slot and its receipt identify the lease that
+  supplied each result.
+- Round-spec retries start above the rejected tree's salt and retain the raw and quoted-digest scanner checks.
+  Exhaustion raises a refusal. Worker results that arrive after the round deadline stay out of the round.
 
 ## Questions for the architect
 
