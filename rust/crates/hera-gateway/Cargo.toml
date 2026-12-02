@@ -10,7 +10,24 @@ publish.workspace = true
 name = "hera-gateway"
 path = "src/main.rs"
 
+[features]
+# Adds the three `configure` fields local test servers need (`test_resolve`,
+# `test_allow_loopback`, `test_connect`) and lists `test-seams` in `hello_ok.features`
+# (DR-RUST-2 section 4.6 item 4 and section 12). A release build refuses those fields.
+test-seams = ["hera-ipc/test-seams"]
+
 [dependencies]
+hera-ipc.workspace = true
+hera-netcheck.workspace = true
+hera-http1.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+rustls-native-certs.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true
