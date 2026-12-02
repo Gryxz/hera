@@ -46,6 +46,19 @@ def dhca_staging_dir() -> Path:
     return hera_home() / "dhca-staging"
 
 
+def cli_dir() -> Path:
+    """Vendor CLI providers (DR-CLI-PROVIDERS 7.1): ``cli/<name>/bin/`` holds HERA's approved copy of
+    the binary and ``cli/<name>/store/`` the vendor's own sign-in, which HERA never opens. Not created
+    by ``ensure_layout``: only the ``hera cli`` commands create it, with mode 0700."""
+    return hera_home() / "cli"
+
+
+def cli_state_path() -> Path:
+    """The CLI providers' state file (cooldown, sign-in needed, non-conformant binary hashes); it holds
+    no secret. See ``hera.providers.cli_state``."""
+    return hera_home() / "state" / "cli-state.json"
+
+
 def ensure_layout() -> Path:
     home = hera_home()
     for p in (home, policy_dir(), checks_dir(), artifacts_dir(), artifacts_dir() / "sha256",

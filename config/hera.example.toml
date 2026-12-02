@@ -128,3 +128,22 @@ extra_headers = { "anthropic-version" = "2023-06-01" }
 # model = ""
 # key_env = "XAI_API_KEY"
 # tier = "cheap"
+
+# Subscription-CLI fallback (docs/dev-notes/DR-CLI-PROVIDERS.md). NOT AVAILABLE IN THIS VERSION: an
+# entry of kind "cli" is accepted but always shown as absent by `hera providers list`. When it lands
+# it serves only the implementer, only for public repositories, only when no API key and no local
+# model can be used. It has no url, no key_env, no headers: the vendor's own CLI holds its own
+# sign-in (in HERA_HOME/cli/<name>/store/, which HERA never opens) and runs in a jail whose only way
+# out is the gateway. `binary_sha256` is written by `hera cli approve`, never by hand. The tier must
+# carry the model's API list price as a shadow price (never 0, never "local" or "strong").
+# [prices.tiers.subscription]
+# input = 3.00
+# output = 15.00
+# [providers.fallback]
+# kind = "cli"
+# vendor = "claude"           # claude (codex and kimi are disabled for now)
+# model = ""                  # model id passed to the CLI
+# tier = "subscription"
+# binary_sha256 = ""          # written by `hera cli approve fallback`
+# max_calls_per_hour = 90     # optional; may only lower the defaults (90 per hour, 300 per day)
+# max_calls_per_day = 300
