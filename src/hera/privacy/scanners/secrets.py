@@ -91,8 +91,10 @@ def _base64_decoded(text: str) -> list[str]:
     out = []
     for m in _B64_TOKEN.finditer(text):
         tok = m.group(0)
-        if len(tok) % 4:
+        body = tok.rstrip("=")
+        if len(body) % 4 == 1:                 # never valid base64
             continue
+        tok = body + "=" * (-len(body) % 4)    # put the padding back
         try:
             raw = (base64.urlsafe_b64decode(tok) if ("-" in tok or "_" in tok)
                    else base64.b64decode(tok, validate=True))
