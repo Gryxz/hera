@@ -88,6 +88,20 @@ class InferenceBackend(Protocol):
     def score(self, spec: "JobSpec", *, task_id: str | None = None) -> "ScoreResult": ...
 
 
+class TrainerBackend(Protocol):
+    """One training backend for DACP (design 3.1). It runs only inside `sandbox.run`, on a worker or on the
+    coordinator's own machine, and its results are measurements or claims, never verdicts.
+
+    `job` is a `dacp.records.JobManifest`; `a`, `b` and the candidates are tensor dicts (`dacp.tensorfile`);
+    `examples` and `sets` are `dacp.tensorfile.Example` sequences; `control()` returns "", "throttle" or "yield"."""
+    name: str
+
+    def preflight(self, model_dir, job) -> dict: ...
+    def train(self, model_dir, job, a, b, examples, control) -> dict: ...
+    def evaluate(self, model_dir, job, a, candidates, sets) -> list[dict]: ...
+    def tokenize(self, model_dir, texts) -> list[list[int]]: ...
+
+
 class OutputRecorder(Protocol):
     """Checks parents, stores output bytes and labels them. Lives in artifacts/outputs.py (section 5).
     Both methods raise InferenceRefused("unlabelled_input") if a parent has no labels row or no class."""
