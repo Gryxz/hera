@@ -52,6 +52,7 @@ import sys
 import unicodedata
 from http import client as http_client
 from pathlib import Path
+from typing import Any
 
 from hera.privacy.gateway import (
     _ipv4_form,
@@ -75,7 +76,7 @@ CAPS = (0, 7, 1_000_000)
 
 # -- addresses -------------------------------------------------------------------------------
 
-def _private(owner: object, name: str):
+def _private(owner: object, name: str) -> Any:
     """`owner.name`, a private attribute of `ipaddress`; its absence ends the run, naming it."""
     try:
         return getattr(owner, name)
@@ -503,6 +504,17 @@ _REVIEW_EDGES: list[tuple[str, bytes]] = [
     ("chunked, size -1", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\nhello\r\n0\r\n\r\n"),
     ("chunked, size -1 after a chunk", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n-0x1\r\nhello\r\n0\r\n\r\n"),
     ("chunked, size -2", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-2\r\nhello\r\n0\r\n\r\n"),
+    # _read_status: a status line without a third word unpacks `line.split(None, 1)`, so the
+    # status text keeps the trailing whitespace, and int() does not strip 0x1C-0x1F from it.
+    ("status line of two words, 0x1c after the status", b"HTTP/1.1 200\x1c\r\n\r\nhi"),
+    ("status line of two words, space and 0x1f after the status", b"HTTP/1.1 200 \x1f\r\n\r\nhi"),
+    ("status line of two words, VT, NEL and NBSP after the status", b"HTTP/1.1 200 \x0b\x85\xa0\r\n\r\nhi"),
+    ("status line of two words, unknown version, 0x1f after the status", b"HTTP/\xff.1 200\x1f\n"),
+    ("status line of three words, 0x1c after the status", b"HTTP/1.1 200\x1c OK\r\n\r\nhi"),
+    ("status line of three words, 0x1c after the reason", b"HTTP/1.1 200 OK\x1c\r\n\r\nhi"),
+    ("interim 100 of two words", b"HTTP/1.1 100\r\n\r\nHTTP/1.1 200 OK\r\n\r\nhi"),
+    ("interim 100 of two words, 0x1c after the status", b"HTTP/1.1 100\x1c\r\n\r\nHTTP/1.1 200 OK\r\n\r\nhi"),
+    ("interim 100 of two words, 0x1f after the status", b"HTTP/1.1 100\x1f\r\n\r\nHTTP/1.1 200 OK\r\n\r\nhi"),
 ]
 
 

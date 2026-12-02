@@ -14,8 +14,8 @@ const RESERVED_HEADERS: [&str; 4] = ["host", "content-length", "connection", "tr
 
 /// One request to write.
 ///
-/// `Debug` shows the header names but never their values, which may be secrets.
-#[derive(Clone, Copy)]
+/// Header values may be secrets, so `Debug` shows the header names but never their values, and
+/// the type is not `Clone` (DR-RUST-2 section 6 item 6).
 pub struct Request<'a> {
     /// `GET` or `POST`.
     pub method: &'a str,

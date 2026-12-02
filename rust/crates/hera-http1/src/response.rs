@@ -58,8 +58,9 @@ pub struct Response {
 /// Reads one response from `input`: the head as `HTTPResponse.begin()` reads it, then the body
 /// as `read(n)` or `read()` does, according to `body`.
 ///
-/// It accepts and refuses exactly the inputs http.client does (see the vectors in
-/// `tests/vectors/http1/`), and each refusal is the [`Http1Error`] variant whose
+/// It accepts and refuses the inputs http.client does (see the vectors in
+/// `tests/vectors/http1/`), apart from the cases listed under "Known differences from
+/// http.client" in the crate documentation, and each refusal is the [`Http1Error`] variant whose
 /// [`python_name`](Http1Error::python_name) is the exception class http.client raises. It never
 /// pulls more than [`max_input_bytes`]`(body)` bytes from `input`.
 ///

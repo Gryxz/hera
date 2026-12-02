@@ -30,11 +30,30 @@ fn is_int_space(byte: u8) -> bool {
     is_c_space(byte) || matches!(byte, 0x85 | 0xA0)
 }
 
-/// `text.split()`: the runs of non-whitespace, in order; leading and trailing whitespace makes
-/// no empty item.
-pub(crate) fn split_whitespace(text: &[u8]) -> impl Iterator<Item = &[u8]> {
-    text.split(|&byte| is_str_space(byte))
-        .filter(|word| !word.is_empty())
+/// `text.split(None, maxsplit)`: the runs of non-whitespace, in order, but at most `maxsplit`
+/// of them; whatever follows is one last item, with its leading whitespace removed and its
+/// trailing whitespace kept. Whitespace alone makes no item.
+///
+/// As in Python's `str.split` (`split_whitespace` in `Objects/stringlib/split.h`):
+/// `"a  b c ".split(None, 1)` is `["a", "b c "]`, `"a b ".split(None, 2)` is `["a", "b"]`, and
+/// `"a  ".split(None, 1)` is `["a"]`.
+pub(crate) fn split_whitespace(text: &[u8], maxsplit: usize) -> Vec<&[u8]> {
+    let mut items = Vec::new();
+    let mut rest = lstrip(text, is_str_space);
+    while !rest.is_empty() {
+        if items.len() == maxsplit {
+            items.push(rest);
+            break;
+        }
+        let word_len = rest
+            .iter()
+            .position(|&byte| is_str_space(byte))
+            .unwrap_or(rest.len());
+        let (word, tail) = rest.split_at_checked(word_len).unwrap_or((rest, &[]));
+        items.push(word);
+        rest = lstrip(tail, is_str_space);
+    }
+    items
 }
 
 /// `text.lstrip(chars)`: `text` without the leading bytes for which `strip` is true.
@@ -160,11 +179,24 @@ mod tests {
 
     #[test]
     fn split_whitespace_is_str_split() {
-        let words: Vec<&[u8]> = split_whitespace(b" HTTP/1.1\x1c200\xa0OK \r\n").collect();
-        assert_eq!(words, [&b"HTTP/1.1"[..], b"200", b"OK"]);
-        assert_eq!(split_whitespace(b" \t\r\n").count(), 0);
-        let words: Vec<&[u8]> = split_whitespace(b"a\x00b").collect();
-        assert_eq!(words, [&b"a\x00b"[..]]);
+        let words = split_whitespace(b" HTTP/1.1\x1c200\xa0OK \r\n", 2);
+        assert_eq!(words, [&b"HTTP/1.1"[..], b"200", b"OK \r\n"]);
+        assert!(split_whitespace(b" \t\r\n", 2).is_empty());
+        assert_eq!(split_whitespace(b"a\x00b", 2), [&b"a\x00b"[..]]);
+    }
+
+    #[test]
+    fn split_whitespace_keeps_the_rest_after_maxsplit() {
+        assert_eq!(split_whitespace(b"a  b c ", 1), [&b"a"[..], b"b c "]);
+        assert_eq!(split_whitespace(b"a b ", 2), [&b"a"[..], b"b"]);
+        assert_eq!(split_whitespace(b"a  ", 1), [&b"a"[..]]);
+        let line = b"HTTP/1.1 200\x1c\r\n";
+        assert_eq!(
+            split_whitespace(line, 1),
+            [&b"HTTP/1.1"[..], b"200\x1c\r\n"]
+        );
+        assert_eq!(split_whitespace(line, 2), [&b"HTTP/1.1"[..], b"200"]);
+        assert_eq!(split_whitespace(b" a b", 0), [&b"a b"[..]]);
     }
 
     #[test]

@@ -74,3 +74,27 @@ impl Http1Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Http1Error;
+
+    #[test]
+    fn python_name_is_the_http_client_exception_class() {
+        let cases = [
+            (Http1Error::RemoteDisconnected, Some("RemoteDisconnected")),
+            (Http1Error::BadStatusLine, Some("BadStatusLine")),
+            (Http1Error::UnknownProtocol, Some("UnknownProtocol")),
+            (Http1Error::LineTooLong, Some("LineTooLong")),
+            (Http1Error::TooManyHeaders, Some("HTTPException")),
+            (Http1Error::IncompleteRead, Some("IncompleteRead")),
+            (Http1Error::NegativeChunkSize, Some("ValueError")),
+            (Http1Error::BodyTooLarge, None),
+            (Http1Error::InvalidRequest("bad method"), None),
+            (Http1Error::Io(std::io::Error::other("closed")), None),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.python_name(), expected, "{error:?}");
+        }
+    }
+}

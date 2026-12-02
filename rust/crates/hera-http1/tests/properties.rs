@@ -1,6 +1,6 @@
-//! Property tests: `read_response` never panics and never pulls more than `max_input_bytes`
-//! from an input that does not end, and `write_request` never writes a header line holding a
-//! CR or LF of its own.
+//! Property tests: `read_response` never panics, never pulls more than `max_input_bytes` from
+//! an input that does not end, and pulls no more of a body than the read needs, whatever the
+//! framing; `write_request` never writes a header line holding a CR or LF of its own.
 
 use std::io::{self, Read};
 
@@ -44,6 +44,11 @@ impl Read for Endless<'_> {
     }
 }
 
+/// `count` as a `u64`; a `usize` always fits on the platforms this crate builds for.
+fn to_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
 /// Pieces that responses are made of, so that random inputs reach deep into the parser.
 const PIECES: [&[u8]; 24] = [
     b"HTTP/1.1 ",
@@ -84,6 +89,29 @@ fn body_read() -> impl Strategy<Value = BodyRead> {
     ]
 }
 
+/// The most head and trailer bytes a read takes from the inputs of `endless_response` and
+/// `response_like`: their heads are under 2 KiB, and each filler ends a head or trailer within
+/// one line of at most 65537 bytes, 101 short lines, or 100 short interim responses.
+///
+/// [`hera_http1::MAX_HEAD_BYTES`] (about 668 MB) allows for any input, and is so large that a body read
+/// that does not stop would take minutes to reach it.
+const KNOWN_HEAD_BYTES: u64 = 1 << 20;
+
+/// The most input any filler of `endless_response` spends per body byte: `1\r\nx\r\n`, one
+/// chunk of one byte. [`max_input_bytes`] allows a 64 KiB chunk size line per chunk instead.
+const KNOWN_BYTES_PER_BODY_BYTE: u64 = 6;
+
+/// The most bytes a read in `mode` pulls from the inputs of this test: the head, the body
+/// budget (`n`, or `max + 1`) and one more chunk at the known framing, and the read buffer.
+fn known_input_bytes(mode: BodyRead) -> u64 {
+    let budget = match mode {
+        BodyRead::UpTo(amount) => amount,
+        BodyRead::All { max } => max + 1,
+    };
+    let body = (to_u64(budget) + 1) * KNOWN_BYTES_PER_BODY_BYTE;
+    KNOWN_HEAD_BYTES + body + READ_BUFFER_BYTES
+}
+
 /// Heads followed by a body that never ends, as `(head, filler)`.
 fn endless_response() -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
     let heads = prop::sample::select(vec![
@@ -103,6 +131,69 @@ fn endless_response() -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
         b"HTTP/1.1 100 Continue\r\nX: y\r\n",
     ]);
     (heads, fillers).prop_map(|(head, filler)| (head.to_vec(), filler.to_vec()))
+}
+
+/// A response whose body never ends: `head`, then `filler` repeated forever, each repetition
+/// carrying `carried` body bytes.
+#[derive(Debug, Clone)]
+struct EndlessBody {
+    head: Vec<u8>,
+    filler: Vec<u8>,
+    carried: usize,
+    /// The `Content-Length` the head announces, if any.
+    length: Option<usize>,
+}
+
+impl EndlessBody {
+    /// The body bytes a read in `mode` takes before it stops: `n` for `UpTo(n)`, and for
+    /// `All { max }` one byte over `max`, which is how it sees the body is too large; never
+    /// more than the `Content-Length`.
+    fn body_bytes(&self, mode: BodyRead) -> usize {
+        let wanted = match mode {
+            BodyRead::UpTo(amount) => amount,
+            BodyRead::All { max } => max + 1,
+        };
+        self.length.map_or(wanted, |length| wanted.min(length))
+    }
+
+    /// The most input a read needs to take `body_bytes` body bytes: the head; enough fillers to
+    /// carry them, plus one (a chunked read of zero bytes still reads a size line); and the
+    /// read buffer, which may hold bytes past them.
+    fn bound(&self, body_bytes: usize) -> u64 {
+        let fillers = body_bytes / self.carried + 1;
+        to_u64(self.head.len() + fillers * self.filler.len()) + READ_BUFFER_BYTES
+    }
+}
+
+/// One chunk of `size` bytes, framed: its size line in hex, the data, and the CRLF after it.
+fn chunk(size: usize) -> Vec<u8> {
+    let mut chunk = format!("{size:x}\r\n").into_bytes();
+    chunk.resize(chunk.len() + size, b'x');
+    chunk.extend_from_slice(b"\r\n");
+    chunk
+}
+
+/// Endless bodies of each framing: until close, `Content-Length`, and chunked.
+fn endless_body() -> impl Strategy<Value = EndlessBody> {
+    let until_close = Just(EndlessBody {
+        head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+        filler: b"x".to_vec(),
+        carried: 1,
+        length: None,
+    });
+    let content_length = (0_usize..200_000).prop_map(|length| EndlessBody {
+        head: format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").into_bytes(),
+        filler: b"x".to_vec(),
+        carried: 1,
+        length: Some(length),
+    });
+    let chunked = (1_usize..64).prop_map(|size| EndlessBody {
+        head: b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+        filler: chunk(size),
+        carried: size,
+        length: None,
+    });
+    prop_oneof![until_close, content_length, chunked]
 }
 
 /// Header fields from names and values that are often invalid.
@@ -135,7 +226,8 @@ proptest! {
         prefix in response_like(),
         mode in body_read(),
     ) {
-        let bound = max_input_bytes(mode);
+        let bound = known_input_bytes(mode);
+        prop_assert!(bound <= max_input_bytes(mode));
         for start in [head, prefix] {
             let mut input = Endless::new(&start, &filler, bound);
             let result = read_response(&mut input, mode);
@@ -159,6 +251,26 @@ proptest! {
         let wanted = length.map_or(amount, |length| amount.min(usize::try_from(length).unwrap()));
         prop_assert_eq!(response.body.len(), wanted);
         prop_assert!(input.pulled <= bound, "pulled {} > {bound}", input.pulled);
+    }
+
+    /// The tight form of the bound, for every framing and both reads: `max_input_bytes` must
+    /// allow for 64 KiB chunk size lines, so it cannot see a read that takes a few chunks too
+    /// many. Here the framing of every chunk is known, and so is the input the read needs.
+    #[test]
+    fn a_body_is_read_no_further_than_needed_in_every_framing(
+        body in endless_body(),
+        mode in body_read(),
+    ) {
+        let body_bytes = body.body_bytes(mode);
+        let bound = body.bound(body_bytes);
+        let mut input = Endless::new(&body.head, &body.filler, bound);
+        let outcome = read_response(&mut input, mode)
+            .map(|response| response.body.len())
+            .map_err(|error| format!("{error:?}"));
+        prop_assert!(input.pulled <= bound, "pulled {} > {bound}", input.pulled);
+        let too_large = matches!(mode, BodyRead::All { max } if body_bytes > max);
+        let expected = if too_large { Err("BodyTooLarge".to_owned()) } else { Ok(body_bytes) };
+        prop_assert_eq!(outcome, expected);
     }
 
     #[test]

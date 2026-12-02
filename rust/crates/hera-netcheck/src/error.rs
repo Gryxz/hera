@@ -15,3 +15,17 @@ pub enum NetcheckError {
     #[error("a scoped IPv6 address (with a % zone)")]
     Scoped,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::NetcheckError;
+    use crate::parse_address;
+
+    #[test]
+    fn a_refusal_names_its_reason_and_never_the_input() {
+        assert_eq!(parse_address("fe80::1%eth0"), Err(NetcheckError::Scoped));
+        assert_eq!(parse_address("not-an-ip"), Err(NetcheckError::NotAnAddress));
+        let shown = NetcheckError::Scoped.to_string();
+        assert!(!shown.contains("eth0"), "{shown}");
+    }
+}

@@ -92,15 +92,14 @@ fn read_final_status_line(source: &mut impl BufRead) -> Result<StatusLine, Http1
     Err(Http1Error::TooManyHeaders)
 }
 
-/// `_read_status`: the version is the first word and must start with `HTTP/`; the status is
-/// the second word, read with `int()`, and must be from 100 to 999.
+/// `_read_status`: the version is the first word and must start with `HTTP/`; the status text
+/// (see [`status_line_parts`]), read with `int()`, must be from 100 to 999.
 fn read_status_line(source: &mut impl BufRead) -> Result<StatusLine, Http1Error> {
     let line = read_line(source)?;
     if line.is_empty() {
         return Err(Http1Error::RemoteDisconnected);
     }
-    let mut words = pytext::split_whitespace(&line);
-    let (Some(version), Some(status)) = (words.next(), words.next()) else {
+    let Some((version, status)) = status_line_parts(&line) else {
         return Err(Http1Error::BadStatusLine);
     };
     if !version.starts_with(b"HTTP/") {
@@ -114,6 +113,23 @@ fn read_status_line(source: &mut impl BufRead) -> Result<StatusLine, Http1Error>
         version: version.to_vec(),
         status,
     })
+}
+
+/// The version and the status text of a status line, unpacked as `_read_status` does it:
+/// `version, status, reason = line.split(None, 2)`, or, when the line has no third word,
+/// `version, status = line.split(None, 1)`.
+///
+/// In the second case the status text is the rest of the line after the version, so it keeps
+/// its trailing whitespace: for `HTTP/1.1 200\x1c\r\n` it is `200\x1c\r\n`, which `int()`
+/// refuses, as it does not strip 0x1C to 0x1F. `None` for a line of fewer than two words.
+fn status_line_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    if let &[version, status, _reason] = pytext::split_whitespace(line, 2).as_slice() {
+        return Some((version, status));
+    }
+    match pytext::split_whitespace(line, 1).as_slice() {
+        &[version, status] => Some((version, status)),
+        _ => None,
+    }
 }
 
 /// The version check of `begin`: `HTTP/1.0`, `HTTP/0.9`, or anything starting with `HTTP/1.`.
@@ -277,6 +293,16 @@ mod tests {
     fn from_lines_and_empty_names_open_no_field() {
         let got = fields(b"From x\r\n y\r\nX: 1\r\nFrom z\r\n w\r\n: v\r\n u\r\nZ: 3\r\n\r\n");
         assert_eq!(got, pairs(&[("X", "1"), ("Z", "3")]));
+    }
+
+    #[test]
+    fn a_status_line_of_two_words_keeps_its_trailing_whitespace() {
+        let three: (&[u8], &[u8]) = (b"HTTP/1.1", b"200");
+        assert_eq!(status_line_parts(b"HTTP/1.1 200\x1c OK\r\n"), Some(three));
+        let two: (&[u8], &[u8]) = (b"HTTP/1.1", b"200\x1c\r\n");
+        assert_eq!(status_line_parts(b" HTTP/1.1\t200\x1c\r\n"), Some(two));
+        assert_eq!(status_line_parts(b"HTTP/1.1\x1f\r\n"), None);
+        assert_eq!(status_line_parts(b"\r\n"), None);
     }
 
     #[test]

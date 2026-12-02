@@ -15,7 +15,7 @@ const VECTORS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../tests/vectors/http1/responses.json"
 );
-const EXPECTED_CASES: usize = 798;
+const EXPECTED_CASES: usize = 807;
 const EXPECTED_CAPS: [usize; 3] = [0, 7, 1_000_000];
 
 #[derive(Deserialize)]
@@ -190,10 +190,10 @@ fn every_response_vector_matches_http_client() -> Result<(), Box<dyn Error>> {
     for case in &cases {
         check_case(case, &mut failures)?;
     }
-    let shown: Vec<&str> = failures
+    let shown: Vec<String> = failures
         .iter()
         .take(40)
-        .map(|line| &line[..line.len().min(600)])
+        .map(|line| line.chars().take(600).collect())
         .collect();
     assert!(
         failures.is_empty(),
