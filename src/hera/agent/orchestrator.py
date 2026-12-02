@@ -946,7 +946,8 @@ class _Run:
         provider = self.roles[plan["provider_key"]]
         detail = {"attempt": plan["attempt"], "candidate": plan["candidate"],
                   "worktree": wt_box.worktree.name, "provider_key": plan["provider_key"],
-                  "destination": provider.destination_name, "tier": provider.tier, "kind": plan["kind"]}
+                  "destination": provider.destination_name, "tier": provider.tier, "kind": plan["kind"],
+                  "repo_class": self.policy.repo_class(self.spec.repo_id).value}
         if not self.tools:
             self._emit("attempt_started", detail)
             return

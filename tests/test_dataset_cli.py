@@ -4,9 +4,12 @@ import json
 import pytest
 
 from hera import cli, paths
+from hera import dataset
 from hera.artifacts.store import LocalArtifactStore
 from hera.experiments import store as xs
+from hera.privacy.policy import record_repo_class
 from hera.store import db
+from hera.types import RepoClass
 
 COMMIT = "a" * 40
 
@@ -132,9 +135,6 @@ def test_build_rejects_invalid_policy_without_recording_export(seeded, capsys):
 
 
 def test_build_keeps_legacy_attempt_unlabelled_after_repo_is_classified(home, capsys):
-    from hera.privacy.policy import record_repo_class
-    from hera.types import RepoClass
-
     _write_policy(home, **{"repo-pub": "public"})
     conn = db.connect(paths.db_path())
     try:
@@ -148,6 +148,38 @@ def test_build_keeps_legacy_attempt_unlabelled_after_repo_is_classified(home, ca
 
     code, out, _ = build(capsys)
     assert code == 0 and "exported=1" in out and "unlabelled=1" in out
+
+
+def test_build_does_not_label_a_legacy_orchestrated_attempt_from_the_clock(seeded, capsys):
+    conn = db.connect(paths.db_path())
+    conn.execute("INSERT INTO task_events VALUES('t-pub-0', 2, 2, 'attempt_started', ?)", ('{"attempt":1}',))
+    conn.close()
+
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=5" in out and "unlabelled=1" in out
+
+
+def test_build_uses_one_classification_snapshot(seeded, capsys, monkeypatch):
+    reader = dataset._repo_class
+    updated = False
+
+    def read_and_tighten(conn, task_id, attempt_id, policy):
+        nonlocal updated
+        result = reader(conn, task_id, attempt_id, policy)
+        if task_id == "t-pub-0" and not updated:
+            writer = db.connect(paths.db_path())
+            try:
+                record_repo_class(writer, "repo-pub", RepoClass.PROPRIETARY)
+                updated = True
+            finally:
+                writer.close()
+        return result
+
+    monkeypatch.setattr(dataset, "_repo_class", read_and_tighten)
+    code, out, _ = build(capsys)
+    assert code == 0 and updated and "exported=6" in out
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=0" in out
 
 
 def test_show_prints_counts_and_filters(seeded, capsys):
