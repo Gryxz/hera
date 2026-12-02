@@ -149,3 +149,49 @@ def test_a_worker_asleep_at_round_start_takes_no_slot():
     r = sim.simulate(dataclasses.replace(sc, rounds=6))
     assert not any("slot_leased" in ln and "worker=w2" in ln and ("r05 " in ln) for ln in r.trace)
     assert any("slot_leased" in ln and "worker=w2" in ln and "r04 " in ln for ln in r.trace)
+
+
+def takeover_scenario():
+    sc = sim.scenarios()["dacp-honest"]
+    return dataclasses.replace(sc, manifest=dataclasses.replace(sc.manifest, outer_lr_milli=500, outer_mu_milli=0))
+
+
+def test_takeover_recomputes_every_round_and_continues():
+    sc = takeover_scenario()
+    result = sim.simulate_takeover(sc, takeover_round=10)
+    assert result.verified_rounds == 10
+    assert result.adopted_round == 10
+    assert result.adopted_head is not None
+    assert result.final_loss_e6 * 1000 <= result.initial_loss_e6
+    assert result.continued_rounds == sc.rounds - 10
+    assert result.lineage == 1
+
+
+def test_tampered_state_is_detected():
+    result = sim.simulate_takeover(takeover_scenario(), takeover_round=10, tamper="state")
+    assert result.adopted_head is None
+    assert result.adopted_round is None
+    assert result.final_loss_e6 is None
+    assert result.continued_rounds == 0
+
+
+def test_poisoned_tail_is_walked_back_two_rounds():
+    result = sim.simulate_takeover(takeover_scenario(), takeover_round=10, tamper="poison")
+    assert result.verified_rounds == 10
+    assert result.adopted_round == 8
+    assert result.adopted_head is not None
+    assert result.continued_rounds == 20
+    assert result.lineage == 1
+
+
+def test_poisoned_tail_requires_a_prior_honest_round():
+    with pytest.raises(ValueError, match="honest round"):
+        sim.simulate_takeover(sim.scenarios()["dacp-honest"], takeover_round=2, tamper="poison")
+
+
+def test_takeover_counts_only_committed_rounds_and_runs_remaining_elapsed_rounds():
+    result = sim.simulate_takeover(sim.scenarios()["dacp-honest"], takeover_round=10)
+    assert result.verified_rounds == 9
+    assert result.adopted_round == 9
+    assert result.continued_rounds == 20
+    assert result.final_loss_e6 * 1000 <= result.initial_loss_e6
