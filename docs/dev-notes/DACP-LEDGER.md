@@ -11,6 +11,7 @@
 | T10 | done | b9e06ba | schema v15, `dacp/store.py`, 12 gc roots; 11 tests in test_dacp_store.py |
 | T13 | done | 39648dc | `train` workload in `inference/__init__.py`; 6 tests in test_dacp_jobspec.py |
 | T09a | done | 83e6312 | restart deadline for TRAINING, `EVAL1_DONE` guard, spot replacement as ACCEPTED attempt+1 `local`, `replaced()`; store needed no change; rounds/store tests updated and added |
+| T17 | done, with questions | (see below) | `Job.pin_worker`/`expect_sizes`; `start`/`advance`/`censor`; `train` accepted and pin-required; size match before download; 17 tests in test_dacp_dispatch_hooks.py |
 | T06, T07, T08, T11, T12 | not in this batch | | T06 to T08 and T11 are BLOCKED-ON a design record; T12 is BLOCKED-ON DR2 |
 
 ## Questions (for the architect; none blocked a ticket)
@@ -27,6 +28,12 @@ T10 notes:
 - Choices the ticket left open: `dacp_slots.worker_id`, `lease_job_id` and `round_spec` are nullable (an OPEN slot has none yet); `dacp_slots` and `dacp_spot_checks` have a foreign key `job_id -> dacp_jobs` like `dacp_rounds` (only `dacp_checkpoints.job_id` has none, per the ticket's note); `dacp_rounds.base_checkpoint` is NOT NULL; a slot's `excluded` is not a column, so `load_round` rebuilds it from the workers of the slot's earlier attempt rows plus its own worker when its state is OPEN or DROPPED-after-a-lease-fault. `deadline_ms` and `last_now_ms` are monotonic and are not stored.
 
 T13 notes: `WORKLOADS` now has five entries, so `tests/test_inference_router.py` was updated (not weakened): the tuple check includes "train", `set(PREFERENCE) == set(WORKLOADS) - {"train"}` (the router has no preference list for `train`; no adapter declares it, so `route` refuses at step 2 with `no_adapter`), and the parametrized round-trip tests also run a `train` spec. Question: should `router.PREFERENCE` get a `train` entry, or is `train` meant to bypass the inference router entirely (T17 and T21 will say)? `train_spec(base_model=...)` takes the bare 64-hex hash and adds the `sha256:` prefix itself.
+
+T17 notes and questions:
+- `_pick` used to call `self.sleep` for its look-again pause; it now sets `run.pick_wait_ms` and `advance` returns it, so `advance` never sleeps and `run_job` sleeps the same value as before.
+- Question: the worker (`_on_result`) lists record, stdout, stderr but drops duplicates by hash, so an empty stdout and stderr give two entries and `outputs[3:]` (the ticket's "beyond the first three") would then start one place early. The T15 worker should list the three slots even when two hashes are equal, or `_verify` should skip by hash. I followed the ticket literally (`outputs[3:]`); the tests give the command distinct stdout and stderr.
+- `Job.expect_sizes` refuses 0 and non-integers (ValueError); the ticket did not say.
+- The in-process worker refuses `train` specs (T15 not built), so the tests give it a stand-in `_plan`; behaviour tests for the three old `run_job` scenarios are the existing ones in test_dhca_dispatch.py, which pass unchanged through the split.
 
 ## Architect review (2026-12-01, commits f910806..29df90f)
 
