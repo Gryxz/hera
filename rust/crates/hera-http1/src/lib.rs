@@ -7,8 +7,11 @@
 //!
 //! HTTP/1.1 with `Connection: close`; response bodies framed by chunked encoding, by
 //! `Content-Length` or by the end of the connection; size limits on the head and the body. No
-//! keep-alive, no compression, no HTTP/2. A 3xx status is returned like any other status; the
-//! gateway crate turns it into `redirect_refused`.
+//! keep-alive, no compression, no HTTP/2. A 3xx status is returned like any other status, with
+//! its headers and body. Neither this crate nor the gateway follows a redirect or reads
+//! `Location`: the gateway hands a 3xx to Python as an ordinary response, which goes through
+//! the scanners and the transmission log like any other (DR-RUST-2 sections 4.7 and 12, owner
+//! decision D-REDIRECT).
 //!
 //! # The response side follows http.client
 //!
@@ -30,10 +33,18 @@
 //! - A chunk size of -1 fails with `IncompleteRead`, as in Python, but without first reading
 //!   the rest of the input as Python does.
 //! - A failed read is [`Http1Error::Io`]; Python raises the socket's own exception.
-//! - Not covered by any vector: for a `multipart/*` `Content-Type` whose RFC 2231 `boundary*`
-//!   parameter names a charset Python's codecs refuse (`undefined`, `idna`, a name holding
-//!   NUL), the `email` parser raises `UnicodeError` or `ValueError` inside `begin()`. This crate
-//!   does not decode MIME parameters, so it returns such a response.
+//! - A chunk size below -2^63 (for example `-8000000000000001`): `_safe_read` passes it to
+//!   `fp.read`, which raises `OverflowError` because it does not fit a `Py_ssize_t`. This crate
+//!   fails with [`Http1Error::NegativeChunkSize`], whose Python name is `ValueError`, as it is
+//!   for every size from -2 down to -2^63. Both fail; only the class name differs. No vector
+//!   covers it, and the IPC failure codes have no `OverflowError` counterpart.
+//! - Not covered by any vector: this crate does not decode MIME parameters at all, so it
+//!   returns a response where the `email` parser that `begin()` runs on a `multipart/*`
+//!   `Content-Type` raises. Two known triggers: an RFC 2231 `boundary*` parameter naming a
+//!   charset Python's codecs refuse (`undefined`, `idna`, a name holding NUL) raises
+//!   `UnicodeError` or `ValueError`; an RFC 2231 continuation index of more than 4300 digits
+//!   (`boundary*111...1=x`) raises `ValueError` from `int()`. The response still goes through
+//!   the gateway's scanners.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]

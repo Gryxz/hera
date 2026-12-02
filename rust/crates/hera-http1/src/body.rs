@@ -108,6 +108,7 @@ fn read_chunked(source: &mut impl BufRead, mode: BodyRead) -> Result<Vec<u8>, Ht
             // Python reads to the end of the input (`fp.read(-1)`) and then fails to read the
             // CRLF after it. The outcome is the same without pulling the rest of the input.
             -1 => return Err(Http1Error::IncompleteRead),
+            // Below -2^63 Python raises `OverflowError` instead: a known difference (lib.rs).
             size => u64::try_from(size).map_err(|_| Http1Error::NegativeChunkSize)?,
         };
         if let Some(amount) = wanted
@@ -231,6 +232,28 @@ mod tests {
             chunked(b"-2\r\nrest", all),
             Err(Http1Error::NegativeChunkSize)
         ));
+    }
+
+    /// The documented difference: Python raises `OverflowError` below -2^63, this crate keeps
+    /// failing with `NegativeChunkSize`.
+    #[test]
+    fn chunk_sizes_below_i64_min_fail_as_negative_sizes() {
+        for size in [
+            "-8000000000000000",
+            "-8000000000000001",
+            "-ffffffffffffffffffffffff",
+        ] {
+            let input = format!("{size}\r\nrest");
+            for mode in [BodyRead::UpTo(1), BodyRead::All { max: usize::MAX }] {
+                assert!(
+                    matches!(
+                        chunked(input.as_bytes(), mode),
+                        Err(Http1Error::NegativeChunkSize)
+                    ),
+                    "{size}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -14,8 +14,8 @@ const RESERVED_HEADERS: [&str; 4] = ["host", "content-length", "connection", "tr
 
 /// One request to write.
 ///
-/// Header values may be secrets, so `Debug` shows the header names but never their values, and
-/// the type is not `Clone` (DR-RUST-2 section 6 item 6).
+/// Header values may be secrets, so `Debug` shows the header names but never their values, nor
+/// the query of the target, and the type is not `Clone` (DR-RUST-2 section 6 item 6).
 pub struct Request<'a> {
     /// `GET` or `POST`.
     pub method: &'a str,
@@ -34,11 +34,20 @@ impl fmt::Debug for Request<'_> {
         let header_names: Vec<&str> = self.headers.iter().map(|&(name, _)| name).collect();
         f.debug_struct("Request")
             .field("method", &self.method)
-            .field("target", &self.target)
+            .field("target", &shown_target(self.target))
             .field("host", &self.host)
             .field("header_names", &header_names)
             .field("body_len", &self.body.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// The target as `Debug` shows it: the path, with any query replaced by `?…`, since a query
+/// may carry a key.
+fn shown_target(target: &str) -> String {
+    match target.split_once('?') {
+        Some((path, _)) => format!("{path}?…"),
+        None => target.to_owned(),
     }
 }
 
@@ -283,6 +292,20 @@ mod tests {
         let shown = format!("{:?}", post(&headers, b"body"));
         assert!(
             shown.contains("x-api-key") && !shown.contains(SECRET),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn debug_never_shows_the_query() {
+        let target = format!("/v1/x?key={SECRET}");
+        let request = Request {
+            target: &target,
+            ..post(&[], b"")
+        };
+        let shown = format!("{request:?}");
+        assert!(
+            shown.contains("/v1/x?…") && !shown.contains(SECRET),
             "{shown}"
         );
     }

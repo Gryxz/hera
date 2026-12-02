@@ -290,16 +290,56 @@ proptest! {
             prop_assert!(out.is_empty());
             return Ok(());
         }
-        // Every line of the head, the empty line excluded, ends with CRLF and holds no other
-        // CR or LF; then come the empty line and the body.
-        let head_len = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
-        let lines: Vec<&[u8]> = out[..head_len].split_inclusive(|&b| b == b'\n').collect();
-        for line in &lines {
-            let text = line.strip_suffix(b"\r\n").unwrap();
-            prop_assert!(!text.contains(&b'\r') && !text.contains(&b'\n'));
-        }
-        let content_length = usize::from(method == "POST" || !body.is_empty());
-        prop_assert_eq!(lines.len(), 3 + pairs.len() + content_length);
-        prop_assert_eq!(&out[head_len + 2..], &body[..]);
+        check_written(&out, &request)?;
     }
+
+    /// The same check where only the header values vary, so that most requests are written and
+    /// a value holding CR, LF or NUL is the only reason to refuse one.
+    #[test]
+    fn a_header_value_is_refused_exactly_when_it_could_break_a_line(
+        method in prop::sample::select(vec!["GET", "POST"]),
+        headers in valid_named_header_pairs(),
+        body in prop::collection::vec(any::<u8>(), 0..8),
+    ) {
+        let pairs: Vec<(&str, &str)> =
+            headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        let body: &[u8] = if method == "GET" { &[] } else { &body };
+        let request = Request { method, target: "/v1/x", host: "example.org", headers: &pairs, body };
+        let breaks_a_line = pairs.iter().any(|(_, value)| value.contains(['\r', '\n', '\0']));
+        let mut out = Vec::new();
+        let written = write_request(&mut out, &request);
+        prop_assert_eq!(written.is_ok(), !breaks_a_line);
+        if breaks_a_line {
+            prop_assert!(out.is_empty());
+            return Ok(());
+        }
+        check_written(&out, &request)?;
+    }
+}
+
+/// Header fields with valid names that are not reserved, and values that are often invalid.
+fn valid_named_header_pairs() -> impl Strategy<Value = Vec<(String, String)>> {
+    let name = "x-[a-zA-Z0-9!#$%&'*+.^_`|~-]{0,8}";
+    let value = "[ -~\t\r\n\0\u{e9}]{0,12}";
+    prop::collection::vec((name, value), 0..4)
+}
+
+/// Checks the bytes `write_request` wrote for `request`: every line of the head, the empty
+/// line excluded, ends with CRLF and holds no other CR or LF; there is one line per field the
+/// writer promises; then come the empty line and the body.
+fn check_written(out: &[u8], request: &Request<'_>) -> Result<(), TestCaseError> {
+    let empty_line = out.windows(4).position(|w| w == b"\r\n\r\n");
+    let split = empty_line.and_then(|at| out.split_at_checked(at + 2));
+    let Some((head, rest)) = split else {
+        return Err(TestCaseError::fail("no empty line after the head"));
+    };
+    let lines: Vec<&[u8]> = head.split_inclusive(|&b| b == b'\n').collect();
+    for line in &lines {
+        let text = line.strip_suffix(b"\r\n");
+        prop_assert!(text.is_some_and(|text| !text.contains(&b'\r') && !text.contains(&b'\n')));
+    }
+    let content_length = usize::from(request.method == "POST" || !request.body.is_empty());
+    prop_assert_eq!(lines.len(), 3 + request.headers.len() + content_length);
+    prop_assert_eq!(rest.strip_prefix(b"\r\n"), Some(request.body));
+    Ok(())
 }

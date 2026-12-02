@@ -504,6 +504,11 @@ _REVIEW_EDGES: list[tuple[str, bytes]] = [
     ("chunked, size -1", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\nhello\r\n0\r\n\r\n"),
     ("chunked, size -1 after a chunk", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n-0x1\r\nhello\r\n0\r\n\r\n"),
     ("chunked, size -2", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-2\r\nhello\r\n0\r\n\r\n"),
+    # The lowest Py_ssize_t still reaches fp.read() and fails there with ValueError. One below
+    # it fails converting to Py_ssize_t with OverflowError instead; hera-http1 lists that as a
+    # known difference, so it has no case here (the vectors record agreement, not exceptions).
+    ("chunked, size -2**63", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-8000000000000000\r\nhello\r\n0\r\n\r\n"),
+    ("chunked, size above 2**63", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\nhello\r\n0\r\n\r\n"),
     # _read_status: a status line without a third word unpacks `line.split(None, 1)`, so the
     # status text keeps the trailing whitespace, and int() does not strip 0x1C-0x1F from it.
     ("status line of two words, 0x1c after the status", b"HTTP/1.1 200\x1c\r\n\r\nhi"),
