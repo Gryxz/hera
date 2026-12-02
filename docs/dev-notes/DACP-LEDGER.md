@@ -31,7 +31,7 @@
 | T28 | done | this commit | Adds the `hera dacp` CLI for artifact imports, job creation and operation, preflight, manual rollback, mirror import, and adapter export. Uses the configured privacy policy, worker destination helper, and explicit local backend. |
 | T30 | done | see commit | In-memory checkpoint verification and simulated takeover. A hash-corrupt object returns no adopted head and B stops. A verified prefix is resumed by B's own two workers on lineage 1. |
 | T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
-| T32 | blocked | | Requires T28. |
+| T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
 | T33 | SKIPPED-UNCLEAR | 52b2d96 | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
 | T34 | SKIPPED-UNCLEAR | 2132855 | Inherits the same unresolved preflight layout contract from T33. |
 | T36 | blocked | | Requires T28. |

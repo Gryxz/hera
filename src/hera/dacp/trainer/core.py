@@ -199,13 +199,14 @@ def _entry_preflight(backend, cwd, model_dir):
     _write(cwd, "out/preflight.json", data)
 
 
-def _text_rows(raw: bytes):
+def _text_rows(raw: bytes, *, dataset_build: bool):
     lines = raw.split(b"\n")
     if lines and lines[-1] == b"":
         lines.pop()
     if len(lines) > MAX_TEXT_LINES:
         raise _BadInput("too many lines")
     rows = []
+    allowed_sets = (*tensorfile.SETS, "labels") if dataset_build else tensorfile.SETS
     for line in lines:
         if len(line) > MAX_TEXT_LINE_BYTES:
             raise _BadInput("a line is too long")
@@ -215,32 +216,41 @@ def _text_rows(raw: bytes):
             raise _BadInput("a line is not JSON") from None
         if (type(obj) is not dict or set(obj) != {"id", "set", "text", "label"} or type(obj["id"]) is not int
                 or type(obj["label"]) is not int or type(obj["text"]) is not str or not obj["text"]
-                or obj["set"] not in tensorfile.SETS):
+                or obj["set"] not in allowed_sets):
             raise _BadInput("a line has the wrong shape")
         rows.append(obj)
     return rows
 
 
-def _entry_tokenize(backend, cwd, model_dir):
-    job = _decode(_read(cwd, "job.json"), "dacp/job")
-    rows = _text_rows(_read(cwd, "texts.jsonl"))
+def _entry_tokenize(backend, cwd, model_dir, *, dataset_build: bool):
+    seq_cap = 0 if dataset_build else _decode(_read(cwd, "job.json"), "dacp/job").seq_cap
+    rows = _text_rows(_read(cwd, "texts.jsonl"), dataset_build=dataset_build)
     ids = _backend_call(lambda: backend.tokenize(model_dir, [r["text"] for r in rows]))
     if len(ids) != len(rows):
         raise _BackendError()
     sets: dict[str, list] = {}
+    label_ids = []
     for r, toks in zip(rows, ids):
-        toks = list(toks)[-job.seq_cap:] if job.seq_cap else list(toks)
-        sets.setdefault(r["set"], []).append(tensorfile.Example(r["id"], r["label"], tuple(toks)))
+        tokens = tuple(toks)
+        if r["set"] == "labels":
+            if r["id"] != len(label_ids) or not tokens or type(tokens[0]) is not int or not 0 <= tokens[0] < 2**32:
+                raise _BadInput("invalid label token")
+            label_ids.append(tokens[0])
+        else:
+            sets.setdefault(r["set"], []).append(
+                tensorfile.Example(r["id"], r["label"], tokens[-seq_cap:] if seq_cap else tokens))
     try:
         data = tensorfile.encode_tokens(sets)
     except tensorfile.TensorFileError as e:
         raise _BadInput(str(e)) from None
     _write(cwd, "out/tokens.tok", data)
+    if dataset_build:
+        _write(cwd, "out/label-tokens.json", json.dumps(label_ids).encode("ascii"))
 
 
-def run(entry: str, backend_name: str, cwd: str, model_dir, control_dir) -> int:
+def run(entry: str, backend_name: str, cwd: str, model_dir, control_dir, *, dataset_build: bool = False) -> int:
     try:
-        if entry not in ENTRIES:
+        if entry not in ENTRIES or (dataset_build and entry != "tokenize"):
             return BAD_INPUT
         backend = load_backend(backend_name)
         if entry == "train":
@@ -250,7 +260,7 @@ def run(entry: str, backend_name: str, cwd: str, model_dir, control_dir) -> int:
         elif entry == "preflight":
             _entry_preflight(backend, cwd, model_dir)
         else:
-            _entry_tokenize(backend, cwd, model_dir)
+            _entry_tokenize(backend, cwd, model_dir, dataset_build=dataset_build)
         return OK
     except _BadInput:
         return BAD_INPUT

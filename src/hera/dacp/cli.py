@@ -44,6 +44,11 @@ def add_parser(sub):
     dh = ds.add_parser("heldout")
     dh.add_argument("file")
     dh.add_argument("--by", required=True)
+    build = ds.add_parser("build")
+    for name in ("source", "template", "labels", "model", "backend", "regress-source", "seed", "by"):
+        build.add_argument(f"--{name}", required=True)
+    for name in ("heldout-n", "probe-n", "canary-n", "regress-n"):
+        build.add_argument(f"--{name}", type=int, required=True)
     j = sp.add_parser("job")
     js = j.add_subparsers(dest="sub", required=True)
     jc = js.add_parser("create")
@@ -157,6 +162,14 @@ def _run(a):
             return 3
         if a.daction == "data":
             _actor(a.by)
+            if a.sub == "build":
+                result = coordinator.build_dataset(
+                    conn, store, source=Path(a.source), template=Path(a.template), classes=Path(a.labels),
+                    model=a.model, backend=a.backend, heldout_n=a.heldout_n, probe_n=a.probe_n,
+                    canary_n=a.canary_n, regress_source=Path(a.regress_source), regress_n=a.regress_n,
+                    seed=bytes.fromhex(a.seed), declared_public_by=a.by)
+                print(json.dumps(result, sort_keys=True))
+                return 0
             if a.sub == "heldout":
                 h = store.put_file(a.file)
                 from hera.experiments import read as er
