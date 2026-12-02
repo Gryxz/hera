@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
@@ -283,3 +284,27 @@ def test_a_round_that_went_through_the_state_machine_round_trips(c, art, job):
         back = S.load_round(c, job, 0, 1)
         assert back == RD.Round(r.round, r.state, r.slots)
     assert t == 6 and r.slots[0].excluded == ("w1", "w2")
+
+
+def test_a_round_loaded_from_the_store_gets_its_deadline_back_on_restart(c, art, job):
+    h = art("base")
+    r = RD.Round(1, RD.RoundState.TRAINING, (RD.Slot(0, RD.SlotState.OPEN),), deadline_ms=5, last_now_ms=5)
+    S.upsert_round(c, job, 0, r, base_checkpoint=h, at=1.0)
+    back = S.load_round(c, job, 0, 1)
+    assert back.deadline_ms is None
+    out = RD.step(back, RD.RoundEvent(RD.REv.RESTART, 10), deadline_ms=60_000, min_accept=1, enforce=True)
+    assert out.round.deadline_ms is not None
+
+
+def test_a_replaced_slot_round_trips(c, art, job):
+    h = art("base")
+    slot = RD.Slot(0, RD.SlotState.SCREENED, attempt=1, worker_id="w1", lease_job_id="j1")
+    r = RD.Round(1, RD.RoundState.SCREENING, (slot,))
+    S.upsert_round(c, job, 0, r, base_checkpoint=h, at=1.0)
+    out = RD.step(r, RD.RoundEvent(RD.REv.SPOT, 2, slot=0, status="reject", reason="l2"),
+                  deadline_ms=60_000, min_accept=1, enforce=True)
+    S.upsert_slot(c, job, 0, 1, replace(slot, state=RD.SlotState.REJECTED, reason="spot"))   # the old attempt (T24)
+    S.upsert_round(c, job, 0, out.round, base_checkpoint=h, at=2.0)
+    new = out.round.slots[0]
+    assert new.attempt == 2 and new.excluded == ("w1",)
+    assert S.load_round(c, job, 0, 1) == RD.Round(1, RD.RoundState.SCREENING, (new,))
