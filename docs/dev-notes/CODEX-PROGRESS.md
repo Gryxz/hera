@@ -12,6 +12,7 @@ Phase: A (integration handover queue)
 
 - DATASET-1 | SKIPPED-UNCLEAR | The approved recipe's old-class-unrecognized branch would replace an unknown repo_policy.class (which existing export tests treat as unlabelled) with a current public class. Its SELECT and UPDATE are separate autocommit statements and can overwrite a concurrent stricter class with a weaker one. Existing xfail reproduction remains unchanged.
 - PROMO-1 | SKIPPED-UNCLEAR | The approved recipe leaves `_rate` counting disputed verdicts in the rates recorded by `rollback_result`. It also leaves human promotion overrides for a disputed HOLD and human rollbacks during an open dispute, though the approved behavior says to block both actions. Existing xfail reproduction remains unchanged.
+- T21 | SKIPPED-UNCLEAR | The record codec caps `JobManifest.created_ms` at `2**40`, which cannot represent the design's required wall-clock milliseconds. A realistic current timestamp fails record construction. Widening the record field is outside the ticket and needs an architect decision.
 
 ## Owner decisions
 
@@ -23,9 +24,11 @@ Phase: A (integration handover queue)
 
 - DATASET-1 | Can the recipe preserve unknown existing classes as blocked and perform the stricter-only repo_policy update atomically? Concurrent writers can both read public, then a sensitive update can commit before a personal update that lowers it. The current recipe does not define these cases, so implementation is skipped until clarified.
 - PROMO-1 | Should the implementation change the recipe to filter disputed verdicts from reported rates and block human promotion overrides and human rollbacks while a dispute is open? The recipe's rollback guard only blocks rule-triggered rollback, and its rate fields still treat disputes as failures.
+- T21 | Should `JobManifest.created_ms` get a wider bound than `COUNT` so current Unix milliseconds fit? Design section 4.2 defines a wall-clock timestamp, but the current `2**40` upper bound rejects it. No code or regression test is retained pending the architect decision.
 
 ## Log
 
 - 2026-12-02, AGENTTOOLS-5: reproduced both handover failures before editing the tests. Verified the updated tests on macOS with Python 3.12 and scripted loopback providers.
 - 2026-12-02, DATASET-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits after identifying unknown-class downgrade and a concurrent-update race in the approved recipe.
 - 2026-12-02, PROMO-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits because the approved recipe does not implement the approved rate-reporting and human-override behavior.
+- 2026-12-02, T21: confirmed `created_ms` is an explicit params field before coding. Test-first attempt reproduced the record-bound failure with a realistic millisecond timestamp. Reverted partial tests and implementation pending the record-design decision.
