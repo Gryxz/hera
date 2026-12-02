@@ -18,8 +18,10 @@ from test_gateway_worker import certs  # noqa: F401 (fixture)
 
 
 @pytest.fixture
-def world(conn, certs, env, job_args, tmp_path, request):  # noqa: F811
-    workers = tuple(f"pc-{i + 1}" for i in range(getattr(request, "param", 2)))
+def world(conn, certs, env, job_args, tmp_path, request, hera_home):  # noqa: F811
+    options = getattr(request, "param", {})
+    count = options if isinstance(options, int) else options.get("workers", 2)
+    workers = tuple(f"pc-{i + 1}" for i in range(count))
     services = {wid: service(tmp_path, wid, train_enabled=True, train_backends=("fake",),
                              models_root=str(tmp_path / wid / "models"), control_dir=str(tmp_path / wid / "control"))
                 for wid in workers}
@@ -35,6 +37,8 @@ def world(conn, certs, env, job_args, tmp_path, request):  # noqa: F811
     examples = tuple(tensorfile.Example(100 + i, i % 2, (i + 10,)) for i in range(16))
     train = put(env, tensorfile.encode_tokens({"train": examples}))
     params = dict(job_args["params"], slots=2, min_accept=1, round_deadline_ms=30_000)
+    if isinstance(options, dict):
+        params.update(options.get("params", {}))
     job_hash = coordinator.create_job(conn, cloud.store, cloud.gw, **dict(
         job_args, participants=workers, mirrors=(), base_model=base_model, train_set=train, params=params))
     clock = FakeClock()

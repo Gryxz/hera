@@ -7,14 +7,16 @@ from dataclasses import fields, replace
 from hashlib import sha256
 from typing import Mapping, Sequence
 
+from hera import paths
 from hera.artifacts import index, manifest as trees
 from hera.artifacts.store import ArtifactCorrupt, ArtifactNotFound
-from hera.dhca import dispatch
+from hera.dhca import dispatch, reliability, scheduler
 from hera.experiments import read as experiment_read
+from hera.experiments import records as experiment_records
 from hera.experiments import store as experiments
 from hera.inference import encode_job_spec, train_spec
 
-from . import checkpoints, labels, records, rounds, seeds, tensorfile
+from . import aggregate, checkpoints, gate, labels, localrun, records, rounds, seeds, tensorfile, verify
 from . import store as dstore
 
 
@@ -101,6 +103,8 @@ class RoundDriver:
         self._base = {self.manifest.base_model, *(entry["sha256"] for entry in
                                                 trees.load_tree(store, self.manifest.base_model))}
         self._preflights: dict[str, records.PreflightReport | None] = {}
+        self._genesis_regress_e6: int | None = None
+        self.work_root = paths.work_dir() / "dacp" / self.manifest.job_id
 
     def _put(self, data, kind, parents):
         digest = labels.record_public(self.conn, self.store, data, kind=kind, parents=parents)
@@ -283,4 +287,179 @@ class RoundDriver:
                 remaining = current.deadline_ms - self.clock_ms()
                 if remaining > 0:
                     self.dispatcher.sleep(min([remaining, *waits]) / 1000)
+        return current
+
+    def _slot_row(self, round_no: int, lineage: int, slot: rounds.Slot):
+        row = self.conn.execute("SELECT * FROM dacp_slots WHERE job_id=? AND lineage=? AND round=? AND slot=? "
+                                "AND attempt=?", (self.manifest.job_id, lineage, round_no, slot.slot,
+                                                   slot.attempt)).fetchone()
+        if row is None:
+            raise ValueError("the slot was not stored")
+        return row
+
+    def _tensor(self, digest):
+        return tensorfile.decode(self.store.get(digest))[0]
+
+    def _local_eval(self, hashes, sets, cfg):
+        return localrun.evaluate(self.conn, self.store, self.gateway, self.job_hash, self.manifest,
+                                 hashes, sets, cfg, work_root=self.work_root)
+
+    def _contribution(self, row):
+        # Content-addressed data has a single origin. An identical delta from a second worker
+        # retains the first origin, so use the second worker's receipt as contribution evidence.
+        output = None
+        for digest in (row["delta_hash"], row["receipt_hash"]):
+            info = index.get(self.conn, digest) if digest else None
+            if info is not None and info["origin"] == f"worker:{row['worker_id']}":
+                output = digest
+                break
+        lease = scheduler.load_lease(self.conn, row["lease_job_id"])
+        now = self.wall()
+        experiment_records.add_contribution(self.conn, self.job["experiment_id"], worker_id=row["worker_id"],
+                                            role="train-shard", input_hash=row["round_spec"], output_hash=output,
+                                            lease_id=row["lease_job_id"], started=now, finished=now)
+        return lease
+
+    def _fault(self, slot, lease):
+        if lease is not None:
+            reliability.record_outcome(self.conn, task_id=self.task_id, job_id=slot.lease_job_id,
+                                       epoch=lease.epoch, worker_id=slot.worker_id, attempt=lease.attempt_no,
+                                       outcome=reliability.FAULT, at=self.wall())
+
+    def _screen_slots(self, current, head_hash, head, theta):
+        layout = tuple((name, shape) for name, (shape, _) in theta.items())
+        expected = tensorfile.expected_size(layout, 0)
+        screened = {}
+        for slot in current.slots:
+            if slot.state is not rounds.SlotState.DELIVERED:
+                continue
+            row = self._slot_row(current.round, head.lineage, slot)
+            lease = self._contribution(row)
+            delta = self.store.get(row["delta_hash"])
+            receipt = self.store.get(row["receipt_hash"])
+            spec = records.decode(self.store.get(row["round_spec"]), kind="dacp/round")
+            verdict = verify.screen(delta, receipt, round_spec_hash=row["round_spec"], round_spec=spec,
+                                    manifest=self.manifest, layout_=layout, expected_size=expected)
+            event = rounds.RoundEvent(rounds.REv.SCREEN, self.clock_ms(), slot.slot,
+                                     status="ok" if verdict.ok else "reject", reason=verdict.reason)
+            current, _ = self._step(current, event, head_hash, head.lineage, norm_e6=verdict.norm_e6,
+                                    verdict="screened" if verdict.ok else "rejected")
+            if verdict.ok:
+                screened[slot.slot] = (tensorfile.decode(delta)[0],
+                                       records.decode(receipt, kind="dacp/receipt"), row["delta_hash"], lease)
+            else:
+                self._fault(slot, lease)
+        return current, screened
+
+    def _probe_slots(self, current, head_hash, head, theta, screened, cfg):
+        if not screened:
+            return current, None
+        candidate_hashes = [head.state]
+        for delta, _, delta_hash, _ in screened.values():
+            candidate = aggregate.sub(theta, aggregate.scale(delta, -1.0))
+            parent_ids = [index.label_id(h) for h in (head.state, delta_hash)]
+            candidate_hashes.append(labels.put_tensors(self.conn, self.store, self.gateway, candidate,
+                                                        kind="checkpoint", parents=parent_ids, scan=False))
+        report_hash, report = self._local_eval(candidate_hashes, ("probe", "canary"), cfg)
+        for number, score in zip(screened, report.scores[1:]):
+            verdict = verify.probe_verdict(score, report.scores[0], self.manifest)
+            slot = current.slots[number]
+            event = rounds.RoundEvent(rounds.REv.PROBE, self.clock_ms(), number,
+                                     status="ok" if verdict.ok else "reject", reason=verdict.reason)
+            current, _ = self._step(current, event, head_hash, head.lineage, probe_loss_e6=score.probe_loss_e6,
+                                    canary_loss_e6=score.canary_loss_e6, would_reject=not verdict.ok,
+                                    verdict="accepted" if verdict.ok or not self.manifest.enforce else "rejected")
+            if not verdict.ok and self.manifest.enforce:
+                self._fault(slot, screened[number][3])
+        return current, report_hash
+
+    def _wire_bytes(self):
+        sent = self.conn.execute("SELECT COALESCE(SUM(bytes), 0) FROM transmissions "
+                                 "WHERE task_id=? AND decision='sent'", (self.task_id,)).fetchone()[0]
+        received = self.conn.execute(
+            "SELECT COALESCE(SUM(s.delta_bytes), 0) + COALESCE(SUM(a.size), 0) FROM dacp_slots s "
+            "LEFT JOIN artifacts a ON a.hash=s.receipt_hash WHERE s.job_id=?", (self.manifest.job_id,)).fetchone()[0]
+        return sent + received
+
+    def _finish_aggregate(self, current, head_hash, head, theta, screened, cfg):
+        job = self.manifest
+        accepted = rounds.accepted(current)
+        deltas = {slot: screened[slot][0] for slot in accepted}
+        prior = self.conn.execute("SELECT state FROM dacp_rounds WHERE job_id=? AND lineage=? AND round<? "
+                                  "ORDER BY round DESC LIMIT 1", (job.job_id, head.lineage, current.round)).fetchone()
+        reset = prior is not None and prior[0] == rounds.RoundState.ROLLED_BACK.value
+        velocity = (tensorfile.zeros_like(tuple((name, shape) for name, (shape, _) in theta.items()))
+                    if reset else self._tensor(head.momentum))
+        state, velocity, metrics = aggregate.aggregate_round(theta, velocity, deltas, job)
+        delta_hashes = {slot: screened[slot][2] for slot in accepted}
+        parent_ids = [index.label_id(h) for h in (head.state, *delta_hashes.values())]
+        state_hash = labels.put_tensors(self.conn, self.store, self.gateway, state,
+                                        kind="checkpoint", parents=parent_ids, scan=False)
+        for number, cosine in zip(accepted, metrics["cos_e6"]):
+            dstore.upsert_slot(self.conn, job.job_id, head.lineage, current.round, current.slots[number], cos_e6=cosine)
+        sets = ("probe", "canary", "regress")
+        if (job.eval_every and current.round % job.eval_every == 0) or current.round == job.rounds_max:
+            sets += ("heldout",)
+        report_hash, report = self._local_eval([head.state, state_hash], sets, cfg)
+        if self._genesis_regress_e6 is None:
+            _, genesis = self._local_eval([job.genesis_state], ("regress",), cfg)
+            self._genesis_regress_e6 = genesis.scores[0].regress_loss_e6
+        old_score, score = report.scores
+        verdict = gate.round_gate(score, old_score, self._genesis_regress_e6, aggregate.to_e6(aggregate.norm(state)), job)
+        event = rounds.RoundEvent(rounds.REv.GATE, self.clock_ms(),
+                                 status="ok" if verdict.ok else "reject", reason=verdict.reason)
+        result = rounds.step(current, event, deadline_ms=job.round_deadline_ms,
+                             min_accept=job.min_accept, enforce=job.enforce)
+        rejected = tuple(slot.slot for slot in result.round.slots if slot.state is rounds.SlotState.REJECTED)
+        wire_bytes = self._wire_bytes()
+        heldout = (score.heldout_correct, score.heldout_n) if "heldout" in sets else None
+        if result.round.state is rounds.RoundState.COMMITTED:
+            committed = checkpoints.commit(
+                self.conn, self.store, self.gateway, job=job, predecessor_hash=head_hash, theta=state,
+                velocity=velocity, deltas_by_slot=deltas, rejected_slots=rejected,
+                eval_report_hash=report_hash, probe_loss_e6=score.probe_loss_e6, heldout=heldout,
+                steps_total=head.steps_total + sum(screened[n][1].steps_done for n in accepted),
+                wire_bytes_total=wire_bytes, lineage=head.lineage, coordinator_id=job.coordinator_id,
+                momentum_reset=reset, at=self.wall(), delta_hashes=delta_hashes)
+            checkpoints.move_head_pin(self.conn, job.job_id, committed, at=self.wall())
+            experiments.link(self.conn, self.job["experiment_id"], "output", "checkpoint", committed)
+            experiments.append(self.conn, self.job["experiment_id"], "checkpoint",
+                               {"round": current.round, "hash": committed})
+        if not verdict.ok:
+            self._round_note(current.round, "rolled_back" if job.enforce else "would_roll_back", verdict.reason)
+        metrics = {"probe_loss_e6": score.probe_loss_e6, "accepted": len(accepted), "rejected": len(rejected),
+                   "wire_bytes": wire_bytes}
+        if heldout is not None:
+            metrics["heldout_correct"] = heldout[0]
+        for name, value in metrics.items():
+            experiments.append(self.conn, self.job["experiment_id"], "metric",
+                               {"step": current.round, "name": name, "value": value})
+        return result.round, report_hash, verdict.reason
+
+    def _round_note(self, number, event, reason):
+        experiments.append(self.conn, self.job["experiment_id"], "note",
+                           {"round": number, "event": event, "reason": reason})
+
+    def finish_round(self, round_: rounds.Round, local_cfg: localrun.LocalConfig) -> rounds.Round:
+        """Screen, evaluate and commit a trained round or leave the existing head pinned."""
+        if round_.state is not rounds.RoundState.SCREENING:
+            raise ValueError("a round must be ready for screening")
+        with dstore._atomic(self.conn):
+            head_hash = dstore.canonical_head(self.conn, self.manifest.job_id)
+            head = checkpoints.load(self.store, head_hash)
+            theta = self._tensor(head.state)
+            current, screened = self._screen_slots(round_, head_hash, head, theta)
+            current, eval1 = self._probe_slots(current, head_hash, head, theta, screened, local_cfg)
+            event = rounds.RoundEvent(rounds.REv.EVAL1_DONE, self.clock_ms())
+            current = rounds.step(current, event, deadline_ms=self.manifest.round_deadline_ms,
+                                  min_accept=self.manifest.min_accept, enforce=self.manifest.enforce).round
+            eval2 = None
+            reason = ""
+            if current.state is rounds.RoundState.ABANDONED:
+                reason = "too few accepted slots"
+                self._round_note(current.round, "abandoned", reason)
+            else:
+                current, eval2, reason = self._finish_aggregate(current, head_hash, head, theta, screened, local_cfg)
+            dstore.upsert_round(self.conn, self.manifest.job_id, head.lineage, current, base_checkpoint=head_hash,
+                                at=self.wall(), reason=reason, eval1_report=eval1, eval2_report=eval2)
         return current
