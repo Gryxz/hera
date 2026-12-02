@@ -82,3 +82,5 @@ Fixed in the review commit (tests first):
   (`set(PREFERENCE) == set(WORKLOADS) - {"train"}`) is the intended expectation.
 - **T05: `select` refusing negative positions is right.** The ticket now says so.
 
+
+- T19 example fix (orchestrator, 2026-12-02): the first `settings` example `(8, 8000, 3000, 500) -> 8` broke the design's own 80% rule (budget 6400 < 6500 needed); the example is now `(8, 8200, 3000, 500) -> 8` (budget 6560). Rule unchanged. Q2 (RUN at 180 s from the first eligible sample) and Q3 (strict `>` load, `<` memory floor) match the ticket text as written.
