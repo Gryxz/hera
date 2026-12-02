@@ -77,8 +77,6 @@ def test_unknown_job_result_reply_expires_collecting_lease():
 
 # ---------------------------------------------------------------- DHCA-2
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-2: _verify downloads an output record of any "
-                                       "worker-claimed size before parse_record's 64 KiB cap is applied")
 def test_oversize_record_is_refused_before_download(tmp_path, monkeypatch):
     record, out, err, tree = _h("record"), _h("stdout"), _h("stderr"), _h("tree")
     huge = 50 * 2 ** 30                                   # 50 GiB claimed for a <= 64 KiB record
@@ -97,6 +95,21 @@ def test_oversize_record_is_refused_before_download(tmp_path, monkeypatch):
     run = _run(State.COLLECTING)
     assert d._verify(run, reply) == "mismatch"
     assert all(size <= D.RECORD_CAP_BYTES for h, size in asked if h == record), asked
+
+
+def test_oversize_second_output_is_refused_before_download(tmp_path, monkeypatch):
+    record, out, err, tree = _h("record"), _h("stdout"), _h("stderr"), _h("tree")
+    reply = P.ResultReply(job_id=JOB, epoch=2, status="ok", exit_code=0, output_manifest_hash=tree,
+                          outputs=(P.OutputEntry(hash=record, size=100),
+                                   P.OutputEntry(hash=out, size=D.MAX_RESULT_OBJECT_BYTES + 1),
+                                   P.OutputEntry(hash=err, size=1), P.OutputEntry(hash=tree, size=10)))
+    d = _dispatcher(reply, tmp_path)
+    d._allowed = lambda wid, reported=(): frozenset({record, out, err, tree})
+    asked = []
+    monkeypatch.setattr(D.T, "download", lambda *a, **kw: asked.append(a))
+    d.gateway = None
+    assert d._verify(_run(State.COLLECTING), reply) == "mismatch"
+    assert asked == []
 
 
 # ---------------------------------------------------------------- DHCA-3
