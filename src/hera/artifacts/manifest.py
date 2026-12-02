@@ -59,7 +59,7 @@ def _check_set(paths: list[str]) -> None:
     for p in paths:
         parts = _fold(p).split("/")
         for i in range(1, len(parts)):
-            folded_dirs[unicodedata.normalize("NFC", "/".join(parts[:i]))] = p
+            folded_dirs["/".join(parts[:i])] = p
     for key, other in folded_dirs.items():
         if key in seen:
             raise TreeError(f"tree path {seen[key]!r} is both a file and a directory ({other!r})")
