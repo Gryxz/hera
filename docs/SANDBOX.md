@@ -67,3 +67,25 @@ process group is killed with SIGKILL) and a per-stream output cap.
 Both real mechanisms run in CI on every push: `sandbox-exec` on the macOS runners and `bwrap` on the Ubuntu runners (after lifting the runner's restriction on unprivileged user namespaces). The isolation tests — no network, no writes outside the working directory, no reads of denied paths, sibling worktrees or the check store — pass under both.
 
 One macOS limit found while getting there: for path resolution to work, the directories above an allowed path are readable as directories. A sandboxed process on macOS can therefore list the names of sibling entries in those ancestor directories; it still cannot read their contents.
+
+## GPU access (opt-in)
+
+`sandbox.run(..., gpu=None)` takes one optional mode, `GPU_MODES = (None, "wsl-cuda")`; any other value raises
+`ValueError("unknown gpu mode")`, and `"wsl-cuda"` with `sandbox-exec` raises `ValueError`. With mechanism `none`
+(only possible with `allow_unsandboxed=True`) the value is ignored.
+
+`wsl-cuda` (bwrap on WSL2 only) adds exactly two binds and one variable, and nothing else changes (the network stays
+unshared, the home directory stays an empty tmpfs):
+
+- `--ro-bind-try /usr/lib/wsl /usr/lib/wsl`, right after the system read-only binds;
+- `--dev-bind-try /dev/dxg /dev/dxg`, right after `--dev /dev`;
+- `LD_LIBRARY_PATH=/usr/lib/wsl/lib` in the child's environment, unless a caller already set it.
+
+**Untested until the live check passes.** The check is opt-in (`HERA_TEST_REAL_GPU=1`, a WSL2 PC with an NVIDIA
+card, never CI): inside `sandbox.run(gpu="wsl-cuda", limits=Limits(memory_mb=None))`, `torch.cuda.is_available()`
+must print `True` and a 512x512 ones-matrix product must sum to `134217728.0`. If it does not, record stderr and stop;
+do not add binds.
+
+`gpu` is set only by `hera.dacp` callers from the worker's or coordinator's own configuration, never from a
+coordinator's job spec. The macOS mode (`metal`, two Seatbelt lines) is ticket T14b; it does not exist yet, waits
+for the SANDBOX-1 fix on a real Mac, and `gpu="metal"` is refused by code until then.
