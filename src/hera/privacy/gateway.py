@@ -1120,7 +1120,12 @@ class Gateway:
             with opener.open(req, timeout=timeout) as resp:
                 return SendResult(sent=True, status=resp.status, body=resp.read())
         except urllib.error.HTTPError as e:
-            return SendResult(sent=True, status=e.code, body=e.read())
+            try:
+                err_body = e.read()
+            except Exception as e2:                      # the error body was cut short or stalled
+                return SendResult(sent=False, reason=f"transport error: {type(e2).__name__}",
+                                  transport_error=True, may_have_arrived=True)
+            return SendResult(sent=True, status=e.code, body=err_body)
         except Exception as e:
             cause = e.reason if isinstance(e, urllib.error.URLError) else e
             reason = (TOOL_TIMEOUT if isinstance(cause, (TimeoutError, socket.timeout))
