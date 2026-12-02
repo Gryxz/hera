@@ -10,7 +10,6 @@ from hera.privacy.scanners.terms import make_term_scanner
 AWS = "AKIAIOSFODNN7EXAMPLQ"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-1: unpadded base64 (len % 4 != 0) is never decoded, so a base64'd secret with '=' stripped passes")
 def test_unpadded_base64_secret_is_decoded():
     tok = base64.b64encode(AWS.encode()).rstrip(b"=")
     assert scan_secrets(b"blob: " + tok) != []
