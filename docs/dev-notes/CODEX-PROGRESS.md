@@ -15,6 +15,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T24 | Added local spot checks, replacement and calibration handling, and a v16 migration for unavailable measurements. | 40 focused tests passed. 563 passed, 1 skipped, 1 deselected across DACP, migrations and isolation. |
 | T25 | Restartable job loop; exact lease and candidate recovery; shared run/GC lock; final held-out gate and integer metrics. | 21 focused run and artifact CLI tests passed. Broader DACP, dispatch, experiment and isolation suite: 530 passed, 1 skipped, 1 deselected (known macOS CUDA mock). |
 | T26 | Replicates public scanned checkpoint objects to blob-only mirrors after durable round commits, catches up missed checkpoints, and writes per-mirror results to the experiment ledger. Worker-origin aliases fail closed without affecting the round. | 8 mirror integration tests passed; 162 passed across mirror, round, network, authority-isolation and tier-2 checks. |
+| T27 | Imports verified mirror chains through local recomputation and evaluation, retains a locally generated and validated Handover, and resumes with the importer's identity and lineage. | 153 passed across nine takeover cases, DACP workflow and boundary tests, and network and authority isolation. |
 
 ## Skipped / refuted
 
@@ -29,6 +30,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - T23: use the accepted worker lease and worker receipt to attribute identical deltas, retaining the immutable output-origin check.
 
 ## Questions
+
+- DACP checkpoint provenance | How should zero SGD momentum be represented when it is byte-identical to genesis state? After two commits its accumulated label ancestry includes worker outputs, and the original round-three preflight rejects that lineage. T27 was verified on legitimate Nesterov rounds with distinct worker deltas.
 
 - T33 | Which preflight result contract should carry the A/B layouts? The strict report constructor rejects extra fields and the ticket does not define an alternate path.
 - T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
@@ -79,4 +82,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   A separate grace-zero GC plan then showed that restarting workers' original tree and spec would be
   collectable after a crash. Assignment now retains both and terminal rounds release the temporary pins.
 
-Next: T27.
+- 2026-12-02, T27: eight takeover tests failed at the missing APIs before production edits. A separate red case
+  established that a malformed foreign report in a rejected tail also needs strict decoding. The takeover tests
+  use two local stores and fake workers, including six replicated source rounds and three importer rounds.
+
+Next: T28.

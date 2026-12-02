@@ -32,6 +32,13 @@ class LocalConfig:
             raise ValueError("unknown GPU mode")
 
 
+@dataclass(frozen=True)
+class EvalMeasurement:
+    candidates: tuple[str, ...]
+    request: records.EvalRequest
+    report: records.EvalReport
+
+
 def _remove_tree(path: str) -> None:
     def open_dir(p):
         try:
@@ -103,6 +110,24 @@ def evaluate(conn, store, gateway, job_hash, manifest, candidates: Sequence[str]
     parents = [index.label_id(job_hash), *(index.label_id(h) for h in candidates)]
     request = records.EvalRequest(job=job_hash, n_candidates=len(candidates), sets=tuple(sets), salt=0)
     request_hash, _ = labels.put_record(conn, store, gateway, request, kind="config", parents=parents)
+    report, data = _evaluate(store, job_hash, manifest, candidates, request_hash, cfg, work_root=work_root)
+    h = labels.record_public(conn, store, data, kind="evaluation", parents=parents)
+    return h, report
+
+
+def measure_unindexed(store, gateway, job_hash: str, manifest: records.JobManifest,
+                      candidates: Sequence[str], sets: Sequence[str], cfg: LocalConfig, *, work_root
+                      ) -> EvalMeasurement:
+    """Evaluate hash-checked bytes in the existing sandbox without indexing foreign candidates."""
+    candidates = tuple(candidates)
+    request = records.EvalRequest(job=job_hash, n_candidates=len(candidates), sets=tuple(sets), salt=0)
+    data, request = records.encode_clean(request, labels.blocked_by(gateway))
+    request_hash = store.put(data)
+    report, _ = _evaluate(store, job_hash, manifest, candidates, request_hash, cfg, work_root=work_root)
+    return EvalMeasurement(candidates, request, report)
+
+
+def _evaluate(store, job_hash, manifest, candidates, request_hash, cfg, *, work_root):
     work = tempfile.mkdtemp(prefix="hera-dacp-eval-", dir=work_root)
     try:
         files = {"job.json": job_hash, "eval.json": request_hash, "a.hdt": manifest.a_file,
@@ -125,8 +150,7 @@ def evaluate(conn, store, gateway, job_hash, manifest, candidates: Sequence[str]
         raise LocalRunError("invalid evaluation report") from exc
     if report.job != job_hash or report.request != request_hash or len(report.scores) != len(candidates):
         raise LocalRunError("evaluation report does not match request")
-    h = labels.record_public(conn, store, data, kind="evaluation", parents=parents)
-    return h, report
+    return report, data
 
 
 def recompute_slot(conn, store, gateway, round_tree_id, cfg: LocalConfig, *, work_root) -> bytes:

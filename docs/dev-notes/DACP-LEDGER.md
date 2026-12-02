@@ -27,7 +27,7 @@
 | T24 | done | see T24 commit | Spot checks rebuild the original local input tree from persisted hashes. Local recomputation supplies replacements under enforcement. Schema v16 records unavailable checks without an evaluator artifact or measurement and preserves existing ledger rows and guards. |
 | T25 | done | this commit | Restartable job loop and final held-out gate, exact lease recovery, run-wide GC exclusion, and integer timing and work metrics. |
 | T26 | done | this commit | `dacp/mirror.py` uploads public, scanned checkpoint objects through DHCA, catches up strict bounded chains, and announces the head last after a durable commit. Transfer failures are ledger notes and do not roll back the round. Eight in-process tests cover success, catch-up, retries, no-offer behavior, privacy and transaction ownership. |
-| T27 | blocked | | Requires T26. |
+| T27 | done | this commit | Finds local mirror heads, re-hashes and recomputes the checkpoint chain, and evaluates candidates locally before publishing an adopted prefix. Persists the importer identity and lineage through a local Handover. |
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
 | T30 | SKIPPED-UNCLEAR | 228e691 | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
 | T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
@@ -309,3 +309,19 @@ No metadata is relabeled and no bytes are sent. The successful replication and c
 SGD setting with a non-unit learning rate, where the persisted checkpoint objects do not alias worker outputs.
 This origin collision is an operational limitation of byte-identical artifacts under the current global index; any
 future change must preserve the prohibition on transmitting worker-origin outputs.
+
+
+## T27 takeover notes (2026-12-02)
+
+- Adoption requires locally held, publicly labelled inputs. The importer copies objects by expected hash, decodes
+  foreign records, recomputes the chain, and applies the round gate against a fresh local genesis measurement.
+  Only the adopted prefix is indexed and marked verified. The Handover keeps the announced and adopted checkpoint
+  hashes, the number of recomputed rounds, and the importer's own adopted-state evaluation report.
+- The existing evaluator's sandbox and output checks also process the staged objects. The typed measurement binds
+  the requested candidate order and report. Verified rows, the new experiment, the local handover and the head pin
+  are published in one transaction under the DACP/GC lock. The experiment roots the handover and evidence so a
+  new process can resume from the adopted checkpoint with its own coordinator identity and a higher lineage.
+- The six-round fake source uses Nesterov with two legitimate workers completing different step counts. This
+  avoids the T26 identical-delta alias and a separate SGD alias found in the red fixture. When zero SGD momentum
+  shares the genesis hash, committing it again adds predecessor ancestry to that hash, and the existing
+  worker-origin lineage check refuses round-three preflight. Both origin checks remain in force.

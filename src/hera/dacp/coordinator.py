@@ -145,6 +145,9 @@ class RoundDriver:
             raise ValueError("the manifest does not name a registered DACP job")
         self.task_id = job["task_id"]
         self.experiment_id = job["experiment_id"]
+        handover = mirror.local_handover(conn, store, gateway, job, self.manifest)
+        self.coordinator_id = self.manifest.coordinator_id if handover is None else handover.to_coordinator
+        self._takeover_lineage = 0 if handover is None else handover.lineage
         if (dispatcher.cfg.max_lease_total_ms != self.manifest.round_deadline_ms
                 or dispatcher.cfg.max_attempts != 1):
             raise ValueError("the DACP dispatcher needs the round deadline and one lease attempt")
@@ -153,6 +156,9 @@ class RoundDriver:
         self._preflight: dict[str, records.PreflightReport] = {}
         self._train = None
         self._genesis_regress_e6: dict[localrun.LocalConfig, int] = {}
+
+    def _lineage(self, head: records.CheckpointManifest) -> int:
+        return max(head.lineage, self._takeover_lineage)
 
     def _public_local_label(self, h: str) -> Label:
         row = index.get(self.conn, h)
@@ -423,8 +429,7 @@ class RoundDriver:
         if head_hash is None:
             raise ValueError("the job has no verified checkpoint")
         head = checkpoints.load(self.store, head_hash)
-        lineage = self.conn.execute("SELECT lineage FROM dacp_checkpoints WHERE checkpoint_hash=?",
-                                    (head_hash,)).fetchone()[0]
+        lineage = self._lineage(head)
         round_ = dstore.load_round(self.conn, self.job_id, lineage, round_no)
         if round_ is not None:
             saved_head = self.conn.execute(
@@ -751,7 +756,7 @@ class RoundDriver:
         if head_hash is None:
             raise ValueError("the job has no verified checkpoint")
         head = checkpoints.load(self.store, head_hash)
-        lineage = head.lineage
+        lineage = self._lineage(head)
         stored = conn.execute(
             "SELECT base_checkpoint FROM dacp_rounds WHERE job_id=? AND lineage=? AND round=?",
             (self.job_id, lineage, round_.round)).fetchone()
@@ -922,7 +927,7 @@ class RoundDriver:
                 eval_report_hash=eval2, probe_loss_e6=new_score.probe_loss_e6,
                 heldout=(new_score.heldout_correct, new_score.heldout_n) if measure_heldout else None,
                 steps_total=steps_total,
-                wire_bytes_total=wire_bytes, lineage=lineage, coordinator_id=m.coordinator_id,
+                wire_bytes_total=wire_bytes, lineage=lineage, coordinator_id=self.coordinator_id,
                 momentum_reset=reset, at=self.wall(), delta_hashes={n: delta_hashes[n] for n in deltas})
             checkpoints.move_head_pin(conn, self.job_id, checkpoint_hash, at=self.wall())
             experiment_store.link(conn, self.experiment_id, "output", "checkpoint", checkpoint_hash)
@@ -1001,9 +1006,10 @@ def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.L
             if head_hash is None:
                 raise ValueError("the job has no verified checkpoint")
             head = checkpoints.load(store, head_hash)
+            lineage = driver._lineage(head)
             history = conn.execute(
                 "SELECT round, state FROM dacp_rounds WHERE job_id=? AND lineage=? ORDER BY round DESC",
-                (job_id, head.lineage)).fetchall()
+                (job_id, lineage)).fetchall()
             pending = [r["round"] for r in history if r["state"] not in _TERMINAL_ROUNDS]
             if len(pending) > 1 or (pending and pending[0] != history[0]["round"]):
                 raise ValueError("the lineage has inconsistent unfinished rounds")
@@ -1020,7 +1026,7 @@ def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.L
             if max_rounds is not None and completed >= max_rounds:
                 return "running"
 
-            round_ = dstore.load_round(conn, job_id, head.lineage, no) if pending else None
+            round_ = dstore.load_round(conn, job_id, lineage, no) if pending else None
             if round_ is None or round_.state in (rounds.RoundState.PLANNED, rounds.RoundState.TRAINING):
                 with driver._measure_round() as timing:
                     try:
