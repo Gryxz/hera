@@ -1,0 +1,529 @@
+# DR-RUST-2: Rust executive order and design
+
+Date: 2026-12-02. Branch: `rust-2026-12`. Audience: the Opus agents who implement the tickets in section 9, and
+the owners. This file is a decision record (section 1) and a design (sections 2 to 9). It contains no code.
+
+Short refs: UXR = `docs/dev-notes/HERA-UX-RUST-DECISIONS.md`; GW = `src/hera/privacy/gateway.py`.
+
+---
+
+## 1. Decision record
+
+**Decision.** Rust is adopted. The gateway is ported to Rust, and the GPU ("CUDA") path is owned by Rust.
+Go is not used in HERA, now or later.
+
+**Owner decision: Connor, executive order, 2026-12-02; Isa countersign pending.**
+
+Source: Connor, 2026-12-02 11:26 EST: Rust for the CUDA work is high return; the gateway must also be in Rust; the
+code must not be careless code hidden behind hard syntax; the Rust decision becomes a yes; Rust, not Go.
+
+**What this supersedes.**
+
+| Earlier text | Status after this order |
+|---|---|
+| DR-RUST recommendation "write no Rust now" (UXR:146-147) | Superseded for the gateway and the GPU path. |
+| DR-RUST bar, items 1 to 5 (UXR:134-144) | No longer gates the gateway or the GPU path. It still gates every *other* component (manifests, scanners, codecs used by the Python verdict path, sandbox launcher). |
+| DR-RUST rule "Rust only as an optional accelerator; Python reference is the default" (UXR:119-120) | Superseded for the gateway: Rust becomes the gateway. Python stays as a fallback during phase 1 only (section 4.5). |
+| Strategy D6, row "Gateway as a separate process in Rust or Go": rejected, plan a Python gateway process | Superseded. The process boundary D6 asked for is kept (inherited pipe, no new listener); the language is Rust. |
+| Strategy D6, rows on Go (verifier, sandbox runner) | Go is permanently excluded. The verifier and sandbox runner stay Python; this order does not move them. |
+| Tickets "BLOCKED-ON: DR-RUST" (UXR:279, 350) | Unblocked only where they concern the gateway or GPU path. `hera bench` is still wanted, as a measurement. |
+
+**Recorded facts (not objections).**
+
+1. Isa's countersignature is pending. Strategy I7 notes that owner decisions are signed by Connor while the
+   strategy prompt names Isa as owner. This record carries the same open point.
+2. HERA has no CUDA compute code today. CUDA work is delegated to vLLM, llama.cpp, ollama and torch. HERA's own
+   GPU-related code is detection (`capability.py`, parses `nvidia-smi`), runtime selection, sandbox binds,
+   scheduling, and the DACP numeric files. Section 5 therefore defines what "Rust owns the GPU path" means.
+3. No GPU and no `nvcc` exist in the build environment. Everything in phase 1 is testable without a GPU.
+4. Hashing was measured at 775 MB/s in Python (already C). Rust hashing is not a speed gain; it appears in section
+   5 only because a Rust trainer needs it.
+
+**Go exclusion.** No `.go` file, `go.mod`, or Go toolchain step may enter the repository or CI. Ticket R8 adds a CI
+check that fails if one appears.
+
+---
+
+## 2. Principles
+
+1. Two native programs, not a Python extension. Section 3 gives the reasons.
+2. The gateway child holds the keys, opens every outbound connection, and treats response bodies as opaque bytes.
+   It never parses model output. Policy (labels, grants, scanners, transmission log) stays in Python in phase 1.
+3. The Python source is the specification for anything ported. A port is correct when the same vectors and the
+   same tests pass against both.
+4. Readable before clever. A reviewer who knows Python and little Rust must be able to follow each function.
+
+---
+
+## 3. Workspace layout and the Python boundary
+
+### 3.1 Layout
+
+```
+rust/
+  Cargo.toml              workspace; shared lints, edition, version, dependency versions
+  Cargo.lock              committed
+  rust-toolchain.toml     pinned toolchain
+  rustfmt.toml, clippy.toml, deny.toml
+  crates/
+    hera-ipc/             frame codec and message types (library)
+    hera-netcheck/        address and URL classification (library, pure)
+    hera-http1/           HTTP/1.1 request writer and response reader (library, pure, no sockets)
+    hera-gateway/         the gateway child (binary `hera-gateway`)
+    hera-gpu/             GPU probe (binary `hera-gpu`), the only crate with an FFI module
+    hera-nvml-stub/       test-only shared library that imitates NVML
+    hera-tensor/          DACP tensor file codec, aggregation, digests (library)
+```
+
+Crate names are fixed. Tickets must not add crates.
+
+### 3.2 Boundary choice: separate processes, no PyO3 in phase 1
+
+| Option | Decision | Reason |
+|---|---|---|
+| PyO3/maturin extension module | Not used in phase 1 | An extension lives in the Python process, so keys would share memory with the code that parses model output. It also changes the build backend (`setuptools` today) and ends "core is standard library only" (`pyproject.toml:10`). |
+| Child process over an inherited pipe | Chosen for the gateway | Gives the isolation the order asks for. No listener, no port, no socket file. |
+| One-shot command, JSON on stdout | Chosen for the GPU probe | `capability.py` already runs `nvidia-smi` through a command runner; the probe fits the same seam. |
+
+`hera-tensor` is a library with no Python binding in phase 1. Its consumer is the future Rust trainer (section 5).
+A PyO3 binding for it would fall under the remaining DR-RUST bar and is not proposed here.
+
+### 3.3 Finding the binaries
+
+Python looks for a binary in this order and nowhere else:
+
+1. the path in `HERA_GATEWAY_BIN` (or `HERA_GPU_BIN`), if set;
+2. `<hera package directory>/_native/<name>` (`.exe` on Windows).
+
+`PATH` is never searched. A binary found on `PATH` could be planted, and this one holds keys.
+
+### 3.4 Gateway IPC framing
+
+Python starts `hera-gateway` with three pipes: stdin (requests), stdout (replies), stderr (log lines; never a key,
+a header value or a body byte). Environment proxy variables are removed from the child's environment.
+
+One frame, both directions:
+
+```
+u32 big-endian  header_len      1 .. 65_536
+header_len bytes                UTF-8 JSON object, the message header
+u32 big-endian  body_len        0 .. 16_777_216
+body_len bytes                  opaque bytes
+```
+
+Rules: a frame over a limit, invalid UTF-8, invalid JSON, an unknown `type`, or an unknown field ends the child
+with exit code 2 after one `fatal` frame. Unknown fields are refused (`deny_unknown_fields`), so a typo cannot
+silently disable a check. End of stdin is a clean shutdown. Phase 1 handles one exchange at a time, in order;
+the Python client holds a lock. `id` is still carried so that phase 2 can run exchanges concurrently.
+
+### 3.5 Message schema, protocol version 1
+
+Parent to child:
+
+| `type` | Header fields | Body |
+|---|---|---|
+| `hello` | `proto: 1` | empty |
+| `configure` | `destinations: [Destination]` (replaces the whole set) | empty |
+| `exchange` | `id: u64`, `dest: string`, `method: "GET" or "POST"`, `target: string` (path and query), `headers: [[name, value]]` (no secrets), `deadline_ms: u32` | request bytes |
+| `shutdown` | none | empty |
+
+Child to parent:
+
+| `type` | Header fields | Body |
+|---|---|---|
+| `hello_ok` | `proto: 1`, `version: string`, `features: [string]` | empty |
+| `configured` | `names: [string]` | empty |
+| `response` | `id`, `status: u16`, `headers: [[name, value]]`, `address: string`, `peer_cert_sha256: string or null` | response bytes |
+| `failure` | `id`, `code: string`, `stage: string`, `may_have_arrived: bool` | empty |
+| `fatal` | `code: string` | empty |
+
+`Destination`:
+
+| Field | Meaning |
+|---|---|
+| `name` | The key used by Python (`tool:<pack>`, worker name, model destination name). |
+| `kind` | `model`, `tool` or `worker`. |
+| `scheme`, `host`, `port`, `path_prefix` | An `exchange` target must start with `path_prefix`. |
+| `secret_headers` | `[[name, value]]`. Added by the child to every request. Never echoed in any reply or log. |
+| `local` | `true` only for a loopback destination; the only case where `http` is accepted. |
+| `timeout_ms` | Upper bound; the smaller of this and `deadline_ms` applies. |
+| `max_response_bytes` | Cap on the response body. |
+| `worker` | For `kind: worker` only: `client_cert_path`, `client_key_path`, `pin_sha256` (64 hex). |
+
+`failure.code` is a closed list defined in `hera-ipc` (for example `unknown_destination`, `target_outside_prefix`,
+`resolve_failed`, `address_not_global`, `connect_failed`, `tls_failed`, `pin_mismatch`, `redirect_refused`,
+`deadline`, `response_too_large`, `malformed_response`). `stage` is one of `check`, `resolve`, `connect`,
+`handshake`, `write`, `read`. Python maps `(code, stage)` to the existing reason strings. The strings stay in
+Python, in one place, so the transmission log text does not change. `may_have_arrived` must reproduce
+`_may_have_arrived` (GW:547): true once any request byte may have left the machine.
+
+---
+
+## 4. Gateway port
+
+### 4.1 What moves in phase 1 (this session)
+
+The transport: everything between "Python has decided to send these bytes" and "bytes came back".
+
+| Moves to Rust | Python source that is the specification |
+|---|---|
+| Resolve once, check every address, connect to the checked address | `_checked_address` (GW:799), `_checked_worker_address` (GW:1146), `is_global_address` (GW:335), `is_local_address` (GW:180), `_ipv4_form` (GW:321) |
+| URL rules for tools and workers | `tool_url_problem` (GW:134), `worker_url_problem` (GW:197), `is_loopback_url` (GW:108) |
+| TLS with the server name pinned to the configured host | `_PinnedHTTPSConnection` (GW:414) |
+| Worker mutual TLS: TLS 1.3 only, client certificate, no CA check, pin compared after the handshake and before any request byte | `worker_tls_context` (GW:226), `_post_worker` (GW:1164) |
+| One total deadline per exchange | `_DeadlineSocket` (GW:358) |
+| No redirect, no proxy | `_NoRedirect` (GW:576), `_post` (GW:1104) |
+| Adding the secret headers | `Destination.headers` (GW:72) |
+
+Resolution, checking and connecting happen inside one process and one call, so the checked address is the one
+connected to.
+
+### 4.2 What stays in Python in phase 1
+
+`Gateway.send`, `Gateway.send_tool`, `_decide`, labels, grants, scanners, `translog.py`, `pair_scan_copy`, envelope
+handling, and all reason strings. `Gateway.send` and `send_tool` remain the only entry points.
+
+Honest limit of phase 1: `config.py` still reads the key and passes it to the child once in `configure`. The key
+therefore still passes through Python memory at start-up. Phase 2 removes that.
+
+### 4.3 Later phases (not this session)
+
+| Phase | Content |
+|---|---|
+| 2 | The child reads keys itself from a reference (`key_ref`); Python never sees them. The child appends the transmission log row and refuses bytes whose SHA-256 does not match an approved decision. Concurrent exchanges. |
+| 3 | Scanners and `_decide` move. `gateway.py` shrinks to a client. The Python transport is deleted. |
+
+### 4.4 How Python delegates
+
+One new module, `src/hera/privacy/native.py`, owns the child: start, `hello`, `configure`, framing, lock, restart
+after a crash (once per call, never a resend of an exchange with `may_have_arrived` true), and shutdown.
+
+It exposes objects that satisfy the existing seams, so `Gateway` changes very little:
+
+- a `Connector` and a `WorkerConnector` (GW:480-511) whose connection objects forward one request as one `exchange`;
+- a replacement for the body of `_post` for model destinations.
+
+`gateway.py` gets one selection point in `Gateway.__init__`: when the caller passed no explicit `connector`,
+`worker_connector` or `resolver`, choose the transport from section 4.5. A caller that injects a seam (every
+existing test does) keeps exactly today's behaviour. `cli.py` is not edited by the port.
+
+### 4.5 Fallback flag
+
+`HERA_GATEWAY` = `auto` (default in phase 1), `rust`, or `python`.
+
+| Value | Behaviour |
+|---|---|
+| `python` | Today's transport. |
+| `rust` | Use the child. If the binary is missing, fails `hello`, or reports a different `proto`, refuse to send. Never fall back. |
+| `auto` | Use the child if the binary is present and `hello` succeeds; otherwise the Python transport. |
+
+The transport used is visible: `hera doctor` prints it, and each transmission row's detail carries
+`transport: rust` or `transport: python`. A fallback that nobody can see is not acceptable in the privacy path.
+Flipping the default to `rust` is an owner decision (section 10).
+
+### 4.6 Parity strategy
+
+1. **Existing tests, unchanged.** `tests/test_gateway.py`, `test_gateway_tool.py`, `test_gateway_worker.py`,
+   `test_open_gateway.py`, `test_privacy_gate.py`, `test_translog.py` pass with `HERA_GATEWAY=python` and with
+   `HERA_GATEWAY=rust`. No test file in that list is edited.
+2. **Vectors for the pure parts.** A Python generator writes JSON vector files from the reference functions
+   (addresses, URLs, HTTP responses). The Rust crates load the same files. The files are committed.
+3. **A new parity suite**, `tests/test_gateway_native.py`: one table of scenarios (success, redirect, slow server,
+   oversized body, wrong pin, non-global address, TLS 1.2 worker, truncated response, cleartext to a non-local
+   host), each run through both transports against local test servers; the `SendResult` and the transmission row
+   must be equal apart from the `transport` field.
+4. **Test seams are a build feature, not a runtime switch.** Local test servers need a resolver override and
+   permission to reach loopback. Cargo feature `test-seams` adds two `configure` fields for that. A release build
+   does not contain them and rejects the fields. `hello_ok.features` lists `test-seams`; the Python client refuses
+   such a binary unless the test passes `allow_test_binary=True`.
+5. When the binary is absent, the native tests skip. With `HERA_REQUIRE_NATIVE=1` (set in the Rust CI job) a skip
+   is a failure.
+
+### 4.7 Allowed crates
+
+Gateway and its libraries may depend on these and nothing else without an owner decision:
+
+| Crate | Use | Why |
+|---|---|---|
+| `rustls` (with `ring`) | TLS | Memory-safe TLS. `ring` builds with a C compiler only; `aws-lc-rs` needs more tooling on members' machines. |
+| `rustls-pki-types`, `rustls-pemfile` | Certificates and keys | Required by `rustls`. |
+| `rustls-native-certs` | System trust store | Matches Python's default context, so the same servers are trusted. |
+| `httparse` | Response head parsing | Small, widely reviewed, no I/O. |
+| `serde`, `serde_json` | Frames and vectors | Standard. |
+| `sha2` | Pins, digests | Standard. |
+| `thiserror` | Error types | Section 6. |
+| `proptest` (dev only) | Property tests | Section 6. |
+
+Forbidden: OpenSSL and `native-tls` (C code in the key-holding process, and a system library that differs per
+member), any async runtime (`tokio`, `async-std`: one exchange at a time needs none, and blocking code is easier
+to read), `reqwest`, `hyper`, `ureq` (they follow their own redirect, proxy and resolver rules; HERA's rules must
+be the only ones), `anyhow` in libraries, any crate that reads proxy settings from the environment.
+`hera-gpu` may additionally use `libloading`. `cargo deny` enforces the list (`deny.toml`).
+
+HTTP scope of `hera-http1`: HTTP/1.1, `Connection: close`, `Content-Length` and chunked bodies, body until close,
+size caps on head and body. No keep-alive, no compression, no HTTP/2. A 3xx status is returned to the gateway
+crate, which turns it into `redirect_refused`.
+
+---
+
+## 5. Scope of "the CUDA stuff"
+
+### 5.1 Rust owns now (all testable without a GPU)
+
+| Item | Crate | How it is tested here |
+|---|---|---|
+| GPU probe through NVML: name, driver version, total and free memory per GPU; same fields as today's `nvidia-smi` parse (`capability.py:359`, `:611`) | `hera-gpu` | `hera-nvml-stub` is a shared library that exports the same NVML functions with scripted answers (two GPUs, zero GPUs, init error, a field reported as not available). Tests load the stub by path. A second test covers "library not found". |
+| Tensor file codec: `encode`, `decode`, `layout`, `expected_size`, `encode_clean`, token sets (`dacp/tensorfile.py`) | `hera-tensor` | Vectors written by the Python reference; byte-exact both ways; property test `decode(encode(x)) == x`; every malformed input the Python tests refuse is refused. |
+| Aggregation: `sub`, `norm`, `cosine`, `clip_factors`, `scale`, `mean`, `median`, `outer_step`, `aggregate_round` (`dacp/aggregate.py`) | `hera-tensor` | Vectors from Python, compared bit for bit as `f32`. The port must keep Python's order of operations and its `f32` rounding points (`fl32`, `to_e6`). No fused multiply-add, no fast-math, no SIMD reordering. |
+| Digests of tensor files, checkpoints and transfer chunks (the hashing rules of `dacp/checkpoints.py` and `dhca/transfer.py`) | `hera-tensor` | Vectors from Python. Ported for the trainer's use, not for speed (section 1, fact 4). |
+
+`capability.py` delegation: try `hera-gpu probe` first; if the binary is absent or exits non-zero, use the
+existing `nvidia-smi` path. The record says which source was used. Output: one JSON object on stdout, schema
+version 1, exit 0 with an empty GPU list when NVML is not installed, exit 3 on an NVML error.
+
+Python remains the reference for DACP numerics in the verdict path. `hera-tensor` is not called from Python in
+phase 1.
+
+### 5.2 Deferred until a real GPU exists
+
+| Item | Why deferred | Reopen when |
+|---|---|---|
+| Rust trainer backend for `torch-cuda` (candidate: `cudarc`, or `candle`) behind the backend interface of `dacp/trainer/core.py` | Cannot be compiled (no `nvcc`) or run here. An untested trainer in the verdict path would be the careless code the order forbids. | A member machine with an NVIDIA GPU is available to CI or to a ticket owner, and R6 is merged. |
+| Rust `fake` backend proving the trainer interface | Fits no ticket in one day beside the gateway. | First ticket of the next Rust session. |
+| Probing through real NVML, ROCm, Metal | Needs hardware. | Live-device loop. |
+
+Backends in `dacp/records.py` (`mlx`, `torch-cuda`, `torch-cpu`, `fake`) are unchanged in phase 1.
+
+---
+
+## 6. Quality bar
+
+Every Rust ticket is rejected at review if any item fails.
+
+1. Edition 2024. One pinned toolchain in `rust-toolchain.toml` (1.97.0, the version verified here); that version is
+   also the MSRV (`rust-version`). No nightly features.
+2. `#![forbid(unsafe_code)]` at the top of every crate except `hera-gpu` and `hera-nvml-stub`. In `hera-gpu`,
+   `unsafe` is allowed only in the module `nvml::ffi`; the crate root uses `#![deny(unsafe_code)]` and that module
+   alone carries the `allow`. Every `unsafe` block has a `// SAFETY:` comment stating the invariant. The safe
+   wrapper around `nvml::ffi` is the only caller.
+3. Workspace lints, all as errors in CI: `clippy::all`, `clippy::pedantic`, plus `clippy::unwrap_used`,
+   `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro`, `print_stdout`, `print_stderr`,
+   `indexing_slicing`, `arithmetic_side_effects` (in `hera-ipc`, `hera-http1`, `hera-netcheck`, `hera-tensor`),
+   `missing_docs`, `missing_debug_implementations`, `unreachable_pub`. A pedantic lint may be allowed only at one
+   item, with a one-line reason. No crate-wide `allow`. Tests may use `unwrap` and `expect`.
+4. `rustfmt` with the default style; `max_width = 100`.
+5. Errors: one `thiserror` enum per library crate; binaries convert to exit codes and frames in one function.
+   No `Box<dyn Error>` in a public signature. No panic on any input from a pipe, a socket or a file.
+6. Secrets: the type that holds a header value or key has no `Debug` output of its content, is not `Clone`, and
+   is not serialisable. A test asserts that a known secret never appears in any frame or on stderr.
+7. Readability: functions under about 50 lines; no macros of our own; generics only where two real callers
+   exist; no trait with one implementation except the seams named in this file; names follow the Python source
+   where a port exists, and the doc comment cites the Python function it mirrors.
+8. Every public item has a doc comment that says what it does and when it refuses.
+9. Tests: unit tests per module; vector tests for every ported function; `proptest` for the frame codec, the
+   HTTP reader (never panics, never reads past caps), address classification, and the tensor codec round trip.
+10. `cargo deny check` passes (licences, advisories, the allowed-crate list). `Cargo.lock` is committed and
+    builds use `--locked`.
+
+---
+
+## 7. CI and shipping
+
+Additions to `.github/workflows/ci.yml`:
+
+| Job | Runs on | Steps |
+|---|---|---|
+| `rust` | macOS and Ubuntu | pinned toolchain; `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo deny check` |
+| `native-parity` | macOS and Ubuntu, Python 3.13 | build with `--features test-seams`; `HERA_REQUIRE_NATIVE=1 HERA_GATEWAY=rust python -m pytest -q` on the gateway and capability test files |
+| `no-go` | Ubuntu | fail if `git ls-files` lists `*.go`, `go.mod` or `go.sum` |
+| Windows (existing, experimental) | unchanged, plus `cargo build --workspace --locked` as an informational step |
+
+The four existing Python jobs install no Rust toolchain and still pass (`auto` falls back; native tests skip).
+
+No maturin: nothing is a Python extension in phase 1.
+
+Shipping in phase 1: `scripts/setup-linux.sh`, `setup-mac.sh` and `setup-windows.ps1` build from source with
+`cargo build --release --locked` when `cargo` is present, and copy the two binaries to `<package>/_native/`.
+When `cargo` is absent they print one line saying the Python transport will be used. Prebuilt, checksummed
+binaries from a release job are a later step and need an owner decision on macOS signing (section 10).
+
+---
+
+## 8. Cleanup rules for this session
+
+Allowed:
+
+- removing dead code, with evidence in the commit message: zero references in `src/`, `tests/`, `docs/`,
+  `scripts/` and `examples/`, and not an entry point or a documented name;
+- merging duplicated private helpers into one;
+- splitting `cli.py` (2911 lines) into a package with no behaviour change;
+- renaming private names (leading underscore) for clarity;
+- items already listed in `docs/dev-notes/CLEANUP-LATER.md` that meet the rules here.
+
+Forbidden:
+
+- any behaviour change, including output text, exit codes, log text, argument names and error messages;
+- touching protected paths: `src/hera/privacy/**`, `src/hera/oracle/**`, `src/hera/sandbox.py`,
+  `src/hera/dacp/{tensorfile,aggregate,checkpoints,verify}.py`, `src/hera/dhca/transfer.py`. The only exceptions
+  are the gateway port's edits named in R4 and the probe edit named in R5;
+- editing, deleting, skipping or loosening any existing test. A cleanup that needs a test change is not a
+  cleanup; stop and report it;
+- changing public names, or names that tests import or patch (`hera.cli:main` and every `hera.cli.<name>` that
+  tests reference must keep working);
+- adding dependencies; reformatting files not otherwise changed.
+
+Evidence for every cleanup ticket: the pass, skip and fail counts of `python -m pytest -q -rs` are identical
+before and after; `git diff --stat <base> -- tests/` is empty; the `--help` text of `hera` and of every
+subcommand is byte-identical before and after.
+
+---
+
+## 9. Tickets
+
+Each ticket runs in its own git worktree. A ticket edits only the files it owns. A ticket that finds it needs
+another ticket's file stops and reports.
+
+| Id | Title | Depends on | Group |
+|---|---|---|---|
+| R1 | Workspace scaffold and `hera-ipc` | none | A (first, alone) |
+| R2 | `hera-netcheck` and `hera-http1` | R1 | B |
+| R3 | `hera-gateway` child | R1 to start; R2 to finish | B |
+| R4 | Python client and transport selection | R1 to start; R3 to finish | B |
+| R5 | `hera-gpu`, NVML stub, `capability.py` delegation | R1 | B |
+| R6 | `hera-tensor` | R1 | B |
+| R7 | Parity suite and transport visibility | R3, R4 | C |
+| R8 | CI jobs and installer scripts | R1 to start; R7 to finish | B, finishes in C |
+| C1 | Split `cli.py` into a package | none | A (parallel with R1) |
+| C2 | Dead code removal outside protected paths | none | A (parallel with R1 and C1) |
+| C3 | Merge duplicated helpers | C2 | B |
+| R9 | Rust trainer backend on a real GPU | R6 and hardware | deferred |
+
+Groups: A can start now. B starts when R1 is merged. C starts when R3 and R4 are merged.
+
+### R1. Workspace scaffold and `hera-ipc`
+
+Owns: `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/rust-toolchain.toml`, `rust/rustfmt.toml`, `rust/clippy.toml`,
+`rust/deny.toml`, `rust/README.md`, `rust/crates/hera-ipc/**`, and an empty documented `lib.rs` or `main.rs` plus
+`Cargo.toml` for each other crate in section 3.1 (after R1 those belong to their tickets). `.gitignore` line for
+`rust/target/`.
+
+Content: workspace lints from section 6; the frame codec of section 3.4 over any `Read` and `Write`; the message
+and `Destination` types of section 3.5; the closed `failure.code` and `stage` lists; property tests.
+
+Accept: `cd rust && cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+cargo test --workspace --locked && cargo deny check`.
+
+### R2. `hera-netcheck` and `hera-http1`
+
+Owns: `rust/crates/hera-netcheck/**`, `rust/crates/hera-http1/**`, `tests/vectors/netcheck/**`,
+`tests/vectors/http1/**`, `tests/gen_native_vectors.py` (new; writes the vector files from the Python reference
+functions named in section 4.1).
+
+Accept: the R1 commands; `python tests/gen_native_vectors.py --check` reports the committed vectors are current;
+every vector passes in Rust.
+
+### R3. `hera-gateway` child
+
+Owns: `rust/crates/hera-gateway/**`.
+
+Content: section 4.1, the `test-seams` feature of section 4.6, the secret type of section 6 item 6. Until R2 is
+merged, code against the signatures R1 documented in the two library crates.
+
+Accept: the R1 commands; `cargo test -p hera-gateway --features test-seams --locked` including tests that start
+the binary, speak frames over its pipes, and cover each scenario of section 4.6 item 3 against a local server;
+the no-secret-leak test.
+
+### R4. Python client and transport selection
+
+Owns: `src/hera/privacy/native.py` (new), `tests/test_native_client.py` (new),
+`tests/fixtures/fake_gateway_child.py` (new), and in `src/hera/privacy/gateway.py` only: the selection point in
+`Gateway.__init__` and the call from `_post` into the client (section 4.4). No other line of `gateway.py`.
+
+Content: develop against the fake child (a Python script speaking protocol 1), then against R3's binary.
+
+Accept: `HERA_GATEWAY=python python -m pytest -q` has the same counts as the base commit;
+`python -m pytest -q tests/test_native_client.py`; `git diff --stat <base> -- tests/` lists only the new files.
+
+### R5. `hera-gpu`, NVML stub, `capability.py` delegation
+
+Owns: `rust/crates/hera-gpu/**`, `rust/crates/hera-nvml-stub/**`, `tests/test_capability_native.py` (new), and in
+`src/hera/capability.py` only the GPU detection block around lines 359 and 605 to 625.
+
+Accept: the R1 commands; `cargo test -p hera-gpu --locked` (stub scenarios of section 5.1);
+`python -m pytest -q tests/test_capability*.py` with and without `HERA_GPU_BIN` set; `python -m hera.capability`
+output is unchanged on a machine with no binary.
+
+### R6. `hera-tensor`
+
+Owns: `rust/crates/hera-tensor/**`, `tests/vectors/dacp/**`, `tests/gen_dacp_vectors.py` (new).
+
+Accept: the R1 commands; `python tests/gen_dacp_vectors.py --check`; every vector byte-exact in Rust; no file
+under `src/hera/dacp/` changed.
+
+### R7. Parity suite and transport visibility
+
+Owns: `tests/test_gateway_native.py` (new), `tests/fixtures/native_servers.py` (new), and the `transport` field:
+the one place in `gateway.py` that builds the transmission row detail, and the `hera doctor` line (in whatever
+module C1 left the doctor command; coordinate by running after C1 is merged).
+
+Accept: `cd rust && cargo build --locked --features test-seams`; then
+`HERA_REQUIRE_NATIVE=1 HERA_GATEWAY=rust python -m pytest -q tests/test_gateway.py tests/test_gateway_tool.py
+tests/test_gateway_worker.py tests/test_open_gateway.py tests/test_privacy_gate.py tests/test_translog.py
+tests/test_gateway_native.py` passes with no skip; the same line with `HERA_GATEWAY=python` passes;
+`git diff <base> -- <the six existing test files>` is empty.
+
+### R8. CI jobs and installer scripts
+
+Owns: `.github/workflows/ci.yml`, `scripts/setup-linux.sh`, `scripts/setup-mac.sh`, `scripts/setup-windows.ps1`,
+`pyproject.toml` (package data for `_native/` only), `docs/COMPATIBILITY.md`.
+
+Accept: the workflow file parses; each `run:` line of the `rust` and `no-go` jobs succeeds locally on Linux;
+`bash -n` on the two shell scripts; a fresh `scripts/setup-linux.sh` run leaves both binaries in `_native/` and
+`hera doctor` reports `transport: rust`.
+
+### C1. Split `cli.py` into a package
+
+Owns: `src/hera/cli.py`, which becomes `src/hera/cli/` (`__init__.py` re-exports every name tests or docs use;
+one module per command group). Move code; do not rewrite it.
+
+Accept: section 8 evidence; `python -c "from hera.cli import main"`; no module in the package over 800 lines.
+
+### C2. Dead code removal outside protected paths
+
+Owns: every file under `src/hera/` that is not protected (section 8), not `cli.py`, not `capability.py`, and not
+owned by an R ticket. Record the exact list at the start with `git ls-files`.
+
+Accept: section 8 evidence; each removal's commit message names the symbol and the search that found no use.
+
+### C3. Merge duplicated helpers
+
+Owns: the same file list as C2, after C2 is merged.
+
+Accept: section 8 evidence; each merge names the copies it replaced; no helper moves into or out of a protected
+path.
+
+### R9. Rust trainer backend on a real GPU (deferred)
+
+Blocked on hardware and on R6. Not to be started in this session.
+
+---
+
+## 10. Owner decisions still needed
+
+1. Isa's countersignature on this record (or a written statement that Connor signs alone), per strategy I7.
+2. When `HERA_GATEWAY` changes from `auto` to `rust` by default, which makes the Rust toolchain or a prebuilt
+   binary a requirement for every member. Proposed: after R7 has passed on both members' machines.
+3. Prebuilt binaries: who signs and notarises the macOS build, and where releases are hosted. Until decided,
+   members build from source.
+4. Whether DR-RUST's rule "the normal CI jobs pass with no Rust toolchain" may be dropped when decision 2 is taken.
+5. The first real GPU machine for R9, and the library (`cudarc` or `candle`) to evaluate on it.
+
+## 11. Unverified
+
+- Whether `rustls-native-certs` trusts exactly the same roots as Python's default context on each member's
+  machine. R7's scenarios use private certificates and do not test this.
+- That the Python transport's reason strings can all be reproduced from `(code, stage)`. R4 must list any that
+  cannot, and stop rather than change a string.
+- That NVML exports are stable across the driver versions members run. The stub proves the calling code, not
+  the driver.
+- Line numbers above were read on `rust-2026-12` at commit `37ce94c`.
