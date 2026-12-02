@@ -15,7 +15,6 @@ def test_unpadded_base64_secret_is_decoded():
     assert scan_secrets(b"blob: " + tok) != []
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-2: base64 layer decoded as ASCII, so UTF-8 zero-width chars become U+FFFD and split the match")
 def test_base64_layer_strips_zero_width_like_plain_text():
     hidden = ("AKIA​IOSFODNN7EXAMPLQ").encode("utf-8")
     assert scan_secrets(hidden) == ["secret:aws_access_key"]          # plain text: caught
