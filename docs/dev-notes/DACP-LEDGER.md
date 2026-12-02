@@ -21,7 +21,7 @@
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
 | T21 | ready | | unblocked by the architect on 2026-12-02 (field renames; answer 1 below) |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): ready. T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
-| T29 | ready, next | | pulled forward: every dependency is done |
+| T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
 ## Questions (for the architect; one blocks T21)
 
@@ -201,3 +201,25 @@ Fixed in the review commit (tests first):
 Not decided here, for the owner: nothing blocks. To note: the note added inside DR3 (answer 4), and that a Mac
 worker before T14b can only train with `train_gpu = ""`, which relies on today's open Seatbelt profile
 (SANDBOX-1); nothing measured that way counts for the milestone.
+
+
+## Questions from the T29 batch (2026-12-02)
+
+1. **T29, the spot draw.** The ticket says the spot draw uses a fixed test key (32 bytes of 0x11) and that all
+   scenarios use `example_job` (`spot_num/spot_den = 1/4`). With the keyed draw on in every scenario, `dacp-corrupt`
+   gives: `w3` rejected `probe` in rounds 1, 2, 3, 5, 6 and 26, `spot` in round 12, `canary` in rounds 18 and 30, final
+   loss 1. The ticket's own expected numbers (probe in 1, 2, 3, 5, 6 only, final loss 2) and its assertion "every
+   rejection reason is `probe` or `norm_cap`" are reproduced exactly only WITHOUT any spot draw outside `dacp-lazy`.
+   Implemented: `dacp-lazy` (`enforce_spot_all`) checks every delivered slot every round (the ticket's "spot in all 30"
+   cannot come from a draw that picks one slot of three); other scenarios run no spot check by default; the keyed draw
+   is `simulate(..., spot_draw=True)` and has a test. Which is meant: no spot check outside `dacp-lazy`, or the keyed
+   draw everywhere with the corrupt assertions widened? Nothing was tuned.
+2. **T29, `dacp-mixed` needs a per-round fault, but `SimTrainWorker` has one `fault`.** Implemented without changing
+   the dataclass: the cycling worker is four `SimTrainWorker("w3", fault, fault_rounds=...)` entries with the same
+   `worker_id` and disjoint `fault_rounds`; a worker takes the entry whose `fault_rounds` holds the round (empty =
+   every round), honest if none; the first entry's `profile` counts. Confirm, or give the field you want.
+3. T29 `Result` also has `losses_e6_initial` (the test text uses that name) and `spots` (round, worker, evaluator's
+   norm_e6, rel_l2_e6, ok), which the lazy-worker assertion needs.
+4. T29 timing: a lease starts at the round start (or at the re-assignment), the worker delivers at `end - 1`, TICK at
+   `end`; a worker that falls asleep in `(lease start, end)` loses the lease at that time (`expired`) and the slot is
+   re-offered to any awake worker holding no slot and not excluded (none, with 3 workers and 3 slots).
