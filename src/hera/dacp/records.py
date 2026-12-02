@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, fields, replace
 from typing import Callable, ClassVar
 
@@ -27,13 +28,32 @@ COUNT = P.int_kind(0, 2 ** 40)
 SMALL = P.int_kind(0, 65535)
 
 
+# The key words of the gateway's secret scanner (`privacy/scanners/secrets.py`, the `generic_assignment` rule): a
+# JSON key containing one of them, followed by a value of 8 or more characters (a hash, a list of ids, a long
+# number), is read as an assigned secret, and no salt can change a key name. So no record field may contain one
+# (design DR6, architect answer 2026-12-02). tests/test_dacp_labels.py keeps this list equal to the scanner's.
+CREDENTIAL_WORDS = re.compile(r"password|passwd|secret|token|api[_-]?key", re.IGNORECASE)
+
+
+def check_field_names(cls) -> None:
+    """Refuse a record class (or a class nested in one of its lists) with a field name the scanner would flag."""
+    for f in fields(cls):
+        if CREDENTIAL_WORDS.search(f.name):
+            raise RecordError(f"{cls.__name__}.{f.name}: a field name must not contain a secret-scanner key word")
+        item = getattr(f.metadata.get("kind"), "item", None)
+        if isinstance(item, type):
+            check_field_names(item)
+
+
 def register(cls):
-    """Class decorator: add `cls` to `RECORDS` under `cls.KIND`; a duplicate or empty kind is refused."""
+    """Class decorator: add `cls` to `RECORDS` under `cls.KIND`; a duplicate or empty kind, or a field name
+    the secret scanner would flag, is refused."""
     kind = getattr(cls, "KIND", "")
     if not kind:
         raise RecordError("record class has no KIND")
     if kind in RECORDS:
         raise RecordError(f"duplicate record kind {kind}")
+    check_field_names(cls)
     RECORDS[kind] = cls
     return cls
 
@@ -134,7 +154,7 @@ class JobManifest(P.Message):
     created_ms: int = _F(COUNT)
     seed: str = _F(P.NONCE)
     base_model: str = _F(_HASH)
-    tokens_train: str = _F(_HASH)
+    train_set: str = _F(_HASH)
     eval_sets: str = _F(_HASH)
     heldout_list: str = _F(_HASH)
     a_file: str = _F(_HASH)
@@ -147,7 +167,7 @@ class JobManifest(P.Message):
     n_tensors: int = _F(SMALL)
     n_params: int = _F(COUNT)
     compute_dtype: str = _F(_DTYPE)
-    label_tokens: tuple = _F(P.list_kind(COUNT, 64))
+    label_ids: tuple = _F(P.list_kind(COUNT, 64))
     inner_opt: str = _F(P.enum_kind("adamw"))
     lr_e9: int = _F(E6)
     wd_e9: int = _F(E6)
@@ -191,8 +211,8 @@ class JobManifest(P.Message):
             _fail("JobManifest: min_accept outside 1..slots")
         if self.spot_den < 1 or self.spot_num > self.spot_den:
             _fail("JobManifest: bad spot-check ratio")
-        if len(self.label_tokens) < 2 or len(set(self.label_tokens)) != len(self.label_tokens):
-            _fail("JobManifest: label_tokens need 2 or more distinct ids")
+        if len(self.label_ids) < 2 or len(set(self.label_ids)) != len(self.label_ids):
+            _fail("JobManifest: label_ids need 2 or more distinct ids")
         if not self.targets or list(self.targets) != sorted(set(self.targets)):
             _fail("JobManifest: targets must be non-empty, distinct and sorted")
         if self.steps_h < 1 or self.batch < 1 or self.rounds_max < 1:
@@ -229,7 +249,7 @@ class TrainReceipt(P.Message):
     slot: int = _F(SMALL)
     steps_done: int = _F(COUNT)
     examples: int = _F(COUNT)
-    tokens: int = _F(COUNT)
+    tok_count: int = _F(COUNT)
     loss_first_e6: int = _F(E6)
     loss_last_e6: int = _F(E6)
     wall_ms: int = _F(COUNT)
@@ -252,9 +272,9 @@ class PreflightReport(P.Message):
     mem_free_mb: int = _F(COUNT)
     model_load_ms: int = _F(COUNT)
     steps_per_ks: int = _F(COUNT)
-    tokens_per_s: int = _F(COUNT)
+    tok_per_s: int = _F(COUNT)
     peak_mem_mb: int = _F(COUNT)
-    tokenizer_probe: str = _F(P.SHA256)
+    vocab_probe: str = _F(P.SHA256)
 
 
 @register
@@ -385,15 +405,15 @@ def example_job(**overrides) -> JobManifest:
     """A valid manifest for tests; each hash is the SHA-256 hex of its field name."""
     base = dict(
         job_id="123e4567-e89b-42d3-a456-426614174000", coordinator_id="coord-a", created_ms=0,
-        seed="0" * 62 + "01", base_model=_h("base_model"), tokens_train=_h("tokens_train"),
+        seed="0" * 62 + "01", base_model=_h("base_model"), train_set=_h("train_set"),
         eval_sets=_h("eval_sets"), heldout_list=_h("heldout_list"), a_file=_h("a_file"),
         genesis_state=_h("genesis_state"), rank=8, scale_milli=2000, targets=("q_proj", "v_proj"),
-        layer_from=0, layer_to=1, n_tensors=4, n_params=64, compute_dtype="fp32", label_tokens=(1, 2),
+        layer_from=0, layer_to=1, n_tensors=4, n_params=64, compute_dtype="fp32", label_ids=(1, 2),
         inner_opt="adamw", lr_e9=200_000, wd_e9=0, beta1_e6=900_000, beta2_e6=999_000, eps_e12=10_000,
         warmup_steps=0, batch=4, seq_cap=64, steps_h=10, min_steps=5, outer_opt="nesterov",
         outer_lr_milli=700, outer_mu_milli=900, slots=4, rounds_max=30, round_deadline_ms=600_000,
         min_accept=1, aggregator="mean", clip_milli=2000, value_cap_e6=10_000_000, norm_cap_e6=100_000_000,
-        probe_tol_e6=1000, canary_tol_e6=1000, regress_tol_e6=2_000_000, round_tol_e6=1000,
+        probe_tol_e6=1000, canary_tol_e6=50_000, regress_tol_e6=2_000_000, round_tol_e6=1000,
         drift_cap_e6=1_000_000_000, spot_num=1, spot_den=4, spot_rel_l2_e6=100_000, enforce=True,
         eval_every=5, salt=0)
     base.update(overrides)

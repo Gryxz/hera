@@ -124,6 +124,8 @@ def _entry_train(backend, cwd, model_dir, control):
     job, rs = _decode(job_b, "dacp/job"), _decode(round_b, "dacp/round")
     if rs.job != _sha(job_b) or rs.state != _sha(state_b) or job.a_file != _sha(a_b):
         raise _BadInput("a hash in round.json or job.json does not match its file")
+    if rs.steps_h != job.steps_h:                   # M1 fixes H per job (design 7.4)
+        raise _BadInput("round.json names another step count than job.json")
     shard = _tokens(shard_b)
     examples = shard.get("train", ())
     if len(examples) != rs.shard_examples:
@@ -139,7 +141,7 @@ def _entry_train(backend, cwd, model_dir, control):
         delta = tensorfile.encode(aggregate.sub(result["b"], b_before))
         receipt = records.encode(records.TrainReceipt(
             job=_sha(job_b), round_spec=_sha(round_b), state=rs.state, delta=_sha(delta), round=rs.round,
-            slot=rs.slot, steps_done=result["steps_done"], examples=result["examples"], tokens=result["tokens"],
+            slot=rs.slot, steps_done=result["steps_done"], examples=result["examples"], tok_count=result["tok_count"],
             loss_first_e6=result["loss_first_e6"], loss_last_e6=result["loss_last_e6"],
             wall_ms=int((time.monotonic() - t0) * 1000), peak_mem_mb=result["peak_mem_mb"],
             backend=backend.name, compute_dtype=result["compute_dtype"], trainer_version=TRAINER_VERSION,

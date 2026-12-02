@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import heapq
+import sys
 from dataclasses import dataclass, field
 
 from . import policies as P
@@ -506,6 +507,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--trace", choices=POLICIES, help="print the event trace of one policy")
     ap.add_argument("--list", action="store_true", help="list scenarios")
     a = ap.parse_args(argv)
+    if a.scenario and a.scenario.startswith("dacp-"):         # DACP training scenarios live in hera.dacp.sim
+        from hera.dacp import sim as dacp_sim
+        return dacp_sim.main(sys.argv[1:] if argv is None else argv)
     if a.list or not a.scenario:
         for s in SCENARIOS.values():
             print(f"{s.name:<16} {s.description}")

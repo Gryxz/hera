@@ -151,12 +151,12 @@ def _one_of_each():
         R.RoundSpec(job=_h("job"), base_checkpoint=_h("c"), state=_h("s"), shard=_h("sh"), round=1, slot=0,
                     attempt=0, steps_h=10, shard_examples=40, salt=0),
         R.TrainReceipt(job=_h("job"), round_spec=_h("rs"), state=_h("s"), delta=_h("d"), round=1, slot=0,
-                       steps_done=10, examples=40, tokens=1000, loss_first_e6=900_000, loss_last_e6=-5,
+                       steps_done=10, examples=40, tok_count=1000, loss_first_e6=900_000, loss_last_e6=-5,
                        wall_ms=1000, peak_mem_mb=100, backend="fake", compute_dtype="fp32",
                        trainer_version="1.0", yielded=False),
         R.PreflightReport(base_model=_h("b"), backend="mlx", compute_dtype="bf16", device_ok=True,
                           mem_total_mb=16000, mem_free_mb=8000, model_load_ms=500, steps_per_ks=1000,
-                          tokens_per_s=900, peak_mem_mb=100, tokenizer_probe=_h("probe")),
+                          tok_per_s=900, peak_mem_mb=100, vocab_probe=_h("probe")),
         R.EvalRequest(job=_h("job"), n_candidates=2, sets=("canary", "heldout", "probe"), salt=0),
         R.EvalReport(job=_h("job"), request=_h("req"), backend="torch-cpu", scores=(_score(0, 3), _score(1, 0))),
         _checkpoint(),
@@ -181,14 +181,14 @@ def test_job_extra_checks():
         dict(min_steps=11),
         dict(min_accept=5),
         dict(spot_num=5, spot_den=4),
-        dict(label_tokens=(1,)),
+        dict(label_ids=(1,)),
         dict(targets=("v_proj", "q_proj")),
         dict(round_deadline_ms=999),
     ]
     for kw in bad:
         with pytest.raises(P.ProtocolError):
             R.example_job(**kw)
-    for kw in (dict(min_accept=0), dict(spot_den=0, spot_num=0), dict(label_tokens=(2, 2)), dict(targets=()),
+    for kw in (dict(min_accept=0), dict(spot_den=0, spot_num=0), dict(label_ids=(2, 2)), dict(targets=()),
                dict(targets=("q_proj", "q_proj")), dict(steps_h=0, min_steps=0), dict(batch=0),
                dict(rounds_max=0), dict(round_deadline_ms=86_400_001)):
         with pytest.raises(P.ProtocolError):
@@ -272,3 +272,30 @@ def test_eval_request_takes_one_to_nine_candidates():
             R.EvalRequest(n_candidates=n, **ok)
     with pytest.raises(R.RecordError):
         R.decode(R.encode(R.EvalRequest(n_candidates=9, **ok)).replace(b'"n_candidates":9', b'"n_candidates":10'))
+
+
+# ================================================================ field names versus the secret scanner (DR6)
+
+def test_no_field_name_reads_as_a_credential():
+    """A key such as `tokens_train` followed by a hash is read by the gateway's secret scanner as an assigned
+    secret, and no salt can change a key name. So no record field may contain one of the scanner's key words."""
+    import dataclasses
+    for cls in [*R.RECORDS.values(), R.CandidateScore]:
+        for f in dataclasses.fields(cls):
+            assert R.CREDENTIAL_WORDS.search(f.name) is None, (cls.__name__, f.name)
+    for word in ("password", "passwd", "secret", "token", "api_key", "apikey", "api-key", "TOKENS_train"):
+        assert R.CREDENTIAL_WORDS.search(word)
+    for word in ("train_set", "label_ids", "tok_count", "tok_per_s", "vocab_probe", "spot_key"):
+        assert R.CREDENTIAL_WORDS.search(word) is None
+
+
+def test_register_refuses_a_credential_like_field_name():
+    @dataclass(frozen=True)
+    class _Bad(P.Message):
+        KIND: ClassVar[str] = "dacp/bad"
+        label_tokens: int = P.field_of(R.COUNT)
+        salt: int = P.field_of(R.SALT)
+
+    with pytest.raises(R.RecordError):
+        R.register(_Bad)
+    assert "dacp/bad" not in R.RECORDS

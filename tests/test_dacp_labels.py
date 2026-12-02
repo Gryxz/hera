@@ -139,3 +139,100 @@ def test_labels_never_get_looser(env):
         L.require_public(conn, [h])
     with pytest.raises(L.LabelRefused):
         L.require_public(conn, ["cd" * 32])
+
+
+# ---------------------------------------------------------------- field names versus the secret scanner
+
+def _findings(gw, data):
+    return [str(n) for s in gw.scanners for n in s(data)]
+
+
+def test_the_field_name_rule_covers_the_scanners_key_words():
+    # if the scanner's key-word list changes, this fails and `records.CREDENTIAL_WORDS` must follow it
+    from hera.privacy.scanners import secrets
+    assert "(?:" + records.CREDENTIAL_WORDS.pattern + ")" in secrets._ASSIGN.pattern
+
+
+def test_the_old_field_names_are_what_the_scanner_flags(env):
+    _, _, gw = env
+    assert "secret:generic_assignment" in _findings(gw, b'{"tokens_train":"%s"}' % (b"3f" * 32))
+    assert "secret:generic_assignment" in _findings(gw, b'{"label_tokens":[1234,5678,9012]}')
+    assert "secret:generic_assignment" in _findings(gw, b'{"tokens":123456789,"x":1}')
+    assert "secret:generic_assignment" not in _findings(gw, b'{"train_set":"%s"}' % (b"3f" * 32))
+
+
+def test_no_record_type_gets_an_assignment_finding_even_with_large_values(env):
+    _, _, gw = env
+    big = 2 ** 40
+    h = lambda s: __import__("hashlib").sha256(s.encode()).hexdigest()
+    score = records.CandidateScore(index=0, probe_loss_e6=big, probe_correct=big, probe_n=big, canary_loss_e6=big,
+                                   regress_loss_e6=big, heldout_correct=2, heldout_n=2, heldout_pass=(True, False))
+    recs = [
+        records.example_job(label_ids=tuple(range(10_000, 10_064)), created_ms=big),
+        records.RoundSpec(job=h("j"), base_checkpoint=h("c"), state=h("s"), shard=h("sh"), round=1, slot=0,
+                          attempt=0, steps_h=10, shard_examples=big, salt=0),
+        records.TrainReceipt(job=h("j"), round_spec=h("rs"), state=h("s"), delta=h("d"), round=1, slot=0,
+                             steps_done=10, examples=big, tok_count=big, loss_first_e6=big, loss_last_e6=big,
+                             wall_ms=big, peak_mem_mb=big, backend="fake", compute_dtype="fp32",
+                             trainer_version="1.0", yielded=False),
+        records.PreflightReport(base_model=h("b"), backend="mlx", compute_dtype="fp16", device_ok=True,
+                                mem_total_mb=big, mem_free_mb=big, model_load_ms=big, steps_per_ks=big,
+                                tok_per_s=big, peak_mem_mb=big, vocab_probe=h("probe")),
+        records.EvalRequest(job=h("j"), n_candidates=2, sets=("canary", "heldout", "probe"), salt=0),
+        records.EvalReport(job=h("j"), request=h("r"), backend="fake", scores=(score,)),
+        records.CheckpointManifest(job=h("j"), state=h("s"), momentum=h("m"), predecessor=h("p"), bundle=h("bu"),
+                                   eval_report=h("e"), round=3, lineage=0, steps_total=big, wire_bytes_total=big,
+                                   probe_loss_e6=big, momentum_reset=False, accepted_slots=(0, 2),
+                                   rejected_slots=(1,), coordinator_id="coord-a", salt=0),
+        rec(),
+        records.Handover(job=h("j"), from_checkpoint=h("a"), adopted_checkpoint=h("b"), own_eval_report=h("e"),
+                         verified_rounds=3, lineage=1, recomputed_ok=True, from_coordinator="coord-a",
+                         to_coordinator="coord-b", salt=0),
+    ]
+    assert {type(r).KIND for r in recs} == set(records.RECORDS)
+    for r in recs:
+        found = _findings(gw, records.encode(r))
+        assert not [f for f in found if f.startswith("secret:")], (type(r).KIND, found)
+
+
+def test_a_job_manifest_is_put_scanned_and_clean(env):
+    conn, store, gw = env
+    pid, _ = parent(env)
+    h, salted = L.put_record(conn, store, gw, records.example_job(), kind="config", parents=[pid])
+    row = index.get(conn, h)
+    assert row["label"] == "public" and row["scanned_at"] is not None
+    assert LabelStore(conn).get(index.label_id(h)).restricted_findings == ()
+    assert records.record_hash(salted) == h
+
+
+def test_tree_paths_and_train_specs_do_not_read_as_assignments(env, tmp_path):
+    # the file names of design 4.6 (`out/tokens.tok`, `shard.tok`, ...) and the entry name `tokenize` sit in a
+    # tree manifest and a job spec, which are scanned as raw bytes too
+    from hera.artifacts import manifest
+    from hera.inference import encode_job_spec, train_spec
+    _, store, gw = env
+    root = tmp_path / "tree"
+    for rel in ("job.json", "round.json", "eval.json", "state.hdt", "a.hdt", "shard.tok", "sets.tok", "cand/0.hdt",
+                "out/delta.hdt", "out/receipt.json", "out/preflight.json", "out/eval-report.json", "out/tokens.tok"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"invented " + rel.encode())
+    found = _findings(gw, store.get(manifest.put_tree(store, root)))
+    assert "secret:generic_assignment" not in found
+    for entry in ("train", "eval", "preflight", "tokenize"):
+        spec = encode_job_spec(train_spec(base_model="3f" * 32, tree="4e" * 32, entry=entry, backend="fake", wall_s=60))
+        assert "secret:generic_assignment" not in _findings(gw, spec)
+
+
+def test_put_tensors_can_leave_a_local_only_file_unscanned_and_it_then_cannot_be_sent(env):
+    # scanning is slow (measured about 0.2 MB/s); a file that never leaves this machine (an evaluation candidate)
+    # is stored unscanned, and the transfer layer refuses any unscanned artifact, so nothing is weakened
+    from hera.dhca import transfer
+    conn, store, gw = env
+    t = {"l0.q_proj.b": ((2,), array.array("f", [1.0, 2.0]))}
+    h = L.put_tensors(conn, store, gw, t, kind="checkpoint", parents=[], scan=False)
+    row = index.get(conn, h)
+    assert row["label"] == "public" and row["scanned_at"] is None
+    with pytest.raises(transfer.TransferRefused):
+        transfer.label_slice(LabelStore(conn), store, h, 0)
+    L.scan(conn, store, gw, h)                               # scanning later makes it sendable
+    assert index.get(conn, h)["scanned_at"] is not None

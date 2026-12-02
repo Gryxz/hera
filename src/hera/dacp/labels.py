@@ -106,6 +106,9 @@ def scan(conn, store, gateway, h: str) -> None:
         raise Unsendable(h)
 
 
+_scan = scan          # `put_tensors` has a keyword of the same name
+
+
 def put_record(conn, store, gateway, rec, *, kind: str, parents: Sequence[str]):
     data, salted = records.encode_clean(rec, blocked_by(gateway))
     h = record_public(conn, store, data, kind=kind, parents=parents)
@@ -113,10 +116,14 @@ def put_record(conn, store, gateway, rec, *, kind: str, parents: Sequence[str]):
     return h, salted
 
 
-def put_tensors(conn, store, gateway, tensors, *, kind: str, parents: Sequence[str]) -> str:
+def put_tensors(conn, store, gateway, tensors, *, kind: str, parents: Sequence[str], scan: bool = True) -> str:
+    """Store and label a tensor file. `scan=False` is for a file that never leaves this machine (an evaluation
+    candidate): it stays unscanned, and the transfer layer refuses every unscanned artifact, so it cannot be sent
+    until `labels.scan` has passed it. Everything that is sent to a worker or a mirror keeps the default."""
     data, _salt = tensorfile.encode_clean(tensors, blocked_by(gateway))
     h = record_public(conn, store, data, kind=kind, parents=parents)
-    scan(conn, store, gateway, h)
+    if scan:
+        _scan(conn, store, gateway, h)
     return h
 
 

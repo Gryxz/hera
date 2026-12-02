@@ -125,3 +125,25 @@ late_backup        428640    249797     1        0
 - **Backlog:** the recorded backlog Q_i uses planned times (benchmark), never live load.
 - **Placeholder constants:** the backend rank table, priors, D, margin and tick are placeholders. Different
   values change the numbers above.
+
+## DACP training rounds (SIMULATED)
+
+`python -m hera.dacp.sim --scenario NAME` (also `python -m hera.dhca.sim --scenario NAME` for a name that starts
+with `dacp-`) runs 30 rounds of the toy objective of `dacp/trainer/fake_backend.py` through the real DACP code:
+seeds, the round state machine, screening, the probe, the spot check, clipping and aggregation, the round gate and
+the final gate. **Every number is SIMULATED**, from invented workers on an invented loss; nothing is measured, no
+network, store, sandbox or clock is involved, and the result is byte-identical on every platform.
+Three workers, three slots, 1000 simulated ms per round, probe loss in millionths (start 321,816):
+
+| Scenario | What happens (SIMULATED) |
+|---|---|
+| `dacp-honest` | one round rolled back (round 2), final loss 0, final gate `promote` |
+| `dacp-corrupt` | sign-flipped x10 worker rejected by the probe in rounds 1, 2, 3, 5, 6, final loss 2, `promote` |
+| `dacp-mixed` | nan caught by `finite`, replays by `receipt`, label flips by `probe` or `canary`; final loss 0 |
+| `dacp-lazy` | a zero delta passes the probe, so only the spot check (every slot, every round) rejects it: `spot` in all 30 |
+| `dacp-churn` | a sleeping or vanishing worker reopens or drops its slot; no round abandoned |
+| `dacp-calibration` | as corrupt with `enforce = false`: rejections are logged as `would`, the clipped poison cancels the honest updates, the loss stays at 321,816 |
+
+Limits: the spot check of scenarios other than `dacp-lazy` is left out by default (the keyed draw is a test flag);
+every honest worker computes the same delta because the toy ignores the examples; the restart rule (zero momentum
+after a rolled-back round) is needed: without it 29 of 30 honest rounds roll back.

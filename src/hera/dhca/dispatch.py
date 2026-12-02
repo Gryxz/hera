@@ -947,9 +947,11 @@ class Dispatcher:
         if any(o.size < 0 or o.size > MAX_RESULT_OBJECT_BYTES for o in reply.outputs) \
                 or sum(sizes.values()) > MAX_RESULT_TOTAL_BYTES:
             return "mismatch"
-        if run.spec.workload == "train" and not _sizes_expected([o.size for o in reply.outputs[3:]],
-                                                                run.job.expect_sizes):
-            return "mismatch"                             # the train outputs are sized before any download
+        if run.spec.workload == "train" and (len(reply.outputs) < 3 or not _sizes_expected(
+                [o.size for o in reply.outputs[3:]], run.job.expect_sizes)):
+            # a train result always lists record, stdout, stderr first (equal hashes are listed twice), so
+            # the outputs after them are sized before any download and can never start one place early
+            return "mismatch"
         allowed = self._allowed(wid, reported=[reply])
         tree = reply.output_manifest_hash
         if tree not in sizes:                             # the record's tree is fetched and verified too

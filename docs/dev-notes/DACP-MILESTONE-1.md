@@ -161,6 +161,9 @@ CUDA under bwrap on WSL2.
    no round lease.
 5. Order with SANDBOX-1: T14 depends on the SANDBOX-1 fix. If that fix adds `(deny mach-lookup)` or `(deny iokit*)`
    lines, the GPU allows must be emitted after them (last match wins, `sandbox.py:166-167`).
+   (Architect note, 2026-12-02: T14 is split. This point binds T14b, the Seatbelt half. T14a adds only the bwrap
+   half, `gpu="wsl-cuda"`, and leaves the Seatbelt profile byte-identical, so it does not wait for SANDBOX-1.
+   Until T14b lands, `"metal"` is not a value `sandbox.run` accepts.)
 
 **Unverified, to be measured by the opt-in live-device checks:** the two Seatbelt rules on an M1 Pro (fallback class
 `IOGPUDeviceUserClient` named by the research report); whether `(deny ipc-posix-shm*)` (`sandbox.py:187`) breaks MLX;
@@ -362,7 +365,7 @@ Hooks in existing modules (each is one ticket; nothing else outside `dacp/` chan
 | `dhca/protocol.py` | Public aliases of the codec building blocks (names only); `mode` enum gains `mirror` | T02, T16 |
 | `interfaces.py` | `TrainerBackend` Protocol | T12 |
 | `inference/__init__.py` | Workload `train` in the job spec | T13 |
-| `sandbox.py` | `gpu=` argument | T14 |
+| `sandbox.py` | `gpu=` argument | T14a (bwrap, `wsl-cuda`), T14b (Seatbelt, `metal`, after SANDBOX-1) |
 | `worker/runtime.py`, `worker/server.py` | `train` plan with fixed argv, GPU option, model directory, listed outputs, yield flag | T15 |
 | `worker/server.py`, `dhca/scheduler.py:113` | `mirror` mode | T16 |
 | `dhca/dispatch.py` | `Job.pin_worker` and `Job.expect_sizes`; `start` / `advance` split of `run_job`; `train` specs; output size check before download; `censor(run)` | T17 |
@@ -448,6 +451,19 @@ string, no float.** Reals are scaled integers (`_e6` = millionths, `_milli` = th
 reserved keys `kind` and `v` (`RECORD_VERSION = 1`); `decode` refuses anything that does not re-encode byte for byte.
 Every coordinator-written record has `salt` (integer 0 to 4095).
 
+**Field-name rule (architect answer, 2026-12-02).** No field name of any record, at any nesting depth, may contain
+`password`, `passwd`, `secret`, `token`, `api_key`, `apikey` or `api-key`, in any letter case. These are the key
+words of the gateway's secret scanner (`privacy/scanners/secrets.py`, rule `secret:generic_assignment`): a JSON key
+containing one of them, followed by a value of 8 or more characters (a 64-hex hash, a list of ids, a long number),
+is read as an assigned secret. The finding is restricted, the artifact can then never be sent, and a salt cannot
+help because the key name is the cause. The scanner is not changed (DR6, option (a): nothing in `privacy/` is
+touched); the records are named around it. `records.register` refuses a class that breaks the rule, and
+`tests/test_dacp_labels.py` fails if the scanner's key-word list and `records.CREDENTIAL_WORDS` ever differ.
+This is why the manifest says `train_set` and `label_ids`, the receipt `tok_count`, and the preflight `tok_per_s`
+and `vocab_probe` (first drafts: `tokens_train`, `label_tokens`, `tokens`, `tokens_per_s`, `tokenizer_probe`).
+File names (`out/tokens.tok`, `shard.tok`) and the entry name `tokenize` are not JSON keys followed by `:` and do
+not trip the rule (tested). `RECORD_VERSION` stays 1: no record of the first drafts was ever stored outside a test.
+
 Columns below: C = content-addressed (the record is an artifact named by its SHA-256); "Fence" = what stops replay.
 
 | Record `kind` | Cap | Writer | C | Expiry | Fence |
@@ -474,11 +490,11 @@ the content hash recorded in SQLite at acceptance. A mirror store holds only wha
 | `created_ms` | int | wall clock, audit only |
 | `seed` | NONCE (64 hex) | public job seed |
 | `base_model` | ARTIFACT_HASH | tree manifest of the fp16 model directory |
-| `tokens_train`, `eval_sets`, `heldout_list` | ARTIFACT_HASH | `HTK1` train file; `HTK1` file with sets `probe`, `canary`, `regress`, `heldout`; `hera-heldout/1` list |
+| `train_set`, `eval_sets`, `heldout_list` | ARTIFACT_HASH | `HTK1` train file; `HTK1` file with sets `probe`, `canary`, `regress`, `heldout`; `hera-heldout/1` list |
 | `a_file`, `genesis_state` | ARTIFACT_HASH | `HDT1` files |
 | `rank` (1..64), `scale_milli`, `targets` (list of enum `q_proj k_proj v_proj o_proj gate_proj up_proj down_proj`, ≤ 7), `layer_from`, `layer_to`, `n_tensors`, `n_params` | int / enum | adapter shape; `n_params` is the float count of `B` |
 | `compute_dtype` | enum `fp16 fp32 bf16` | |
-| `label_tokens` | list of int, 2..64 | one token id per class |
+| `label_ids` | list of int, 2..64 | one token id per class |
 | `inner_opt` | enum `adamw` | |
 | `lr_e9`, `wd_e9`, `beta1_e6`, `beta2_e6`, `eps_e12`, `warmup_steps`, `batch`, `seq_cap`, `steps_h`, `min_steps` | int | inner loop; `min_steps` is the least a yielded slot may deliver |
 | `outer_opt` | enum `nesterov sgd` | |
@@ -495,11 +511,11 @@ the content hash recorded in SQLite at acceptance. A mirror store holds only wha
 `shard_examples` (int); `salt`.
 
 **`dacp/receipt`**: `job`, `round_spec`, `state`, `delta` (ARTIFACT_HASH); `round`, `slot`, `steps_done`, `examples`,
-`tokens`, `loss_first_e6`, `loss_last_e6`, `wall_ms`, `peak_mem_mb` (int); `backend` (enum `mlx torch-cuda torch-cpu
+`tok_count`, `loss_first_e6`, `loss_last_e6`, `wall_ms`, `peak_mem_mb` (int); `backend` (enum `mlx torch-cuda torch-cpu
 fake`); `compute_dtype`; `trainer_version` (VERSION); `yielded` (bool).
 
 **`dacp/preflight`**: `base_model` (ARTIFACT_HASH); `backend`; `compute_dtype`; `device_ok` (bool); `mem_total_mb`,
-`mem_free_mb`, `model_load_ms`, `steps_per_ks`, `tokens_per_s`, `peak_mem_mb` (int); `tokenizer_probe` (SHA256 of the
+`mem_free_mb`, `model_load_ms`, `steps_per_ks`, `tok_per_s`, `peak_mem_mb` (int); `vocab_probe` (SHA256 of the
 token ids of a fixed probe text).
 
 **`dacp/eval`**: `job`; `n_candidates` (1..9); `sets` (list of enum `probe canary regress heldout`); `salt`.
@@ -555,7 +571,7 @@ ARTIFACT_HASH; absent only at genesis); `round`, `lineage`, `steps_total`, `wire
 `b"HTK1"`, u32 header length, canonical JSON header `{"salt":N,"sets":[[name,count],...]}` (set names from the closed
 list `train probe canary regress heldout`, in that order when present), then for every example, set by set, in
 ascending id: `u32 id`, `u16 label`, `u16 n`, then `n` × `u32` token ids (the prompt). The supervised target is the
-single next token `label_tokens[label]`. Sequence cap 4096. Canary examples carry a deliberately wrong label.
+single next token `label_ids[label]`. Sequence cap 4096. Canary examples carry a deliberately wrong label.
 
 ### 4.6 The `train` job spec, input tree and output tree
 
@@ -587,6 +603,14 @@ The worker lists `out/delta.hdt`, `out/receipt.json`, `out/preflight.json`, `out
 `out/tokens.tok` in the `ResultReply` when they exist (today only the record, stdout and stderr are listed, `worker/server.py:517-520`, so a
 delta could not be pulled). The base model is never in a tree: it is named by hash and read from the worker's model
 directory.
+
+**Order of the listed outputs (architect answer, 2026-12-02).** For a `train` job the `ResultReply` lists exactly:
+the output record, stdout, stderr, in that order and always all three, even when two of them have the same hash
+(two empty streams); then the files above that exist, in the order written above, each listed even if its hash
+equals an earlier entry. The coordinator relies on the positions: `Job.expect_sizes` describes `outputs[3:]`, and
+a `train` reply with fewer than three outputs is a mismatch before any download (`dispatch._verify`). A `command`
+job is listed as today (duplicates among record, stdout and stderr dropped); nothing reads positions past the
+record for it.
 
 ### 4.7 Round state machine
 
@@ -689,11 +713,21 @@ round_deadline_ms` (today's 30 minutes, `dhca/leases.py:39`, is a default, passe
 reject with `canary` if `canary_loss_i < canary_loss_head − canary_tol`; else ok.
 
 `spot_verdict(delta_worker, delta_evaluator, manifest)`: relative L2 = `‖a − b‖₂ / max(‖b‖₂, 10⁻¹²)`; reject with
-`spot` if above `spot_rel_l2_e6 / 10⁶`.
+`spot` if above `spot_rel_l2_e6 / 10⁶`. It fails closed: deltas that cannot be compared (different layouts, a
+non-finite value, a difference that overflows float32, a ratio of 2⁶² millionths or more) are a `spot` mismatch
+reported as `rel_l2_e6 = 2⁶²`; the function never raises.
 
-`gate.round_gate(score_new, score_head, drift, manifest)`: fail with `probe` if `probe_loss_new > probe_loss_head +
-round_tol`; `canary` as above; `regress` if `regress_loss_new > regress_loss_genesis + regress_tol`; `drift` if
-`‖B_new‖₂ > drift_cap`.
+`gate.round_gate(score_new, score_head, genesis_regress_e6, b_norm_e6, manifest)`: fail with `probe` if
+`probe_loss_new > probe_loss_head + round_tol_e6`; with `canary` if `canary_loss_new < canary_loss_head −
+canary_tol_e6`; with `regress` if `regress_loss_new > regress_loss_genesis + regress_tol_e6`; with `drift` if
+`‖B_new‖₂ × 10⁶ > drift_cap_e6`; first failure wins, in that order.
+
+Which tolerance is used where (architect answer, 2026-12-02): `probe_tol_e6` only in `probe_verdict` (one delta
+against the head); `round_tol_e6` only in `round_gate` (the aggregate against the head); `canary_tol_e6` in both,
+because the canary asks the same question of a single delta and of the aggregate ("did this fit the wrong
+labels?") and one calibrated number answers it. The caps of `screen` and the spot tolerance are compared exactly
+(as fractions against `x_e6 / 10⁶`), never after rounding; the reported `norm_e6` and `rel_l2_e6` are rounded and
+are for the log only. A `screen` that fails on `norm_cap` or `receipt` still reports `norm_e6`.
 
 `gate.final_gate(pass_new, pass_base, heldout_ids, thresholds)`: builds two `promotion.Evidence` values (verdict
 `PASS` or `FAIL` per item id, lineage and finished true, the same `heldout_hash`) and returns
@@ -745,6 +779,34 @@ well under a second per round (measured here). Wall-clock share is an acceptance
 - **Worker disk.** A worker's store is never collected (appendix A, F2). M1 documents a manual cleanup command for
   the worker's `store_root` between jobs.
 
+### 6.1a Scan cost and the base weights (architect answer, 2026-12-02)
+
+Measured by `hera bench` (branch `ux`, `1e8d0cd`, in a Linux container, not on the owner's machines): the privacy
+scanners pass about 0.2 MB/s (16 MiB in about 80 s); SHA-256 about 2 GB/s. Every artifact is scanned whole before
+its first transfer (`dhca/transfer.py`), and an unscanned artifact is refused by the transfer layer.
+
+- **The base weights never pass the gateway in M1.** A 1 GB fp16 model would take over 80 minutes to scan at that
+  rate, and a single false finding on raw weight bytes would block it for good (DR6; `docs/DHCA-v2.md` open item
+  17). The owner installs the model on each machine with `hera dacp model import` (T28), which hashes it locally;
+  the job names it by tree hash only; a worker without that tree refuses the job (`unsupported`, T15); a mirror
+  never receives it (DR1). The coordinator never puts the base model tree or a member of it in `Job.uploads`
+  (T22, tested). Rejected: letting a worker download the model itself (a worker has no outbound network, and any
+  fetch outside the gateway breaks README rule 3); a scan exemption or a lighter scan for raw binary (a change to
+  `privacy/` policy, which needs its own decision record and the owner's approval; not proposed for M1).
+- **Per-round scanning is paid only for what is sent.** Sent each round: the state (one file for all slots), the
+  shard and records to workers; state, momentum, bundle and records to mirrors. For a 0.5B model at rank 8 (2.75 MB
+  per tensor file) that is roughly 14 s per file at the measured rate: state 14 s, plus momentum 14 s and a
+  three-delta bundle 41 s when the job has a mirror. Files that never leave the coordinator are stored
+  **unscanned** (`labels.put_tensors(..., scan=False)`: evaluation candidates; the evaluator's own delta and
+  downloaded worker outputs were never scanned at rest). Default-deny is unchanged: an unscanned artifact cannot
+  be sent, and anything that later needs sending is scanned first.
+- **It is measured, not assumed.** `metrics` reports `scan_wall_ms` per round next to `verify_wall_ms` (T25), and
+  T35's report shows scan time as a share of training time on the owner's machines.
+- **Rust.** On these numbers the scanner is the first candidate for RS-T02 (four orders of magnitude slower than
+  hashing, and on the path of every transfer). It is in the privacy path, so a port or an optimisation needs its
+  own decision record, the owner's approval, and a differential test that the new code returns byte-identical
+  findings on the scanner corpus. DACP M1 does not depend on it.
+
 ### 6.2 Schema v15 (`store/db.py`, new migration step; v14 untouched)
 
 | Table | Key columns | Notes |
@@ -772,7 +834,7 @@ Column notes (architect answers, 2026-12-01):
 ### 6.3 Experiment-ledger records
 
 One `diloco` experiment per job (`experiments.store.create(kind="diloco", target="adapter:<name>",
-config_hash=<manifest>, base_model_hash=<base model tree>, dataset_hash=<tokens_train>, heldout_hash=<heldout list>,
+config_hash=<manifest>, base_model_hash=<base model tree>, dataset_hash=<train_set>, heldout_hash=<heldout list>,
 code_commit=...)`; the kind and the `train-shard` role already exist, `store/db.py:244`, `302`).
 
 | When | Ledger call |
@@ -804,6 +866,13 @@ It does not agree with anyone; it decides for itself (DR1). `checkpoints.verify_
    when the record says `momentum_reset`), and require the resulting bytes to hash to `state` and `momentum`;
 5. evaluate the head with this coordinator's own evaluator; it must pass `gate.round_gate` against the genesis state.
    If it fails, try the predecessor, and so on.
+The first round whose recompute (step 4) fails ends the usable chain: that round and every later one are never
+offered to step 5, whatever they contain (a later round was built on bytes this coordinator could not reproduce).
+Step 5 then asks the evaluator newest first inside that trusted prefix, genesis included. `verify_chain` returns
+the adopted hash (or none) and the number of rounds in the trusted prefix; that number goes into
+`dacp/handover.verified_rounds`. `recompute` and `verify_chain` read the store only through `get` (which re-hashes),
+so an in-memory store works (T30).
+
 The newest checkpoint that passes is marked `verified = 1`, and the canonical-head rule of DR1 applies over verified
 rows only. Step 4 proves the arithmetic, not that A's accept decisions were right; step 5 is the independent check of
 the result.
@@ -821,7 +890,7 @@ the result.
 | `gpu_temp_c` | `nvidia-smi` | WSL2 may return N/A (research report, 2026-12-01) |
 
 Free GPU memory and training throughput **as seen inside the sandbox** come from the preflight record
-(`mem_free_mb`, `steps_per_ks`, `tokens_per_s`), not from the probe: the probe runs outside the sandbox and cannot say
+(`mem_free_mb`, `steps_per_ks`, `tok_per_s`), not from the probe: the probe runs outside the sandbox and cannot say
 whether the GPU is reachable inside it. `ProbeReply` is unchanged (the worker's probe still reports `cpu` only,
 `worker/server.py:327`); DACP eligibility uses the preflight.
 
@@ -888,7 +957,9 @@ M1, M6 (state hash) and M10 (refusal) are proven in CI. The rest need the owner'
 
 1. **Honest Mac-versus-CUDA divergence is unknown** (DR7). It decides whether spot checks can cross backends.
 2. **GPU inside the sandbox is untested on both machines** (DR3). If it fails on WSL2, M1 has no CUDA worker until a
-   narrower rule is found on the device.
+   narrower rule is found on the device. The Mac half (T14b) waits for the SANDBOX-1 fix, which can only be made and
+   checked on a real Mac; everything provable in CI (the fake backend through the whole coordinator, T15 to T30) is
+   built on T14a and does not wait for it.
 3. **FFA-LoRA + stateless workers + H = 50 may train poorly** (DR4). M3 detects it; the fallbacks are a larger H and
    keeping inner optimiser state on the worker.
 4. **Open bugs under DACP's feet.** Must be fixed before the tickets that name them: DHCA-1 (an `unknown_job` reply
@@ -896,11 +967,16 @@ M1, M6 (state hash) and M10 (refusal) are proven in CI. The rest need the owner'
    crash leaves a worker `at_max_concurrent` forever, which would stall every later round), SANDBOX-1 (interacts with
    DR3), SANDBOX-2 (limit overflow), ARTIFACTS-1 to 3 (gc), ARTIFACTS-5 (unchecked path length in a received tree).
 5. **Scanner false findings on hashes** (appendix A, F1): mitigated by salts for DACP artifacts; a base-model tree
-   with a dirty member hash cannot be uploaded and needs a manual install.
+   with a dirty member hash cannot be uploaded and needs a manual install. A second, deterministic form (a field
+   name the secret scanner reads as a credential key) is closed by the field-name rule of section 4.2.
 6. **Evaluation cost on a 16 GB Mac** that also hosts the owner's 9B inference server: training or evaluating above
    1.5B is impossible while it is loaded (research report, 2026-12-01). The run needs that server stopped by the owner
    (never by HERA).
-7. **Canary and tolerance design is new.** Calibration may show the canary does not separate at n = 2.
+7. **Canary and tolerance design is new.** Calibration may show the canary does not separate at n = 2. Seen in the
+   toy objective (architect, 2026-12-02): an honest delta that corrects a momentum overshoot *lowers* the canary
+   loss (by up to 7,897 millionths where the canary loss is about 1,287,000), so a canary tolerance set too tight
+   rejects every honest delta and the job stalls. The toy's tolerance is 50,000 for that reason. Whether real
+   wrong-label canaries show the same effect near convergence is what the calibration run (T35) must record.
 8. **A mirror must be reachable from A's LAN**, which for member B means the same LAN or an overlay on B's Windows
    host (D2). Off-LAN mirrors are unverified.
 9. **Worker disk growth** (appendix A, F2).
