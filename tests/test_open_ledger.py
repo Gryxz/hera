@@ -17,7 +17,6 @@ def _midnight(now):
     return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LEDGER-1: a reservation made before midnight/month start is not counted in the new window's caps, so concurrent calls overshoot per-day/per-month")
 def test_call_in_flight_across_midnight_counts_against_the_new_day(tmp_path):
     conn = db.connect(tmp_path / "s.db")
     led = Ledger(conn, Budget(per_task_usd=100, per_day_usd=1.0, per_month_usd=1000), PRICES)
