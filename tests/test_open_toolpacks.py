@@ -23,8 +23,6 @@ def _cmd_pack(description="Lint files.", usage="Pass file paths.", readable_path
 
 
 # TOOLPACKS-1 ------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-1: parse_pack lets RecursionError escape on a "
-                                       "deeply nested TOML array (hera tool import crashes instead of exit 2)")
 def test_deeply_nested_toml_is_a_valueerror_not_a_recursionerror():
     data = b"name = " + b"[" * 5000 + b"]" * 5000 + b"\n"
     assert len(data) <= P.MAX_FILE_BYTES
@@ -32,8 +30,6 @@ def test_deeply_nested_toml_is_a_valueerror_not_a_recursionerror():
         P.parse_pack(data)
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-1: hera tool import FILE crashes with "
-                                       "RecursionError on a deeply nested TOML pack file")
 def test_cli_tool_import_of_deeply_nested_pack_exits_2(hera_home, tmp_path, capsys):
     assert cli.main(["init"]) == 0
     f = tmp_path / "deep.toml"

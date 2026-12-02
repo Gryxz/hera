@@ -362,7 +362,7 @@ def parse_pack(data: bytes) -> ToolPack:
         raw = tomllib.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
         raise ValueError("file: not valid UTF-8") from None
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, RecursionError):
         raise ValueError("file: not valid TOML") from None
     return from_mapping(raw)
 
