@@ -1205,7 +1205,7 @@ def _report(a) -> int:
     if a.since:
         try:
             since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
-        except ValueError:
+        except (ValueError, OverflowError):
             print("error: --since must be a date like 2026-11-01", file=sys.stderr)
             return 2
     conn = _open_db()

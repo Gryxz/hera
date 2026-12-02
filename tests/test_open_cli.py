@@ -14,7 +14,6 @@ def _init_home(text: str):
     return home
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-1: hera report --since 0001-01-01 raises OverflowError from time.mktime (only ValueError is caught)")
 def test_report_since_out_of_range_date_is_a_clean_error(hera_home, capsys):
     # time.mktime raises OverflowError (not ValueError) for year 1, which escapes the handler
     rc = cli.main(["report", "--since", "0001-01-01"])
