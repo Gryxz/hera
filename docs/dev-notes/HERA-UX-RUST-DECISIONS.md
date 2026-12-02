@@ -78,7 +78,7 @@ looks worse, and still leaves Windows out).
 the legacy console may not). Whether polling every 2 seconds is noticeable beside a long `hera run` (WAL readers do
 not block the writer; not measured).
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ---
 
@@ -110,7 +110,7 @@ version, and proof that no model output is rendered unescaped.
 handling of a CSP meta tag on `file://` pages (the page is safe without it, because it has no script and no external
 reference; the tag is a second line).
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ---
 
@@ -152,7 +152,7 @@ those numbers. If aggregation is ever accelerated, its vectors must include the 
 multiply and an add (it should not without fast-math flags; a vector test would catch it). Wheel builds for the
 members' exact OS versions.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ---
 
