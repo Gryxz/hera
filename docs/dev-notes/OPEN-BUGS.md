@@ -16,13 +16,11 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-**Needs a design decision** (ask the user before fixing):
-- `DATASET-1` (tests/test_hunt7_dataset.py)
+**Owner-approved work pending**
 - `PROMO-1` (tests/test_hunt8_promotion.py)
 
 | ID | Where | Bug | Test |
 |---|---|---|---|
-| DATASET-1 | dataset.py `_repo_class` | Real runs never write `repo_policy`, so `hera dataset build` exports nothing. Decide whether to use the class at run time or the stricter of then and now. | tests/test_hunt7_dataset.py |
 | PROMO-1 | experiments/promotion.py `_rate` | Open `ORACLE_DISPUTED` verdicts count as failures in the rollback rate. Is that intended? | tests/test_hunt8_promotion.py |
 
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
@@ -55,6 +53,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 
 | ID | Commit | Summary |
 |---|---|---|
+| DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | SCANNERS-5 | Fix SCANNERS-5: card number followed by expiry/CVV is now matched by digit-group windows | src/hera/privacy/scanners/pii.py:68 _CARD / _has_card |
 | ARTIFACTS-3 | Fix ARTIFACTS-3: refuse trees with a manifest over the limit at put time; gc fails closed on an oversize manifest | src/hera/artifacts/manifest.py:139 put_tree / src/hera/artifacts/gc.py:65 _members |
 | DECIDE-1 | Fix DECIDE-1: parse interpreter options with values (--check-hash-based-pycs, clustered -uX) so the runtime is found | src/hera/modelpolicy.py:666 _python_target (used by _program / check_command / raw_runtime / escape_hatch) |
@@ -117,4 +116,4 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 ## Left open (not fixed in this pass)
 
 - SANDBOX-1, SANDBOX-3, SANDBOX-4, TOOLPACKS-3: left for owner/Mac (macOS-only or non-root run needed).
-- DATASET-1, PROMO-1: owner approved 2026-12-02 (DATASET-1: stricter of run-time and current class, write repo_policy at run time; PROMO-1: open disputes excluded from the rollback rate, promotion and rollback blocked while one is open). Recipes not yet applied (out of budget).
+- DATASET-1 and PROMO-1 approved 2026-12-02. PROMO-1 remains pending.

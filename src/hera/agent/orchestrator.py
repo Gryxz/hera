@@ -56,7 +56,7 @@ from ..oracle.summary import MAX_DECIDER_CHARS, MAX_NOTE_CHARS, _line
 from ..oracle.verify import render_feedback, run_baseline, verify
 from ..privacy.gate import permitted_destinations
 from ..privacy.labels import content_hash, derive, label_builtin, label_bytes
-from ..privacy.policy import Policy
+from ..privacy.policy import Policy, record_repo_class
 from ..store import db as _db
 from ..providers.base import BaseProvider, Message, ProviderBlocked, ProviderError, estimate_usd
 from ..report import HUMAN_JUDGEMENT
@@ -1104,6 +1104,7 @@ class _Run:
         if not row["objective"] or not row["repo_id"]:
             self.conn.execute("UPDATE tasks SET objective=?, repo_id=? WHERE id=?",
                               (s.objective, row["repo_id"] or s.repo_id, s.task_id))
+        record_repo_class(self.conn, s.repo_id, self.policy.repo_class(s.repo_id))
         events = load_events(self.conn, s.task_id)
         self._settle_arm(events)
         self._settle_tools(events)

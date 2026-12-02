@@ -18,11 +18,12 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
   - If it specifies escalation, update the tests.
   - If it specifies stopping with PROVIDER_ERROR, change the fix.
   - If it is silent, mark this `[?]` and ask the owner, because it touches paid escalation.
-- [x] A2 Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
-  The real Bubblewrap GPU check skipped, and root-only SANDBOX-3 did not reproduce as an unexpected failure.
+- [x] A2 (670f402) Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
+  The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
-- [ ] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+- [x] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+  Finished runs now have a repository class available when recording trajectories locally.
 - [ ] B2 PROMO-1: leave open disputes out of the rollback rate, and block promotion and rollback while one is open.
 - [ ] B3 `python -m hera.cli` dies with NameError, because the `__main__` guard sits mid-file. Move it to the end and
   add a test.

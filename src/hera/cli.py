@@ -1682,6 +1682,7 @@ def _dataset(a) -> int:
     from .artifacts import index, manifest
     from .artifacts.store import ArtifactNotFound, LocalArtifactStore
     from .experiments import store as xstore
+    from .privacy.policy import load_policy, record_repo_class
     from .types import RepoClass
     if not paths.db_path().exists():
         print("not initialised; run `hera init`", file=sys.stderr)
@@ -1695,9 +1696,24 @@ def _dataset(a) -> int:
             try:
                 if not xstore._is_hex(a.commit, (40, 64)):
                     raise ValueError("--commit must be 40 or 64 lower-case hex characters")
-                res = dsmod.export_dataset(conn, store, allow_classes=allow, heldout_fraction=fraction,
-                                           include_in_process_only=a.include_in_process_only,
-                                           code_commit=a.commit)
+                dsmod._check_fraction(fraction)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            try:
+                policy = load_policy(paths.policy_dir() / "policy.toml")
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                print(f"error loading policy: {exc}", file=sys.stderr)
+                return 2
+            try:
+                with conn:
+                    # Prevent a concurrent run from adding rows between reclassification and export.
+                    conn.execute("BEGIN IMMEDIATE")
+                    for (repo_id,) in conn.execute("SELECT repo_id FROM repo_policy").fetchall():
+                        record_repo_class(conn, repo_id, policy.repo_class(repo_id))
+                    res = dsmod.export_dataset(conn, store, allow_classes=allow, heldout_fraction=fraction,
+                                               include_in_process_only=a.include_in_process_only,
+                                               code_commit=a.commit)
                 members = {e["path"]: e["sha256"] for e in manifest.load_tree(store, res.dataset_hash)}
                 meta = json.loads(store.get(members[dsmod.MANIFEST_FILE]))
                 cfg = store.put(dsmod.canonical(meta["filters"]))
