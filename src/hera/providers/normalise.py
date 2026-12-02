@@ -57,7 +57,11 @@ def _num(v):
     if isinstance(v, str) and v.strip().isdigit():
         s = v.strip()
         return _MAX_COUNT if len(s) > 16 else min(int(s), _MAX_COUNT)
-    if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0:
+    if isinstance(v, int):                       # never through float: a huge int overflows isfinite
+        if v < 0:
+            raise ValueError
+        return min(v, _MAX_COUNT)
+    if isinstance(v, float) and math.isfinite(v) and v >= 0:
         return min(int(v), _MAX_COUNT)
     raise ValueError
 
