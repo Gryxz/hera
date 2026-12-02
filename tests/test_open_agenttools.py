@@ -29,8 +29,6 @@ def _t(tb, name, **a):
     return tb.execute(ToolCall("c", name, a), artefact_id="r-" + name).data.decode()
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG AGENTTOOLS-1: read_file cuts the body by bytes after U+FFFD "
-                   "widening but still says 'continue with start_line' past lines it never showed")
 def test_read_file_never_skips_lines_of_non_utf8_text(conn, toy):
     tb, root = _tb(conn, toy, "ag1")
     (root / "latin.txt").write_bytes(b"".join(b"L%03d " % i + b"\xff" * 100 + b"\n" for i in range(1, 301)))
