@@ -21,7 +21,8 @@
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
 | T21 | done | d18d023 | `coordinator.create_job` validates public inputs, records the scanned manifest and pins the genesis checkpoint in one transaction | The owner confirmed `created_ms` is required in `params` on 2026-12-02. |
 | T15 | done in fake-backed tests | 3cc6b8f | Worker accepts locally enabled trainer jobs and preserves positional results | The launcher uses Python isolated mode so the input tree and ambient Python settings cannot override trainer imports. Live sandboxed preflight remains unverified. |
-| T20 | done in fake-backed tests | C03 | Local evaluation, bounded output reads and slot recomputation | The fake backend produced the same delta as the worker. This runner has no working Bubblewrap. |
+| T20 | done in fake-backed tests | 682eb19 | Local evaluation, bounded output reads and slot recomputation | The fake backend produced the same delta as the worker. This runner has no working Bubblewrap. |
+| T22 | done in fake-backed tests | C04 | Pinned training leases, seeded shards, deadlines and public transfer checks | HTK1 requires increasing IDs. Shard-local IDs preserve the seeded example order. Base weights and raw worker outputs stay out of uploads. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 

@@ -98,7 +98,7 @@ class FakeClock:
         time.sleep(0.003)
 
 
-def service(tmp_path, wid):
+def service(tmp_path, wid, **settings):
     """An in-process worker program (request handler) that claims a sandbox it does not use. The fake
     clock paces itself to its running jobs (`FakeClock.sleep`)."""
     store = LocalArtifactStore(tmp_path / f"{wid}-store")
@@ -109,7 +109,7 @@ def service(tmp_path, wid):
         return dataclasses.replace(WS.local_probe(wid, "bwrap", sandbox_ok=True), total_ram_bytes=16 * 2 ** 30,
                                    free_ram_bytes_at_probe=8 * 2 ** 30)
     svc = WS.WorkerService(worker_id=wid, store=store, runtime=rt, slot=slot, max_wall_s=600,
-                           max_blob_bytes=2 ** 30, probe=probe)
+                           max_blob_bytes=2 ** 30, probe=probe, **settings)
     _SERVICES.add(svc)
     return svc
 
@@ -163,7 +163,7 @@ class Coord:
     def __init__(self, conn, certs, tmp_path, connector, *, workers=("pc-1",)):
         self.conn, self.tmp = conn, tmp_path
         self.store = LocalArtifactStore(tmp_path / "coordinator-store")
-        urls = {"pc-1": URL, "pc-2": URL2}
+        urls = {w: f"https://{w}.lan.invented:8443/v1/dhca" for w in workers} | {"pc-1": URL, "pc-2": URL2}
         self.gw = Gateway(conn, LabelStore(conn), GrantStore(conn),
                           {w: Destination(w, urls[w], worker=endpoint(certs)) for w in workers},
                           scanners=default_scanners(), blocking=BLOCKING, resolver=lambda h, p: [LAN],
