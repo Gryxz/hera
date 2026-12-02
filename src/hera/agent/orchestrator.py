@@ -1187,6 +1187,9 @@ class _Run:
         return bool(notes) and notes[-1] == SUMMARY_OVERRIDE
 
     def continue_(self, max_usd: float | None) -> TaskOutcome:
+        if max_usd is not None and (isinstance(max_usd, bool) or not isinstance(max_usd, (int, float))
+                                    or not math.isfinite(max_usd) or max_usd <= 0):
+            raise ContinueRefused("max_usd must be a finite amount above 0")
         s = self.spec
         events = load_events(self.conn, s.task_id)
         if not events:

@@ -1,7 +1,7 @@
 import time
 import pytest
 
-from hera.agent.orchestrator import TaskConfigError, _append, continue_task, load_events
+from hera.agent.orchestrator import ContinueRefused, TaskConfigError, _append, continue_task, load_events
 from hera.config import Budget
 from hera.ledger import Ledger
 from scripted_llm import step
@@ -10,8 +10,7 @@ from test_orchestrator import GOOD, OBJECTIVE, rig  # noqa: F401
 BIG = step("", ("list_files", {}), usage=(10000, 2000))
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORCH-1: resumed continuation skips max_usd validation (orchestrator.continue_)")
-@pytest.mark.parametrize("bad", [0.0])
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
 def test_resumed_continuation_validates_max_usd(rig, conn, monkeypatch, bad):
     rig.budget = Budget(per_task_usd=0.1, per_day_usd=100, per_month_usd=1000)
     default = rig.add("default", "openai", [BIG, BIG])
@@ -26,12 +25,9 @@ def test_resumed_continuation_validates_max_usd(rig, conn, monkeypatch, bad):
         seen.append(self.budget.per_task_usd)
         return orig(self, **kw)
     monkeypatch.setattr(Ledger, "check", spy)
-    try:
+    with pytest.raises(ContinueRefused):
         continue_task(conn, "toy", spec=rig.spec(), providers=rig.providers, policy=rig.policy, max_usd=bad)
-    except Exception:
-        pass
-    # an invalid cap must be refused, never installed as the per-task cap
-    assert seen, "no ledger check ran"
+    # an invalid cap is refused before anything runs, and is never installed as the per-task cap
     assert not any(x != x or x <= 0 for x in seen), seen
 
 
