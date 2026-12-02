@@ -1,0 +1,13 @@
+# Owner decisions, 2026-12-02 (evening session)
+
+Decisions taken in the Claude Code session that continued the Rust bundle. Each line says what was decided, and
+what it changes. Later sessions treat these as settled unless an owner reopens one.
+
+| Id | Decision | Effect |
+|---|---|---|
+| D-PROXY | Sends that `HERA_HTTPS_PROXY` applies to use the Python transport in `auto` mode, shown as `transport: python` in the transmission row and in `hera doctor`. In `rust` mode they are refused with an error naming the fix (`HERA_GATEWAY=auto` or `python`). Proxy support in the Rust child is phase-2 ticket R10. | DR-RUST-2 sections 4.3, 4.5, 9 (R10). |
+| D-REDIRECT | Match Python on 3xx: never follow a redirect, never act on `Location`, return the status, headers and body, and keep the response going through the scanners and the transmission log. | DR-RUST-2 section 4.7 (dated amendment) and section 12. |
+| D-SIGN | DR-RUST-2 is signed by both owners: Connor's order, Isa approves. Amendment A1 (pipe messages `resolve`, `open`, `close`, finer failure codes; section 12) is confirmed. | DR-RUST-2 section 1 and section 10 item 1. R3 and R4 may merge after review. |
+| D-BRANCHES | Keep the three work streams separate for now: Codex's DACP stream (`origin/integration`, `loop/20261202`) and this Rust stream are not merged into each other or into `main` yet. Alex's worktree is outside what this session can account for, so nothing here depends on or edits those branches. | No cross-stream merges. Convergence is a later owner decision. |
+| D-CLI | Approved in principle, with limits: when no local model and no API key is available, HERA may fall back to a vendor's official CLI (Claude Code, Codex, Kimi) run headless. Limits: official CLIs only; no tools and no file access for the CLI; the gateway still decides, scans and logs the exact bytes sent; default deny for private repositories; HERA never extracts, reads, stores or passes on an OAuth token. This is a bounded exception to AGENTS.md hard rule 3, and the bounds are part of the decision. | Design in `DR-CLI-PROVIDERS.md` (in progress) must stay inside these limits; its tickets need no further approval in principle, only review. |
+| D-DACP-ARCH | The blocked DACP architect questions (T31 worker import allow-list, T33/T34 preflight layout contract, T19 example versus formula, T17 output-slot dedup, router entry for `train`) are answered by a Fable architect pass. Connor may override any answer. | Answers are written to `DACP-ARCHITECT-ANSWERS-2026-12-02.md` on this branch for Alex's stream to pick up; Alex's branches are not edited. |

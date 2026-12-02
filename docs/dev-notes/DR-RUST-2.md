@@ -12,7 +12,8 @@ Short refs: UXR = `docs/dev-notes/HERA-UX-RUST-DECISIONS.md`; GW = `src/hera/pri
 **Decision.** Rust is adopted. The gateway is ported to Rust, and the GPU ("CUDA") path is owned by Rust.
 Go is not used in HERA, now or later.
 
-**Owner decision: Connor, executive order, 2026-12-02; Isa countersign pending.**
+**Owner decision: Connor, executive order, 2026-12-02. Countersigned: Isa approves (recorded 2026-12-02, see
+`docs/dev-notes/OWNER-DECISIONS-2026-12-02.md`).** Amendment A1 (section 12, ticket R1A) is confirmed.
 
 Source: Connor, 2026-12-02 11:26 EST: Rust for the CUDA work is high return; the gateway must also be in Rust; the
 code must not be careless code hidden behind hard syntax; the Rust decision becomes a yes; Rust, not Go.
@@ -536,7 +537,7 @@ Blocked on hardware and on R6. Not to be started in this session.
 
 ## 10. Owner decisions still needed
 
-1. Isa's countersignature on this record (or a written statement that Connor signs alone), per strategy I7.
+1. ~~Isa's countersignature on this record.~~ Decided 2026-12-02: Isa approves; A1 confirmed.
 2. When `HERA_GATEWAY` changes from `auto` to `rust` by default, which makes the Rust toolchain or a prebuilt
    binary a requirement for every member. Proposed: after R7 has passed on both members' machines.
 3. Prebuilt binaries: who signs and notarises the macOS build, and where releases are hosted. Until decided,
