@@ -14,7 +14,7 @@ from typing import Mapping, Sequence
 from hera import compat, paths
 from hera.artifacts import index, manifest as trees
 from hera.artifacts.store import ArtifactCorrupt, LocalArtifactStore
-from hera.dacp import aggregate, checkpoints, gate, labels, localrun, records, rounds, seeds, tensorfile, verify
+from hera.dacp import aggregate, checkpoints, gate, labels, localrun, mirror, records, rounds, seeds, tensorfile, verify
 from hera.dacp import store as dstore
 from hera.dhca import reliability
 from hera.dhca.dispatch import DispatchError, Job, JobOutcome, new_job_id, parse_record
@@ -674,7 +674,32 @@ class RoundDriver:
     def finish_round(self, round_: rounds.Round, local_cfg: localrun.LocalConfig) -> rounds.Round:
         """Screen, evaluate and commit a delivered round or leave the previous head intact."""
         with dstore._atomic(self.conn), tempfile.TemporaryDirectory(prefix="hera-dacp-eval-round-") as work_root:
-            return self._finish_round(round_, local_cfg, work_root=work_root)
+            result = self._finish_round(round_, local_cfg, work_root=work_root)
+        # A released savepoint may still belong to a caller's transaction. Never send artifacts until
+        # the terminal round, checkpoint row and immutable experiment event are committed together.
+        if result.state is not rounds.RoundState.COMMITTED or self.conn.in_transaction:
+            return result
+        checkpoint_hash = None
+        for event in experiment_store.events(self.conn, self.experiment_id):
+            if event["type"] == "checkpoint":
+                payload = json.loads(event["payload_json"])
+                if payload.get("round") == result.round:
+                    checkpoint_hash = payload.get("hash")
+        if checkpoint_hash is None or dstore.canonical_head(self.conn, self.job_id) != checkpoint_hash:
+            return result
+        checkpoint_row = self.conn.execute(
+            "SELECT lineage,round,verified,origin FROM dacp_checkpoints WHERE checkpoint_hash=? AND job_id=?",
+            (checkpoint_hash, self.job_id)).fetchone()
+        terminal = None if checkpoint_row is None else self.conn.execute(
+            "SELECT state FROM dacp_rounds WHERE job_id=? AND lineage=? AND round=?",
+            (self.job_id, checkpoint_row["lineage"], result.round)).fetchone()
+        if (checkpoint_row is not None and checkpoint_row["verified"] and checkpoint_row["origin"] == "own"
+                and terminal is not None and terminal[0] == "COMMITTED"):
+            replicated = mirror.replicate(self.conn, self.store, self.gateway, self.job_id, checkpoint_hash,
+                                          at=self.wall())
+            experiment_store.append(self.conn, self.experiment_id, "note",
+                                    {"round": result.round, "event": "replication", "mirrors": replicated})
+        return result
 
     def _replay_delivery_slots(self, round_: rounds.Round, lineage: int) -> rounds.Round:
         slots = []
