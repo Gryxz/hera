@@ -116,7 +116,8 @@ pub unsafe extern "C" fn nvmlDeviceGetHandleByIndex_v2(
     }
 }
 
-/// `nvmlDeviceGetName`: writes the GPU's name and a NUL into `name`.
+/// `nvmlDeviceGetName`: writes the GPU's name and a NUL into `name`, or reports it as not
+/// supported when the script says so.
 ///
 /// # Safety
 ///
@@ -135,7 +136,10 @@ pub unsafe extern "C" fn nvmlDeviceGetName(
         return ERROR_INVALID_ARGUMENT;
     };
     match script::gpu(index) {
-        Ok(gpu) => script::copy_text(gpu.name, out),
+        Ok(gpu) => match gpu.name {
+            Some(text) => script::copy_text(text, out),
+            None => script::ERROR_NOT_SUPPORTED,
+        },
         Err(status) => status,
     }
 }
@@ -171,5 +175,168 @@ pub unsafe extern "C" fn nvmlDeviceGetMemoryInfo(
             None => script::ERROR_NOT_SUPPORTED,
         },
         Err(status) => status,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::{ERROR_INSUFFICIENT_SIZE, SCRIPT_ENV};
+
+    /// The size of the text buffers `hera-gpu` passes.
+    const LEN: c_uint = 96;
+
+    /// The handle `nvmlDeviceGetHandleByIndex_v2` gives GPU `index`, made without calling it, so
+    /// the checks that come before the script can be reached uninitialised.
+    fn handle_of(index: usize) -> *mut c_void {
+        ptr::without_provenance_mut(index + 1)
+    }
+
+    /// Runs `test` between `nvmlInit_v2` and `nvmlShutdown`, under the default script (two GPUs).
+    fn initialised(test: impl FnOnce()) {
+        assert!(
+            std::env::var_os(SCRIPT_ENV).is_none(),
+            "unset {SCRIPT_ENV} to run these tests"
+        );
+        assert_eq!(nvmlInit_v2(), SUCCESS);
+        test();
+        assert_eq!(nvmlShutdown(), SUCCESS);
+    }
+
+    /// `nvmlDeviceGetHandleByIndex_v2(index)`: the status and the handle written.
+    fn handle_by_index(index: c_uint) -> (c_int, *mut c_void) {
+        let mut device = ptr::null_mut();
+        // SAFETY: `device` is a live, writable `nvmlDevice_t`.
+        let status = unsafe { nvmlDeviceGetHandleByIndex_v2(index, &raw mut device) };
+        (status, device)
+    }
+
+    #[test]
+    fn null_pointers_are_invalid_arguments() {
+        // SAFETY: every pointer is null, which each function must refuse without writing.
+        unsafe {
+            assert_eq!(
+                nvmlSystemGetDriverVersion(ptr::null_mut(), LEN),
+                ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                nvmlDeviceGetCount_v2(ptr::null_mut()),
+                ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                nvmlDeviceGetHandleByIndex_v2(0, ptr::null_mut()),
+                ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                nvmlDeviceGetName(handle_of(0), ptr::null_mut(), LEN),
+                ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                nvmlDeviceGetMemoryInfo(handle_of(0), ptr::null_mut()),
+                ERROR_INVALID_ARGUMENT
+            );
+        }
+    }
+
+    #[test]
+    fn the_null_handle_is_an_invalid_argument_not_gpu_0() {
+        let mut name = [0_u8; 96];
+        let mut memory = NvmlMemory {
+            total: 1,
+            free: 1,
+            used: 1,
+        };
+        // SAFETY: `name` holds `LEN` writable bytes and `memory` is a live `nvmlMemory_t`.
+        unsafe {
+            assert_eq!(
+                nvmlDeviceGetName(ptr::null_mut(), name.as_mut_ptr().cast(), LEN),
+                ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                nvmlDeviceGetMemoryInfo(ptr::null_mut(), &raw mut memory),
+                ERROR_INVALID_ARGUMENT
+            );
+        }
+        assert_eq!(name, [0; 96]);
+        assert_eq!((memory.total, memory.free, memory.used), (1, 1, 1));
+    }
+
+    #[test]
+    fn an_index_or_handle_past_the_last_gpu_is_an_invalid_argument() {
+        initialised(|| {
+            assert_eq!(
+                handle_by_index(2),
+                (ERROR_INVALID_ARGUMENT, ptr::null_mut())
+            );
+            let mut name = [0_u8; 96];
+            let mut memory = NvmlMemory {
+                total: 0,
+                free: 0,
+                used: 0,
+            };
+            // SAFETY: `name` holds `LEN` writable bytes and `memory` is a live `nvmlMemory_t`.
+            unsafe {
+                assert_eq!(
+                    nvmlDeviceGetName(handle_of(2), name.as_mut_ptr().cast(), LEN),
+                    ERROR_INVALID_ARGUMENT
+                );
+                assert_eq!(
+                    nvmlDeviceGetMemoryInfo(handle_of(2), &raw mut memory),
+                    ERROR_INVALID_ARGUMENT
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_buffer_without_room_for_the_text_and_nul_is_insufficient_size() {
+        initialised(|| {
+            let mut text = [0_u8; 96];
+            let (status, gpu0) = handle_by_index(0);
+            assert_eq!(status, SUCCESS);
+            // "550.54.14" is 9 bytes, so a length of 9 leaves no room for the NUL.
+            for length in [0, 9] {
+                // SAFETY: `text` holds 96 writable bytes, more than `length`.
+                unsafe {
+                    assert_eq!(
+                        nvmlSystemGetDriverVersion(text.as_mut_ptr().cast(), length),
+                        ERROR_INSUFFICIENT_SIZE
+                    );
+                    assert_eq!(
+                        nvmlDeviceGetName(gpu0, text.as_mut_ptr().cast(), length),
+                        ERROR_INSUFFICIENT_SIZE
+                    );
+                }
+            }
+            assert_eq!(text, [0; 96]);
+        });
+    }
+
+    #[test]
+    fn valid_calls_answer_from_the_script() {
+        initialised(|| {
+            let mut count = 0;
+            // SAFETY: `count` is a live, writable `unsigned int`.
+            assert_eq!(unsafe { nvmlDeviceGetCount_v2(&raw mut count) }, SUCCESS);
+            assert_eq!(count, 2);
+            let (status, gpu1) = handle_by_index(1);
+            assert_eq!((status, gpu1.addr()), (SUCCESS, 2));
+            let mut text = [0xAA_u8; 96];
+            let mut memory = NvmlMemory {
+                total: 0,
+                free: 0,
+                used: 0,
+            };
+            // SAFETY: `text` holds `LEN` writable bytes and `memory` is a live `nvmlMemory_t`.
+            unsafe {
+                assert_eq!(
+                    nvmlDeviceGetName(gpu1, text.as_mut_ptr().cast(), LEN),
+                    SUCCESS
+                );
+                assert_eq!(nvmlDeviceGetMemoryInfo(gpu1, &raw mut memory), SUCCESS);
+            }
+            assert_eq!(text.get(..24), Some(&b"NVIDIA GeForce RTX 3060\0"[..]));
+            assert_eq!(memory.total, 12_288 * 1024 * 1024);
+        });
     }
 }

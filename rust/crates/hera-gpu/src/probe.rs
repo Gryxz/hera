@@ -14,9 +14,10 @@ use crate::nvml::{Nvml, NvmlError};
 /// Version of the JSON object printed on stdout. A change to its fields is a new version.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
-/// The NVML library opened when no `--nvml-lib` is given. The name, not a path: the system
-/// loader finds the copy the NVIDIA driver installed. There is no NVML on macOS, so the name
-/// there simply fails to load and the probe reports NVML as not installed.
+/// The NVML library opened when no `--nvml-lib` is given. The name, not a path: it is looked for
+/// only in the system's library directories, where the NVIDIA driver installs it, never in the
+/// working directory or on `PATH` (`nvml::ffi`, rule 5). There is no NVML on macOS, so the name
+/// is not opened there and the probe reports NVML as not installed.
 #[cfg(windows)]
 pub(crate) const DEFAULT_LIBRARY: &str = "nvml.dll";
 /// The NVML library opened when no `--nvml-lib` is given (see the Windows variant).

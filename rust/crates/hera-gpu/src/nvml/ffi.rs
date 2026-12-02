@@ -10,10 +10,15 @@
 //! 3. Every pointer handed to NVML comes from a Rust reference or a buffer that lives for the whole
 //!    call, together with that buffer's true length.
 //! 4. A [`DeviceHandle`] can only be made by [`Api::handle_by_index`], from a successful call.
+//! 5. A bare file name (the default `nvml.dll` or `libnvidia-ml.so.1`) is looked for only in the
+//!    system's library directories, never in the working directory or on `PATH`, where a copy
+//!    could be planted (DR-RUST-2 section 3.3). A path, given with `--nvml-lib`, is opened as given:
+//!    whoever passes it vouches that it is NVML or a stand-in for it, such as the tests' stub.
 //!
 //! Return values are passed up unchanged; the parent module decides what each status means.
 
 use std::ffi::{OsStr, c_char, c_int, c_uint, c_ulonglong, c_void};
+use std::path::Path;
 use std::ptr;
 
 use libloading::Library;
@@ -84,16 +89,62 @@ unsafe fn function<F: Copy>(library: &Library, name: &'static str) -> Result<F, 
     Ok(*symbol)
 }
 
+/// Whether `path` is a bare file name such as `nvml.dll`, with no directory part.
+fn is_bare_name(path: &OsStr) -> bool {
+    Path::new(path).file_name() == Some(path)
+}
+
+/// Opens the library at `path`: a bare file name only from the system's library directories
+/// (rule 5), anything else as given. `None` when it cannot be opened.
+fn open(path: &OsStr) -> Option<Library> {
+    if is_bare_name(path) {
+        return open_system(path);
+    }
+    // SAFETY: opening a library runs its initialisers. `path` came from `--nvml-lib`, whose caller
+    // vouches that it is NVML or a stand-in for it whose initialisers are safe to run (rule 5).
+    unsafe { Library::new(path) }.ok()
+}
+
+/// Opens the system's copy of `name`, looking only in `System32`. Windows would otherwise also
+/// search the working directory and every `PATH` entry, which is where a planted `nvml.dll` waits
+/// on a machine whose driver installed none.
+#[cfg(windows)]
+fn open_system(name: &OsStr) -> Option<Library> {
+    use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
+    // SAFETY: opening a library runs its initialisers. The flag limits the search, for `name` and
+    // for the libraries it needs, to `System32`, so what opens is the copy the NVIDIA driver
+    // installed, written to be loaded by any process.
+    unsafe { WindowsLibrary::load_with_flags(name, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .ok()
+        .map(Library::from)
+}
+
+/// There is no NVML on macOS, so a bare name is not opened there: `dlopen` would search the
+/// working directory for it, and the only copy it could find is a planted one.
+#[cfg(target_os = "macos")]
+fn open_system(_name: &OsStr) -> Option<Library> {
+    None
+}
+
+/// Opens the system's copy of `name`. The dynamic loader searches `LD_LIBRARY_PATH`, its cache and
+/// the system directories, not the working directory; `capability.py` passes no
+/// `LD_LIBRARY_PATH`.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn open_system(name: &OsStr) -> Option<Library> {
+    // SAFETY: opening a library runs its initialisers. A bare name resolves only from the
+    // loader's search list above, so what opens is the copy the NVIDIA driver installed, written
+    // to be loaded by any process.
+    unsafe { Library::new(name) }.ok()
+}
+
 impl Api {
-    /// Opens the NVML shared library at `path` (a file name or a path) and looks up every function.
+    /// Opens the NVML shared library at `path` and looks up every function. A bare file name is
+    /// looked for only in the system's library directories (rule 5); a path is opened as given.
     ///
     /// Returns `Ok(None)` when the library cannot be opened: NVML is not installed, or not at that
     /// path. Refuses with [`NvmlError::MissingFunction`] when it opens but lacks a function.
     pub(super) fn load(path: &OsStr) -> Result<Option<Self>, NvmlError> {
-        // SAFETY: opening a library runs its initialisers. The library opened here is NVML (or
-        // the test stub standing in for it), whose initialisers are written to be loaded by any
-        // process; nothing else is loaded.
-        let Ok(library) = (unsafe { Library::new(path) }) else {
+        let Some(library) = open(path) else {
             return Ok(None);
         };
         // SAFETY: each type requested below is NVML's documented signature for that name.
@@ -160,5 +211,54 @@ impl Api {
         // SAFETY: `device` came from a successful `handle_by_index` (rule 4); `memory` is a live,
         // writable `nvmlMemory_t` with NVML's layout (`repr(C)`, three `unsigned long long`).
         unsafe { (self.memory_info)(device.0, memory) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// `hera-nvml-stub`, built beside this test binary because it is a dev-dependency. It answers
+    /// with two GPUs while `HERA_NVML_STUB_SCRIPT` is unset.
+    fn stub_path() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.parent()
+            .unwrap()
+            .join(format!("{DLL_PREFIX}hera_nvml_stub{DLL_SUFFIX}"))
+    }
+
+    #[test]
+    fn only_a_name_without_a_directory_is_bare() {
+        assert!(is_bare_name(OsStr::new("nvml.dll")));
+        assert!(is_bare_name(OsStr::new("libnvidia-ml.so.1")));
+        for path in [
+            "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+            "./libnvidia-ml.so.1",
+            "lib/libnvidia-ml.so.1",
+            "..",
+            "",
+        ] {
+            assert!(!is_bare_name(OsStr::new(path)), "{path:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_not_bare() {
+        for path in [r"C:\Windows\System32\nvml.dll", r".\nvml.dll", "C:nvml.dll"] {
+            assert!(!is_bare_name(OsStr::new(path)), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn an_index_nvml_refuses_gives_its_status_and_no_handle() {
+        let api = Api::load(stub_path().as_os_str()).unwrap().unwrap();
+        assert_eq!(api.init(), 0);
+        // NVML_ERROR_INVALID_ARGUMENT: the stub has GPUs 0 and 1 only.
+        assert_eq!(api.handle_by_index(2).unwrap_err(), 2);
+        assert_eq!(api.shutdown(), 0);
     }
 }

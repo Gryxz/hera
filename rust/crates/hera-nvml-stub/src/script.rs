@@ -39,17 +39,17 @@ pub(crate) struct FakeMemory {
     pub(crate) used: u64,
 }
 
-/// One scripted GPU. `memory` is `None` when the script reports it as not supported.
+/// One scripted GPU. `name` or `memory` is `None` when the script reports it as not supported.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FakeGpu {
-    pub(crate) name: &'static str,
+    pub(crate) name: Option<&'static str>,
     pub(crate) memory: Option<FakeMemory>,
 }
 
 /// The first GPU. Its total is 123 bytes over a whole MiB, which `nvidia-smi` would print as
 /// 24564, so the Python side's rounding to whole MiB is exercised end to end.
 const RTX_4090: FakeGpu = FakeGpu {
-    name: "NVIDIA GeForce RTX 4090",
+    name: Some("NVIDIA GeForce RTX 4090"),
     memory: Some(FakeMemory {
         total: 24_564 * MIB + 123,
         free: 23_010 * MIB,
@@ -58,7 +58,7 @@ const RTX_4090: FakeGpu = FakeGpu {
 };
 
 const RTX_3060: FakeGpu = FakeGpu {
-    name: "NVIDIA GeForce RTX 3060",
+    name: Some("NVIDIA GeForce RTX 3060"),
     memory: Some(FakeMemory {
         total: 12_288 * MIB,
         free: 11_000 * MIB,
@@ -71,6 +71,11 @@ const RTX_3060_NO_MEMORY: FakeGpu = FakeGpu {
     memory: None,
 };
 
+const RTX_4090_NO_NAME: FakeGpu = FakeGpu {
+    name: None,
+    memory: RTX_4090.memory,
+};
+
 /// Which answers the library gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Script {
@@ -78,6 +83,7 @@ pub(crate) enum Script {
     ZeroGpus,
     InitError,
     FieldNotAvailable,
+    NameNotAvailable,
     /// The variable holds a name this stub does not know.
     Unknown,
 }
@@ -98,6 +104,7 @@ impl Script {
             "zero-gpus" => Self::ZeroGpus,
             "init-error" => Self::InitError,
             "field-not-available" => Self::FieldNotAvailable,
+            "name-not-available" => Self::NameNotAvailable,
             _ => Self::Unknown,
         }
     }
@@ -106,6 +113,7 @@ impl Script {
         match self {
             Self::TwoGpus => &[RTX_4090, RTX_3060],
             Self::FieldNotAvailable => &[RTX_4090, RTX_3060_NO_MEMORY],
+            Self::NameNotAvailable => &[RTX_4090_NO_NAME],
             Self::ZeroGpus | Self::InitError | Self::Unknown => &[],
         }
     }
@@ -123,7 +131,10 @@ pub(crate) fn init() -> c_int {
     match Script::current() {
         Script::InitError => ERROR_DRIVER_NOT_LOADED,
         Script::Unknown => ERROR_UNKNOWN,
-        Script::TwoGpus | Script::ZeroGpus | Script::FieldNotAvailable => {
+        Script::TwoGpus
+        | Script::ZeroGpus
+        | Script::FieldNotAvailable
+        | Script::NameNotAvailable => {
             INIT_COUNT.fetch_add(1, Ordering::SeqCst);
             SUCCESS
         }
@@ -227,5 +238,20 @@ mod tests {
         assert!(gpus[0].memory.is_some());
         assert!(gpus[1].memory.is_none());
         assert_eq!(gpus[1].name, RTX_3060.name);
+    }
+
+    #[test]
+    fn name_not_available_hides_only_the_name() {
+        assert_eq!(
+            Script::from_name("name-not-available"),
+            Script::NameNotAvailable
+        );
+        let gpus = Script::NameNotAvailable.gpus();
+        assert_eq!(gpus.len(), 1);
+        assert!(gpus[0].name.is_none());
+        assert_eq!(
+            gpus[0].memory.map(|m| m.total),
+            RTX_4090.memory.map(|m| m.total)
+        );
     }
 }

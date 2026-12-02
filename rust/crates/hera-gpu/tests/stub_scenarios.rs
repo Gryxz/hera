@@ -126,6 +126,57 @@ fn field_not_available_is_null_not_an_error() {
 }
 
 #[test]
+fn name_not_available_is_null_not_an_error() {
+    let (code, report) = probe_stub("name-not-available");
+    assert_eq!(code, 0);
+    assert_eq!(
+        report,
+        json!({
+            "schema_version": 1,
+            "nvml": "ok",
+            "driver_version": "550.54.14",
+            "gpus": [
+                {"index": 0, "name": null,
+                 "memory_total_bytes": 24_564 * MIB + 123, "memory_free_bytes": 23_010 * MIB},
+            ],
+        })
+    );
+}
+
+#[test]
+fn the_default_library_is_never_taken_from_the_working_directory_or_path() {
+    // A copy of the stub under NVML's own file name, in the child's working directory and first
+    // on its PATH. Whatever this machine has (no NVML, or a real driver), the answer must not be
+    // the stub's: no real GPU reports the 4090's 123 bytes over a whole MiB.
+    let planted = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted-nvml");
+    std::fs::create_dir_all(&planted).unwrap();
+    let name = if cfg!(windows) {
+        "nvml.dll"
+    } else {
+        "libnvidia-ml.so.1"
+    };
+    std::fs::copy(stub_path(), planted.join(name)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(planted.clone()).chain(std::env::split_paths(&path)))
+            .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_hera-gpu"))
+        .arg("probe")
+        .current_dir(&planted)
+        .env("PATH", path)
+        .env("HERA_NVML_STUB_SCRIPT", "two-gpus")
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("DYLD_LIBRARY_PATH")
+        .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let (_, stub) = probe_stub("two-gpus");
+    assert_ne!(report, stub);
+    assert_ne!(report["gpus"][0]["memory_total_bytes"], 24_564 * MIB + 123);
+}
+
+#[test]
 fn an_unknown_script_is_an_nvml_error() {
     let (code, report) = probe_stub("no-such-script");
     assert_eq!(code, 3);
