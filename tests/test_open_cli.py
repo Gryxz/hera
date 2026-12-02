@@ -46,7 +46,6 @@ def test_probe_api_with_broken_policy_toml_is_a_clean_error(hera_home, capsys, m
     assert "policy.toml" in capsys.readouterr().err
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-4: config.load accepts a TOML date/nan in prices.as_of/models but snapshot_bytes then crashes")
 def test_snapshot_of_a_loadable_config_with_a_toml_date_does_not_crash(tmp_path):
     p = tmp_path / "hera.toml"
     p.write_text("[prices]\nas_of = 2026-11-14\n", encoding="utf-8")   # unquoted: a TOML date
