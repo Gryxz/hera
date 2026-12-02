@@ -1,0 +1,2 @@
+# Default rustfmt style; only the line width is set (DR-RUST-2 section 6 item 4).
+max_width = 100
