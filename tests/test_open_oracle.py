@@ -39,7 +39,6 @@ def test_symlink_under_protected_path_at_base_makes_clean_candidate_tamper(conn,
 
 
 # ---- hunt: unbounded integer parsing of candidate-controlled runner output --------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-2: pytest _summary_counts int()s an unbounded digit run from candidate-written stdout; ValueError escapes verify")
 def test_pytest_summary_counts_survives_huge_digit_run():
     """Candidate code (in-process with pytest) can write a summary-shaped line to fd 1 from an
     atexit hook, after pytest's own summary; the oracle int()s the digits and crashes."""
