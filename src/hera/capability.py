@@ -372,6 +372,76 @@ def parse_nvidia_smi_csv(text: str) -> list[dict] | None:
     return out or None
 
 
+# ---- the native GPU probe, `hera-gpu` (DR-RUST-2 sections 3.3 and 5.1) ---------------------------------------
+GPU_PROBE_ENV = "HERA_GPU_BIN"
+_MIB = 1024 ** 2
+
+
+def gpu_probe_path() -> str:
+    """Where `hera-gpu` is looked for: $HERA_GPU_BIN when set, otherwise `<hera package>/_native/hera-gpu`
+    (`.exe` on Windows). PATH is never searched. The file may not exist; the caller checks."""
+    configured = os.environ.get(GPU_PROBE_ENV)
+    if configured:
+        return os.path.abspath(configured)
+    name = "hera-gpu.exe" if os.name == "nt" else "hera-gpu"
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "_native", name)
+
+
+def _whole_mib(n) -> int | None:
+    """Bytes rounded down to whole MiB, as nvidia-smi's `nounits` output reports memory."""
+    return n // _MIB * _MIB if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+
+
+def parse_hera_gpu_json(text: str) -> tuple[str, list[dict] | None]:
+    """`hera-gpu probe` stdout (schema 1) -> (detector status, GPUs in `parse_nvidia_smi_csv`'s shape).
+
+    The GPU list is None when NVML is not installed or the output is not understood; it may be empty
+    when NVML answered and saw no GPU. Fields NVML did not report are None."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "output not understood", None
+    if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("gpus"), list):
+        return "output not understood", None
+    if data.get("nvml") == "not_installed":
+        return "NVML not installed", None
+    if data.get("nvml") != "ok" or not all(isinstance(g, dict) for g in data["gpus"]):
+        return "output not understood", None
+    driver = data.get("driver_version")
+    out = []
+    for g in data["gpus"]:
+        name = g.get("name")
+        out.append({"name": (name.strip() or None) if isinstance(name, str) else None,
+                    "driver": (driver.strip() or None) if isinstance(driver, str) else None,
+                    "vram_total_bytes": _whole_mib(g.get("memory_total_bytes")),
+                    "vram_free_bytes": _whole_mib(g.get("memory_free_bytes"))})
+    return "ok", out
+
+
+def _nvidia_gpus(h: RealHost, acc: _Acc) -> tuple[str, list[dict] | None]:
+    """NVIDIA GPUs from `hera-gpu probe` (NVML) when that binary exists and NVML answers, otherwise from
+    nvidia-smi exactly as before. Returns (the source used, its GPUs or None) and records detectors in `acc`.
+
+    An NVML answer with no GPU is final: nvidia-smi reads the same library and would find none either.
+    When the binary is absent nothing is recorded for it, so the record is the nvidia-smi one unchanged."""
+    exe = gpu_probe_path()
+    if h.exists(exe):
+        r = h.run([exe, "probe"], 5)
+        status, gpus = parse_hera_gpu_json(r.stdout) if r.ok else (r.reason, None)
+        acc.det("hera-gpu", status)
+        if gpus is not None:
+            return "hera-gpu", gpus
+    r = h.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,memory.free",
+               "--format=csv,noheader,nounits"], 5)
+    acc.det("nvidia-smi", r)
+    if not r.ok:
+        return "nvidia-smi", None
+    parsed = parse_nvidia_smi_csv(r.stdout)
+    if parsed is None:
+        acc.det("nvidia-smi", "output not understood")
+    return "nvidia-smi", parsed
+
+
 def parse_rocm_smi_names(text: str) -> dict[str, str]:
     """`rocm-smi --showproductname --json` -> {"card0": "Radeon ..."}; {} when unusable."""
     try:
@@ -608,23 +678,17 @@ class LocalCapabilityProvider:
                             if d["metal"]:
                                 evidence.setdefault("metal", "system_profiler reports Metal support")
             else:
-                r = h.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,memory.free",
-                           "--format=csv,noheader,nounits"], 5)
-                acc.det("nvidia-smi", r)
-                if r.ok:
-                    parsed = parse_nvidia_smi_csv(r.stdout)
-                    if parsed is None:
-                        acc.det("nvidia-smi", "output not understood")
-                    else:
-                        ran = True
-                        for d in parsed:
-                            unk = tuple(sorted((f, "reported as N/A by nvidia-smi") for f, k in
-                                               (("vram_total_gb", "vram_total_bytes"),
-                                                ("vram_free_gb", "vram_free_bytes"), ("driver", "driver"))
-                                               if d[k] is None))
-                            found.append(Gpu("nvidia", d["name"], d["driver"], _gb(d["vram_total_bytes"]),
-                                             _gb(d["vram_free_bytes"]), "cuda", unk))
-                        evidence["cuda"] = "nvidia-smi lists an NVIDIA GPU"
+                source, parsed = _nvidia_gpus(h, acc)
+                if parsed:
+                    ran = True
+                    for d in parsed:
+                        unk = tuple(sorted((f, f"reported as N/A by {source}") for f, k in
+                                           (("name", "name"), ("vram_total_gb", "vram_total_bytes"),
+                                            ("vram_free_gb", "vram_free_bytes"), ("driver", "driver"))
+                                           if d[k] is None))
+                        found.append(Gpu("nvidia", d["name"], d["driver"], _gb(d["vram_total_bytes"]),
+                                         _gb(d["vram_free_bytes"]), "cuda", unk))
+                    evidence["cuda"] = f"{source} lists an NVIDIA GPU"
                 # AMD through sysfs (no command needed); names from rocm-smi when present
                 cards = h.listdir("/sys/class/drm")
                 acc.det("sysfs-drm", "ok" if cards is not None else "/sys/class/drm not readable")
@@ -659,7 +723,7 @@ class LocalCapabilityProvider:
                         if api:
                             evidence["rocm"] = "AMD GPU in sysfs and ROCm tooling present"
                     # only AMD is read from sysfs: other cards nobody identified are not "no GPU"
-                    smi = f"nvidia-smi: {acc.detectors['nvidia-smi']}"
+                    smi = f"{source}: {acc.detectors[source]}"
                     if "cuda" not in evidence and "0x10de" in vendors.values():
                         acc.miss("gpus", f"NVIDIA card in sysfs not listed; {smi}")
                     if not found and len(vendors) > len(amd):

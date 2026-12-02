@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+# `cdylib` is the library `hera-gpu` loads in its tests. `rlib` lets `hera-gpu` name this crate as
+# a dev-dependency, which is what makes `cargo test -p hera-gpu` build the shared library.
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 
 [lints]
