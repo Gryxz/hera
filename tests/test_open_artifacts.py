@@ -33,7 +33,6 @@ def _commit(c):
         c.commit()
 
 
-@pytest.mark.xfail(strict=True, reason='OPEN BUG ARTIFACTS-1: gc.apply re-check ignores tree membership, so a member of a tree pinned/referenced after plan() is deleted')
 def test_gc_apply_deletes_member_of_tree_pinned_after_plan(conn, store, tmp_path):
     # An old tree and its old member, neither rooted when gc plans.
     d = tmp_path / "tree"
