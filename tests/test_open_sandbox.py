@@ -54,9 +54,6 @@ def test_sandboxed_code_cannot_enumerate_login_keychain(tmp_path):
 
 
 # ---- SANDBOX-2 ----------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SANDBOX-2: a large max_file_mb (accepted by worker "
-                   "_check_limits up to 2**62) overflows setrlimit in preexec; run() raises "
-                   "subprocess.SubprocessError instead of ValueError/OSError")
 def test_huge_file_limit_does_not_escape_as_subprocess_error(tmp_path):
     from hera.worker.runtime import _check_limits
     lim = _check_limits({"max_file_mb": 2 ** 62})          # a peer-supplied limit the worker accepts

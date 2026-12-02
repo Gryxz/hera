@@ -65,7 +65,6 @@ def _has_address(text: str) -> bool:
     return False
 
 
-_CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 _CARD_PREFIX = re.compile(r"4|5[1-5]|2[2-7]|3\d|6\d")
 
 
@@ -79,12 +78,27 @@ def luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+_DIGIT_RUN = re.compile(r"\d+(?:[ -]\d+)*")
+
+
+def _card_like(digits: str) -> bool:
+    return bool(13 <= len(digits) <= 19 and len(set(digits)) > 1 and _CARD_PREFIX.match(digits)
+                and luhn_ok(digits))
+
+
 def _has_card(text: str) -> bool:
-    for m in _CARD.finditer(text):
-        digits = re.sub(r"\D", "", m.group(0))
-        if (13 <= len(digits) <= 19 and len(set(digits)) > 1 and _CARD_PREFIX.match(digits)
-                and luhn_ok(digits)):
-            return True
+    """Every window of whole digit groups, 13 to 19 digits long, inside one run of digits and single
+    space/dash separators. So trailing groups (expiry, CVV) or leading ones cannot hide a card."""
+    for m in _DIGIT_RUN.finditer(text):
+        groups = re.split(r"[ -]", m.group(0))
+        for i in range(len(groups)):
+            digits = ""
+            for g in groups[i:]:
+                digits += g
+                if len(digits) > 19:
+                    break
+                if _card_like(digits):
+                    return True
     return False
 
 

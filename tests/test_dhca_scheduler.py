@@ -249,6 +249,16 @@ def test_in_flight_from_sqlite_reaches_max_concurrent(tmp_path):
     c.close()
 
 
+def test_orphaned_held_lease_is_not_counted_after_the_orphan_window(tmp_path):
+    c = db.connect(tmp_path / "s.sqlite")
+    h = S.record_snapshot(c, snap(), 1.0)
+    S.save_lease(c, Lease("j-other", State.OFFERED, epoch=1, worker_id="pc-1", lease_nonce=N1),
+                 task_id=TASK, snapshot_hash=h, at=1.0)
+    assert S.in_flight_counts(c, now=100.0) == {"pc-1": 1}
+    assert S.in_flight_counts(c, now=1.0 + S.ORPHAN_AFTER_S + 1) == {}
+    c.close()
+
+
 def test_busy_at_dispatch_moves_down_the_frozen_list():
     a = S.assign(snap())
     assert S.next_candidate(a, set()) == "pc-1"

@@ -677,16 +677,21 @@ def _python_target(argv, i: int) -> tuple[int, str, str]:
             return i + 1, "", ""                                             # code read from standard input
         if not a.startswith("-"):
             return i + 1, _base(a), "s"                                      # the script
-        if a[:2] in ("-W", "-X"):                                            # options that take a value
-            i += 1 if len(a) > 2 else 2
+        if a.startswith("--"):
+            # the one long interpreter option that takes a separate value
+            i += 2 if a == "--check-hash-based-pycs" else 1
             continue
-        letters = a[1:] if not a.startswith("--") else ""
-        at = min((letters.find(c) for c in "mc" if c in letters), default=-1)
-        if at >= 0:                                                          # -m <module> / -c <code> (or -mmodule)
+        letters = a[1:]
+        step = 1
+        for at, c in enumerate(letters):              # a cluster such as -uX dev or -Bm module
             rest = letters[at + 1:]
-            target = (rest if rest else (str(argv[i + 1]) if i + 1 < len(argv) else "")).lower()
-            return i + (1 if rest else 2), target, letters[at]
-        i += 1
+            if c in "mc":                             # -m <module> / -c <code> (or -mmodule)
+                target = (rest if rest else (str(argv[i + 1]) if i + 1 < len(argv) else "")).lower()
+                return i + (1 if rest else 2), target, c
+            if c in "WX":                             # its value: the rest of the cluster, or the next token
+                step = 1 if rest else 2
+                break
+        i += step
     return i, "", ""
 
 

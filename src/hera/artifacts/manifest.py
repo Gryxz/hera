@@ -4,6 +4,7 @@ A tree's identifier is the SHA-256 of its canonical manifest bytes. Standard lib
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -59,7 +60,7 @@ def _check_set(paths: list[str]) -> None:
     for p in paths:
         parts = _fold(p).split("/")
         for i in range(1, len(parts)):
-            folded_dirs[unicodedata.normalize("NFC", "/".join(parts[:i]))] = p
+            folded_dirs["/".join(parts[:i])] = p
     for key, other in folded_dirs.items():
         if key in seen:
             raise TreeError(f"tree path {seen[key]!r} is both a file and a directory ({other!r})")
@@ -93,6 +94,8 @@ def _no_dupes(pairs):
 
 def parse_manifest(data: bytes) -> list[dict[str, Any]]:
     """Parse ``data`` strictly; it must be exactly the canonical encoding of its own content."""
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise TreeError("manifest is larger than the limit")
     try:
         obj = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dupes)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -150,7 +153,10 @@ def put_tree(store, root: str | os.PathLike) -> str:
     for rel, abspath in found:
         h = store.put_file(abspath)
         entries.append({"path": rel, "sha256": h, "size": store.object_path(h).stat().st_size})
-    return store.put(encode_manifest(entries))
+    data = encode_manifest(entries)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise TreeError(f"tree manifest is {len(data)} bytes, over the {MAX_MANIFEST_BYTES} byte limit")
+    return store.put(data)
 
 
 # -- verify ------------------------------------------------------------------------------------
@@ -222,7 +228,7 @@ def materialize(store, tree_id: str, dest: str | os.PathLike) -> None:
                         raise TreeError(f"path conflict at {e['path']!r}") from None
             target = os.path.join(cur, parts[-1])
             _copy_member(store, e, target, files)
-    except BaseException:
+    except BaseException as exc:
         for f in files:
             try:
                 os.unlink(f)
@@ -238,6 +244,9 @@ def materialize(store, tree_id: str, dest: str | os.PathLike) -> None:
                 os.rmdir(dest)
             except OSError:
                 pass
+        if isinstance(exc, OSError) and exc.errno in (errno.ENAMETOOLONG, errno.EEXIST, errno.ENOTDIR,
+                                                      errno.EISDIR, errno.EILSEQ, errno.EINVAL):
+            raise TreeError(f"tree cannot be written here: {os.strerror(exc.errno)}") from None
         raise
 
 

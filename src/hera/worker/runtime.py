@@ -146,7 +146,7 @@ def _check_limits(limits: Mapping) -> sandbox.Limits:
         kinds = (int, float) if k == "wall_s" else (int,)
         if isinstance(v, bool) or not isinstance(v, kinds) or not v > 0:
             raise ValueError(f"limit {k} must be a positive number")
-        if k != "wall_s" and v > _MAX_LIMIT:             # setrlimit fails in the child beyond this
+        if k != "wall_s" and v > _MAX_LIMIT:             # sandbox.run refuses limits setrlimit cannot take
             raise ValueError(f"limit {k} is too large")
     return sandbox.Limits(**limits)
 

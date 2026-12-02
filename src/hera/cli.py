@@ -1573,13 +1573,21 @@ def _artifact(a) -> int:
                 print(f"{h} {state}")
             return 1 if bad else 0
         if a.acmd == "gc":
-            p = agc.plan(conn, store)
+            try:
+                p = agc.plan(conn, store)
+            except agc.GcError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
             verb = "removing" if a.apply else "would remove"
             for c in p.candidates:
                 print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
             print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
             if a.apply:
-                removed, skipped = agc.apply(conn, p)
+                try:
+                    removed, skipped = agc.apply(conn, p)
+                except agc.GcError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
                 for c, why in skipped:
                     print(f"skipped {c.ident}: {why}")
                 print(f"removed {len(removed)}, skipped {len(skipped)}")
