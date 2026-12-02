@@ -603,7 +603,8 @@ class ToolBox:
                     if len(out) >= max_lines:
                         more = True
                         break
-                    if cont or size + len(raw) > READ_MAX_BYTES - 200:
+                    width = len(text.encode("utf-8"))     # U+FFFD is 3 bytes: count what is sent
+                    if cont or size + width > READ_MAX_BYTES - 200:
                         if not out:                       # one huge line: return its start, and say so
                             out.append(text[:READ_MAX_BYTES - 400] + "\n")
                             note = (f"[line {lineno} is too long to show in full; only its first "
@@ -611,7 +612,7 @@ class ToolBox:
                         more = True
                         break
                     out.append(text)
-                    size += len(raw)
+                    size += width
         except OSError:
             return _err("that file cannot be read")
         if not out and not more:
