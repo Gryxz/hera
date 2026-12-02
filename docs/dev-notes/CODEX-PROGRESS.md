@@ -1,6 +1,6 @@
 # Codex progress
 
-Phase: A (integration handover queue)
+Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under Questions)
 
 ## Done
 
@@ -31,6 +31,8 @@ Phase: A (integration handover queue)
 - T21 | Should `JobManifest.created_ms` get a wider bound than `COUNT` so current Unix milliseconds fit? Design section 4.2 defines a wall-clock timestamp, but the current `2**40` upper bound rejects it. No code or regression test is retained pending the architect decision.
 
 ## Log
+
+- 2026-12-02, recipe verification: full suite on detached `67773b9` (same source and tests as `72f87e4`), macOS, Python 3.12, proxy and live-test opt-in variables unset: 5511 passed, 13 skipped, 5 xfailed, 11 failed in 35:49. The ten hostcheck, models-lock and runtime failures all passed when rerun on that same commit from a checkout path without spaces. `test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda` failed independently because its `Popen` mock intercepted the macOS process-count probe, which has no `env` keyword.
 
 - 2026-12-02, T31: wrote five mocked capability and monitor tests first. The initial run showed five failures for the missing T31 functionality. Before production edits, identified the conflicting worker import allowlist and removed the incomplete tests. T31 is SKIPPED-UNCLEAR.
 - 2026-12-02, T30: inspected the ticket against the existing verifier and design. The tampered state is caught by the whole-chain hash check before a trusted head can be adopted; skipped the ticket pending the missing no-head and result contract.

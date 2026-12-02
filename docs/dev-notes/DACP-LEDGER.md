@@ -30,6 +30,8 @@
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
 | T30 | SKIPPED-UNCLEAR | | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
 | T31 | SKIPPED-UNCLEAR | | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
+| T32 | blocked | | Requires T28. |
+| T36 | blocked | | Requires T28. |
 | T21 | SKIPPED-UNCLEAR | | No production or test changes. Test-first attempt exposed an existing record bound that cannot represent the required current wall-clock milliseconds. | needs architect clarification |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
