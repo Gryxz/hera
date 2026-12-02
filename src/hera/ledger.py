@@ -193,9 +193,17 @@ class Ledger:
         return self._sum("task_id=?", (task_id,), reserved=True)
 
     def _held_since(self, since: float, tier: str | None = None) -> float:
+        """Recorded spend since `since`, plus EVERY call still in flight whenever it was reserved: its
+        record() will land in the current window."""
+        spent = self.spent_since(since, tier)
+        if not self._reservations:
+            return spent
         if tier:
-            return self._sum("at>=? AND tier=?", (since, tier), reserved=True)
-        return self._sum("at>=?", (since,), reserved=True)
+            held = self.conn.execute("SELECT COALESCE(SUM(usd),0) FROM spend_reservations WHERE tier=?",
+                                     (tier,)).fetchone()[0]
+        else:
+            held = self.conn.execute("SELECT COALESCE(SUM(usd),0) FROM spend_reservations").fetchone()[0]
+        return spent + held
 
     def spent_task(self, task_id: str) -> float:
         return self._sum("task_id=?", (task_id,))
