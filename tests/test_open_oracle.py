@@ -76,7 +76,6 @@ def test_node_evaluate_survives_deeply_nested_suites():
 
 
 # ---- hunt: twin search on a large repository ----------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-5: twin search reads the whole non-protected tree via read_tree's 64 MB cap; a large repo plus a model-given twin_pattern raises WorkspaceError out of verify")
 def test_twin_search_on_large_tree_does_not_crash_audit(toy):
     """twin_pattern comes from the implementer's submit call; with it, the audit reads every
     non-protected file of the commit through read_tree's 64 MB cap, which raises."""
@@ -88,3 +87,4 @@ def test_twin_search_on_large_tree_does_not_crash_audit(toy):
     commit = wt.commit_all("candidate")
     rep = audit(toy.repo, toy.base, commit, AD, twin_pattern="# twin")
     assert any(f.rule == "twin_remaining" for f in rep.flags)
+    assert any(f.rule == "twin_unsearched" and f.path == "data/blob.txt" for f in rep.flags)
