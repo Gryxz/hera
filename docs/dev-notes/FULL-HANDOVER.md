@@ -15,6 +15,8 @@ Older context, if you need it: `docs/HANDOVER-NEXT.md` (Nov 24), `HANDOVER.md` (
 [HANDOFF.md](HANDOFF.md) (short version of this file), [OPEN-BUGS.md](OPEN-BUGS.md), [CLEANUP-LATER.md](CLEANUP-LATER.md),
 `docs/ROADMAP-DACP.md`.
 
+Newer (2 Dec): [HANDOVER-ALEX.md](HANDOVER-ALEX.md) (agent loop, [WORK-QUEUE.md](WORK-QUEUE.md)), [HANDOVER-CONNOR.md](HANDOVER-CONNOR.md) (design and review), [STRATEGY-PROMPT-2026-12.md](STRATEGY-PROMPT-2026-12.md) (enterprise strategy session, fact-checked), `docs/research/decision-models/`.
+
 ---
 
 ## 1. What HERA is

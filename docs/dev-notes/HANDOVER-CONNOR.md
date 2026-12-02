@@ -15,6 +15,7 @@ Read first: [FULL-HANDOVER.md](FULL-HANDOVER.md) sections 1–2 (what HERA is an
    should go in the queue, say so in the PR description and the owner or Alex adds it.
 
 ## Your queue, in order
+0. **Strategy session.** Run the corrected prompt in [STRATEGY-PROMPT-2026-12.md](STRATEGY-PROMPT-2026-12.md); its fact-check table shows what changed from your draft. Output: `docs/STRATEGY_2026-12.md` on branch `strategy-2026-12`, PR to `main`.
 1. **Decision models → decisions, then tickets.** The source is `docs/research/decision-models/`, starting with
    `DEC-synthesis-and-plan.md`.
    - Turn its section 8 owner decisions into decision records: options table, facts, recommendation, what is
