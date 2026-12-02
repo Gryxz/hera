@@ -25,6 +25,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 ## Questions
 
 - T33 | Which preflight result contract should carry the A/B layouts? The strict report constructor rejects extra fields and the ticket does not define an alternate path.
+- T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
 
 - T31 | What approved dependency path can connect the worker monitor to the capability sampler and DACP eligibility policy while preserving the worker import allowlist? T31 requires both dependencies, which the existing allowlist excludes.
 - T30 | When a hash-corrupted state causes `verify_chain` to return no head, should B stop instead of continuing, and what fields should the undefined `Result2` contain? The existing whole-chain integrity check is preserved.
@@ -35,6 +36,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 ## Log
 
 - 2026-12-02, T33: confirmed the strict preflight constructor succeeds with its existing fields and raises `TypeError` when A/B layouts are supplied. Recorded the contract question without changing the backend, record or tests.
+- 2026-12-02, T34: confirmed that step 3 inherits T33's preflight contract. No backend code was added.
 
 - 2026-12-02, recipe verification: full suite on detached `67773b9` (same source and tests as `72f87e4`), macOS, Python 3.12, proxy and live-test opt-in variables unset: 5511 passed, 13 skipped, 5 xfailed, 11 failed in 35:49. The ten hostcheck, models-lock and runtime failures all passed when rerun on that same commit from a checkout path without spaces. `test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda` failed independently because its `Popen` mock intercepted the macOS process-count probe, which has no `env` keyword.
 
