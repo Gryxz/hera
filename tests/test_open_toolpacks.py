@@ -64,9 +64,6 @@ def test_macos_data_volume_root_is_refused_as_a_readable_path(hera_home):
 
 
 # TOOLPACKS-4 ------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-4: hera tool import accepts readable_paths "
-                                       "that readable_path_problem refuses ('/', HERA_HOME); TOOLS.md s8 "
-                                       "says they are checked at import")
 def test_import_refuses_a_readable_path_that_is_the_root_or_hera_home(hera_home, tmp_path, capsys):
     assert cli.main(["init"]) == 0
     assert R.readable_path_problem("/", home=hera_home) is not None
