@@ -39,8 +39,6 @@ def test_relative_repo_path_does_not_depend_on_cwd(tmp_path, monkeypatch):
     assert pol.repo_for_path(elsewhere / "code" / "f.py") is None
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-4: translog.verify crashes with TypeError "
-                   "on a tampered row holding a BLOB instead of reporting the chain broken")
 def test_verify_reports_blob_tamper_instead_of_crashing(conn):
     translog.append(conn, destination="d", purpose="p", decision="sent", payload=b"x", at=1.0)
     for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' "
