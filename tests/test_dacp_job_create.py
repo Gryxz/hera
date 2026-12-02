@@ -120,9 +120,24 @@ def test_create_job_refuses_unknown_param(env, job_args):  # noqa: F811
         coordinator.create_job(*env, **job_args)
 
 
+@pytest.mark.parametrize("field", ["a_layout", "b_layout"])
+def test_create_job_refuses_duplicate_tensor_names(env, job_args, field):  # noqa: F811
+    layout = job_args[field]
+    job_args[field] = (*layout, layout[0])
+    with pytest.raises(ValueError, match="duplicate tensor name"):
+        coordinator.create_job(*env, **job_args)
+    assert dstore.list_jobs(env[0]) == []
+
+
 def test_create_job_rolls_back_checkpoint_if_experiment_is_refused(env, job_args):  # noqa: F811
     job_args["code_commit"] = "invalid"
     with pytest.raises(experiments.LedgerError, match="code_commit"):
         coordinator.create_job(*env, **job_args)
     assert dstore.list_jobs(env[0]) == []
     assert dstore.canonical_head(env[0], JOB_ID) is None
+
+
+def test_create_job_refuses_a_state_name_the_trainer_cannot_read(env, job_args):  # noqa: F811
+    job_args["b_layout"] = (("l0.q_proj.other", (4, 2)),)
+    with pytest.raises(ValueError, match="state tensor name"):
+        coordinator.create_job(*env, **job_args)

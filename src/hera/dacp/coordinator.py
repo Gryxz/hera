@@ -31,6 +31,13 @@ def create_job(conn: sqlite3.Connection, store, gateway, *, base_model: str, tra
         for worker in sorted(workers):
             if conn.execute("SELECT 1 FROM workers WHERE worker_id=?", (worker,)).fetchone() is None:
                 raise ValueError(f"unknown worker: {worker}")
+        for layout in (a_layout, b_layout):
+            if len({name for name, _ in layout}) != len(layout):
+                raise ValueError("duplicate tensor name in layout")
+            if tensorfile.expected_size(tuple(sorted(layout)), salt=0) > tensorfile.MAX_BYTES:
+                raise ValueError("tensor layout exceeds the file size limit")
+        if any(not name.endswith(".b") for name, _ in b_layout):
+            raise ValueError("state tensor name must end in .b")
 
         derived = dict(job_id=job_id, coordinator_id=coordinator_id, seed=seed_hex, base_model=base_model,
                        train_set=train_set, eval_sets=eval_sets, heldout_list=heldout_list,

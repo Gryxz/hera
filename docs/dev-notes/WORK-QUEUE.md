@@ -22,13 +22,13 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
   The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
-- [x] B1 (3a24706, d7fd50b) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+- [x] B1 (3a24706, d7fd50b, b5fe0d6) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
   Finished runs now have a repository class available when recording trajectories locally.
 - [x] B2 (223a424) PROMO-1: leave open disputes out of the rollback rate and hold rule-based promotion and rollback while one is open.
 - [x] B3 (a7240b9) `python -m hera.cli` now starts after all command parsers are defined. Verified in a subprocess.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
-- [x] C01 T21 Job creation. The owner confirmed that `create_job` requires `params["created_ms"]`.
+- [x] C01 (d18d023) T21 Job creation. The owner confirmed that `create_job` requires `params["created_ms"]`.
 - [ ] C02 T15 Worker: run `train` jobs
 - [ ] C03 T20 Local sandboxed runs on the coordinator
 - [ ] C04 T22 Round driver, part 1

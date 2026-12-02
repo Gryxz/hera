@@ -19,7 +19,7 @@
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
 | T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
-| T21 | done | C01 | `coordinator.create_job` validates public inputs, records the scanned manifest and pins the genesis checkpoint in one transaction | The owner confirmed `created_ms` is required in `params` on 2026-12-02. |
+| T21 | done | d18d023 | `coordinator.create_job` validates public inputs, records the scanned manifest and pins the genesis checkpoint in one transaction | The owner confirmed `created_ms` is required in `params` on 2026-12-02. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
