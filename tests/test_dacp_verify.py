@@ -29,7 +29,7 @@ def receipt_for(delta, rs, rs_hash, **kw):
     kw = dict(kw)
     dh = kw.pop("delta_hash", hashlib.sha256(delta).hexdigest())
     base = dict(job=rs.job, round_spec=rs_hash, state=rs.state, delta=dh,
-                round=rs.round, slot=rs.slot, steps_done=10, examples=40, tokens=100, loss_first_e6=1,
+                round=rs.round, slot=rs.slot, steps_done=10, examples=40, tok_count=100, loss_first_e6=1,
                 loss_last_e6=1, wall_ms=1, peak_mem_mb=1, backend="fake", compute_dtype="fp32",
                 trainer_version="1.0.0", yielded=False)
     base.update(kw)
@@ -149,3 +149,63 @@ def test_no_model_in_verdict_path():
                 mods = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
             for m in mods:
                 assert not m.startswith(bad), (name, m)
+
+
+def test_spot_verdict_fails_closed_on_unusable_input():
+    # a verdict function never raises on a hostile delta: anything it cannot compare is a mismatch
+    a = tens()
+    inf = {n: (s, array.array("f", [float("inf")] * len(x))) for n, (s, x) in a.items()}
+    nan = {n: (s, array.array("f", [float("nan")] * len(x))) for n, (s, x) in a.items()}
+    huge = {n: (s, array.array("f", [3.0e38] * len(x))) for n, (s, x) in a.items()}
+    neg = {n: (s, array.array("f", [-3.0e38] * len(x))) for n, (s, x) in a.items()}
+    other = {"l9.q_proj.b": ((1,), array.array("f", [1.0]))}
+    for worker in (inf, nan, other):
+        v, rel = verify.spot_verdict(worker, a, M)
+        assert (v.ok, v.reason, rel) == (False, "spot", verify.REL_L2_MAX_E6)
+    v, rel = verify.spot_verdict(huge, neg, M)            # the difference overflows float32
+    assert (v.ok, v.reason, rel) == (False, "spot", verify.REL_L2_MAX_E6)
+    zero = {n: (s, array.array("f", [0.0] * len(x))) for n, (s, x) in a.items()}
+    v, rel = verify.spot_verdict(huge, zero, M)           # finite but beyond the integer range of a record
+    assert (v.ok, v.reason, rel) == (False, "spot", verify.REL_L2_MAX_E6)
+    assert verify.REL_L2_MAX_E6 == 2 ** 62
+
+
+def test_example_tolerances_fit_the_honest_toy_run():
+    """The example manifest is the toy's calibrated manifest (architect, 2026-12-02): on an honest run of the fake
+    backend no delta is rejected and the run converges. With `canary_tol_e6 = 1000` (the first draft) every honest
+    delta was rejected as `canary` from round 5 on: correcting a momentum overshoot lowers the toy's canary loss
+    by up to 7,897 millionths."""
+    from hera.dacp import tensorfile
+    from hera.dacp.trainer import fake_backend
+    layout = (("l0.q_proj.b", (8, 4)), ("l0.v_proj.b", (8, 4)))
+    examples = tuple(tensorfile.Example(i, 0, (1, 2)) for i in range(8))
+    job = records.example_job(slots=3, n_tensors=2, n_params=64)
+    backend = fake_backend.Backend()
+    sets = {"probe": examples, "canary": examples, "regress": examples}
+
+    def score(t):
+        return records.CandidateScore(**backend.evaluate(None, job, None, [t], sets)[0])
+
+    theta, velocity = tensorfile.zeros_like(layout), tensorfile.zeros_like(layout)
+    genesis = score(theta)
+    rolled_back, reset, worst_drop = [], False, 0
+    for rnd in range(1, 21):
+        head = score(theta)
+        delta = aggregate.sub(backend.train(None, job, None, theta, examples, lambda: "")["b"], theta)
+        cand = {n: (s, array.array("f", [x + y for x, y in zip(theta[n][1], delta[n][1])])) for n, (s, _) in theta.items()}
+        cand_score = score(cand)
+        worst_drop = max(worst_drop, head.canary_loss_e6 - cand_score.canary_loss_e6)
+        assert verify.probe_verdict(cand_score, head, job).ok, rnd
+        zero = tensorfile.zeros_like(layout)
+        new_theta, new_velocity, _ = aggregate.aggregate_round(theta, zero if reset else velocity,
+                                                               {0: delta, 1: delta, 2: delta}, job)
+        g = gate.round_gate(score(new_theta), head, genesis.regress_loss_e6,
+                            aggregate.to_e6(aggregate.norm(new_theta)), job)
+        if g.ok:
+            theta, velocity, reset = new_theta, new_velocity, False
+        else:
+            rolled_back.append((rnd, g.reason))
+            reset = True
+    assert rolled_back == [(2, "probe")]                       # the momentum overshoot the restart rule exists for
+    assert score(theta).probe_loss_e6 * 1000 <= genesis.probe_loss_e6
+    assert 1000 < worst_drop < job.canary_tol_e6 // 5          # honest noise sits well inside the tolerance

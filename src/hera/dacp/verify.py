@@ -67,10 +67,20 @@ def probe_verdict(score, head_score, manifest) -> Verdict:
     return Verdict(True)
 
 
+REL_L2_MAX_E6 = 2 ** 62          # reported when the two deltas cannot be compared at all (the E6 record bound)
+
+
 def spot_verdict(worker_delta, evaluator_delta, manifest) -> tuple[Verdict, int]:
-    diff = aggregate.sub(worker_delta, evaluator_delta)
-    denom = max(aggregate.norm(evaluator_delta), 1e-12)
-    rel = aggregate.norm(diff) / denom
+    """Relative L2 between the worker's delta and the evaluator's. Fails closed: a layout mismatch, a
+    non-finite value or an overflow is a `spot` mismatch with `REL_L2_MAX_E6`, never an exception."""
+    try:
+        diff = aggregate.sub(worker_delta, evaluator_delta)
+        denom = max(aggregate.norm(evaluator_delta), 1e-12)
+        rel = aggregate.norm(diff) / denom
+    except (ValueError, OverflowError, ArithmeticError):
+        return _bad("spot"), REL_L2_MAX_E6
+    if not math.isfinite(rel) or rel * 1_000_000 >= REL_L2_MAX_E6:
+        return _bad("spot"), REL_L2_MAX_E6
     rel_e6 = aggregate.to_e6(rel)
     if Fraction(rel) > Fraction(manifest.spot_rel_l2_e6, 10 ** 6):
         return _bad("spot"), rel_e6
