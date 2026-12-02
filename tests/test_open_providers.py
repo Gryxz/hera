@@ -55,8 +55,6 @@ def test_deeply_nested_tool_arguments_become_invalid_call():
     assert [c.name for c in calls] == ["__invalid__", "ok"]
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-5: make_tool_call's dedupe appends '_' without a length "
-                                       "bound, producing a >64-char id that _validate later rejects")
 def test_renumbered_tool_call_id_stays_valid():
     base = "call_60"
     raws = [{"id": base + "_" * k, "function": {"name": "x", "arguments": "{}"}} for k in range(58)]

@@ -108,8 +108,10 @@ def make_tool_call(index: int, call_id, name, arguments, seen: set[str]) -> Tool
     a ToolCall named "__invalid__" whose arguments hold the raw text (capped)."""
     cid = call_id if isinstance(call_id, str) and _ID_OK.fullmatch(call_id) and call_id not in seen \
         else f"call_{index}"
-    while cid in seen:
-        cid += "_"
+    n = 0
+    while cid in seen:                                   # bounded: the id never grows past 64 characters
+        n += 1
+        cid = f"call_{index}_{n}"
     seen.add(cid)
     if not (isinstance(name, str) and _ID_OK.fullmatch(name)) or name == INVALID_TOOL:
         raw = arguments if isinstance(arguments, str) else json.dumps(arguments, default=str)
