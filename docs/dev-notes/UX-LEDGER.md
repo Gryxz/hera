@@ -1,0 +1,43 @@
+# UX and Rust ledger
+
+Tickets of [HERA-UX-RUST-DECISIONS.md](HERA-UX-RUST-DECISIONS.md), worked in ticket order UX-T01, UX-T02, UX-T03,
+UX-T04, UX-T05, UX-T06, RS-T01, RS-T02.
+
+| Ticket | Status | Commit | Notes |
+|---|---|---|---|
+| UX-T01 | done | 35d4b46 | `ui/readonly.py`; boundary test also allows `textual` inside a function of `ui/tui_textual.py` only (for UX-T06, not built) |
+| UX-T02 | done | 4ba144e | `ui/views.py`; golden output of the five commands is byte-identical; `tests/ui_fixtures.py` is shared by the UI tests |
+| UX-T03 | done | 7e19512 | `ui/render.py`, `ui/watch.py`, `hera watch`. The opt-in live-device check (one minute beside `hera run`, in a named terminal) is for the owner and was not run |
+| UX-T04 | done | e701d0b | `ui/html.py`, `hera report --html PATH [--force]` |
+| UX-T05 | skipped | | Depends on DACP T28, which is not in `DACP-LEDGER.md` (the coordinator tickets T21 to T28 are not built) |
+| UX-T06 | skipped | | Needs the owner to choose option D in addition to B; DR-UX1 was approved "as recommended", which is B only |
+| RS-T01 | done | ef14393 | `bench.py`, `hera bench`. `aggregate` and `scan` report `skipped` because `hera.dacp.aggregate` and `hera.dacp.seeds` do not exist yet. The opt-in `hera bench --json` on Mac and PC is for the owner |
+| RS-T02 | skipped | | Only applies if the owner, after RS-T01's numbers, names one component that clears the bar; none is named |
+
+## Questions
+
+- UX-T02: `experiments(conn, kind, target)` returns the listing. The `hera exp list --target` branch prints a
+  promotion history (a different query over `decisions`), so it stays in `cli.py`; the view's `target` argument
+  only filters the listing. Confirm, or ask for a `promotion_history` view.
+- UX-T02: the `watch` screen needs the newest events of the newest task. Added `views.latest_task(conn)` (not in the
+  ticket) so `watch` can ask for `task_events(after_seq=last_seq - 10)`. `task_events` takes `limit=None` for "all",
+  which `hera task status` uses.
+- UX-T02: `hera task status` still computes its `summary:` and health lines in `cli.py` (they need
+  `hera.agent.orchestrator`, which `hera/ui` may not import).
+- UX-T03: event lines in `hera watch` show `[seq] kind`, not the full sentence of `format_event` (that function
+  lives in `cli.py`, and `hera/ui` may not import `hera.agent`). Should `format_event` move into `hera/ui`?
+- UX-T03: `watch.run(..., out=sys.stdout)` looks `sys.stdout` up at call time (`out=None` default) so a redirected
+  stdout is honoured; the behaviour is otherwise as the ticket says. With `TERM` unset, terminal mode is allowed
+  (only `TERM=dumb` turns it off), as written.
+- UX-T04: the test needs "no `http://` or `https://` anywhere in the document", but a worker's address is stored as
+  `https://...`. The report shows addresses without the scheme. Confirm.
+- UX-T04: the ticket names no source for the chart's y value ("round against `probe_loss_e6`"): I plot the integer
+  mean of the slots' `probe_loss_e6` per round (`DacpSlot` gained a `probe_loss_e6` field for it).
+- UX-T04: a path with a directory part is used as given (it may be outside `<HERA_HOME>`); only a bare file name is
+  placed under `<HERA_HOME>/reports/`, as the ticket says. A missing parent folder is an error, not created.
+- UX-T04: the hostile-worker test uses a hostile worker address, because worker ids and labels are constrained by
+  the schema and the worker `name` column is not shown.
+- RS-T01: the `aggregate` and `scan` benchmarks call `seeds.a_values`, `aggregate.aggregate_round` and
+  `seeds.stream` with guessed argument shapes (those modules do not exist here). They are guarded by `hasattr` and
+  never run today. Check them against the real signatures when DACP T07 and the seeds module land. The `scan`
+  benchmark could use a stdlib byte generator meanwhile; that is a design choice, so it is left skipped.
