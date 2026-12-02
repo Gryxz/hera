@@ -110,7 +110,7 @@ REQUIRED_FIELDS: dict[str, Any] = {
     "backends": _is_list(lambda b: b in BACKENDS),
     "gpus": _is_list(_is_gpu),
     "runtimes": _is_list(_is_runtime),
-    "mode": lambda v: v in ("jobs", "serve"),
+    "mode": lambda v: v in ("jobs", "serve", "mirror"),
 }
 OPTIONAL_FIELDS: dict[str, Any] = {
     "max_concurrent": lambda v: _is_int(v, 1),

@@ -208,7 +208,7 @@ class ProbeReply(_Message):
     backends: tuple = _f(_list(_enum("metal", "cuda", "rocm", "vulkan", "cpu"), 5))
     gpus: tuple = _f(_list(GpuInfo))
     runtimes: tuple = _f(_list(RuntimeInfo))
-    mode: str = _f(_enum("jobs", "serve"))
+    mode: str = _f(_enum("jobs", "serve", "mirror"))
     max_concurrent: int = _f(_int(1, 64), optional=True)
     disk_free_bytes: int = _f(INT, optional=True)
     power_class: str = _f(_enum("laptop", "desktop"), optional=True)
