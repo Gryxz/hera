@@ -98,9 +98,12 @@ TOOL_SPECS: tuple[dict, ...] = (
                     "Hidden checks are not run here.",
      "parameters": {"type": "object", "properties": {}}},
     {"name": "read_visible_check",
-     "description": "Read a visible check file (read-only). A directory path lists its entries.",
-     "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
-                    "required": ["path"]}},
+     "description": "Read a visible check file (read-only; at most 400 lines and 64 KB per call). "
+                    "Use start_line to continue. A directory path lists its entries.",
+     "parameters": {"type": "object", "properties": {
+         "path": {"type": "string"},
+         "start_line": {"type": "integer", "description": "first line, 1-based, default 1"}},
+         "required": ["path"]}},
     {"name": "submit",
      "description": "Finish: you are done. Give a short summary, the files you expect to have changed "
                     "(declared_scope) and, if you copied an existing pattern, a twin_pattern.",
@@ -414,7 +417,7 @@ class ToolBox:
                                                 "new": (str, True)}),
             "run_command": (self._run_command, {"argv": ("strlist", True), "timeout_s": (int, False)}),
             "run_visible_checks": (self._run_visible, {}),
-            "read_visible_check": (self._read_visible, {"path": (str, True)}),
+            "read_visible_check": (self._read_visible, {"path": (str, True), "start_line": (int, False)}),
             "submit": (self._submit, {"summary": (str, True), "declared_scope": ("strlist", True),
                                       "twin_pattern": (str, False)}),
             "dispute": (self._dispute, {"check_id": (str, True), "requirement_id": (str, True),
@@ -789,7 +792,7 @@ class ToolBox:
             text = text.encode("utf-8")[:VISIBLE_FEEDBACK_MAX].decode("utf-8", "ignore") + "\n[truncated]"
         return _R(text or "(no feedback)")
 
-    def _read_visible(self, path: str) -> _R:
+    def _read_visible(self, path: str, start_line: int = 1) -> _R:
         if self.visible_checks_dir is None:
             return _err("there are no visible checks for this task")
         real, _ = _locate(str(self.visible_checks_dir), path)
@@ -800,7 +803,7 @@ class ToolBox:
             return _err("no such file")
         if is_dir:
             return self._list_dir(base_real, real)
-        return self._read_text(base_real, real, 1, READ_MAX_LINES)
+        return self._read_text(base_real, real, start_line, READ_MAX_LINES)
 
     # ---- ending the attempt -----------------------------------------------------------
     def _submit(self, summary: str, declared_scope: list, twin_pattern: str = "") -> _R:

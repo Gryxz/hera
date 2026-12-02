@@ -37,8 +37,6 @@ def test_read_file_never_skips_lines_of_non_utf8_text(conn, toy):
     assert f"L{nxt - 1:03d}" in out          # every line before the continuation point was shown
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG AGENTTOOLS-2: read_visible_check tells the model to "
-                   "'continue with start_line=N' but rejects a start_line argument, so the rest is unreadable")
 def test_read_visible_check_can_continue_where_it_says(conn, toy, tmp_path):
     vis = tmp_path / "vis"
     vis.mkdir()
