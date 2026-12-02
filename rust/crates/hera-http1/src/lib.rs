@@ -22,6 +22,18 @@
 //!
 //! The request side is this crate's own fixed format ([`write_request`]), checked byte for byte
 //! by its unit tests.
+//!
+//! # Known differences from http.client
+//!
+//! - [`BodyRead::All`] takes a `max` that Python does not have: once more than `max` body bytes
+//!   have arrived, the read fails with [`Http1Error::BodyTooLarge`], whatever would follow.
+//! - A chunk size of -1 fails with `IncompleteRead`, as in Python, but without first reading
+//!   the rest of the input as Python does.
+//! - A failed read is [`Http1Error::Io`]; Python raises the socket's own exception.
+//! - Not covered by any vector: for a `multipart/*` `Content-Type` whose RFC 2231 `boundary*`
+//!   parameter names a charset Python's codecs refuse (`undefined`, `idna`, a name holding
+//!   NUL), the `email` parser raises `UnicodeError` or `ValueError` inside `begin()`. This crate
+//!   does not decode MIME parameters, so it returns such a response.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
