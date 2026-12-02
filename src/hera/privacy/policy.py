@@ -1,6 +1,8 @@
 """Local privacy policy: which repository has which class. Missing entry means sensitive."""
 from __future__ import annotations
 import os
+import sqlite3
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +42,18 @@ class Policy:
 
 
 _STRICTNESS = [RepoClass.PUBLIC, RepoClass.PERSONAL, RepoClass.PROPRIETARY, RepoClass.SENSITIVE]
+
+
+def record_repo_class(conn: sqlite3.Connection, repo_id: str, cls: RepoClass) -> None:
+    """Record a class or tighten a known prior class atomically. An invalid prior class stays unusable."""
+    if not repo_id:
+        return
+    weaker = [prior.value for prior in _STRICTNESS[:_STRICTNESS.index(cls)]]
+    placeholders = ", ".join("?" for _ in weaker) or "NULL"
+    conn.execute("INSERT INTO repo_policy(repo_id, class, set_at) VALUES(?, ?, ?) "
+                 "ON CONFLICT(repo_id) DO UPDATE SET class=excluded.class, set_at=excluded.set_at "
+                 f"WHERE repo_policy.class IN ({placeholders})",
+                 (repo_id, cls.value, time.time(), *weaker))
 
 
 def _stat(p: Path) -> os.stat_result | None:

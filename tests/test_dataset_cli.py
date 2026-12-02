@@ -38,6 +38,7 @@ def _attempt(conn, task, repo, cls):
 
 @pytest.fixture
 def seeded(home):
+    _write_policy(home, **{"repo-pub": "public", "repo-pers": "personal"})
     conn = db.connect(paths.db_path())
     for i in range(6):
         _attempt(conn, f"t-pub-{i}", "repo-pub", "public")
@@ -45,6 +46,12 @@ def seeded(home):
     conn.commit()
     conn.close()
     return home
+
+
+def _write_policy(home, **classes):
+    (home / "policy" / "policy.toml").write_text("".join(
+        f'[[repo]]\nid = "{repo}"\npath = {json.dumps(str(home / repo))}\nclass = "{cls}"\n'
+        for repo, cls in classes.items()), encoding="utf-8")
 
 
 def build(capsys, *args):
@@ -96,6 +103,32 @@ def test_non_public_only_with_allow_class(seeded, capsys):
     both = build(capsys, "--allow-class", "public", "--allow-class", "personal")[1]
     assert "exported=7" in both and field(both, "label") == "personal"
     assert field(both, "dataset id") != field(plain, "dataset id")
+
+
+def test_build_uses_stricter_of_recorded_and_current_class(seeded, capsys):
+    _write_policy(seeded, **{"repo-pub": "proprietary", "repo-pers": "public"})
+
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=0" in out
+    code, out, _ = build(capsys, "--allow-class", "personal", "--allow-class", "proprietary")
+    assert code == 0 and "exported=7" in out and field(out, "label") == "proprietary"
+
+
+def test_build_defaults_to_sensitive_for_repo_missing_from_current_policy(seeded, capsys):
+    _write_policy(seeded, **{"repo-pers": "personal"})
+
+    code, out, _ = build(capsys, "--allow-class", "public", "--allow-class", "personal")
+    assert code == 0 and "exported=1" in out
+
+
+def test_build_rejects_invalid_policy_without_recording_export(seeded, capsys):
+    (seeded / "policy" / "policy.toml").write_text("[[repo]\n", encoding="utf-8")
+
+    code, _, err = build(capsys)
+    assert code == 2 and "policy" in err
+    conn, ids = ledger()
+    conn.close()
+    assert ids == []
 
 
 def test_show_prints_counts_and_filters(seeded, capsys):
