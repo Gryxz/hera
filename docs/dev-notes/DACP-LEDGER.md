@@ -19,8 +19,9 @@
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
 | T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
-| T15 | done | see commit | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
-| T20 | done | see commit | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
+| T15 | done | 773a870 | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
+| T20 | done | d529a80 | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
+| T21 | SKIPPED-UNCLEAR | ed9378e | The existing record bound cannot represent the required current wall-clock milliseconds. Needs architect clarification. |
 | T22 | blocked | | Requires T21 (see the manifest timestamp question). |
 | T23 | blocked | | Requires T22. |
 | T24 | blocked | | Requires T23. |
@@ -28,21 +29,19 @@
 | T26 | blocked | | Requires T25. |
 | T27 | blocked | | Requires T26. |
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
-| T30 | SKIPPED-UNCLEAR | | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
-| T31 | SKIPPED-UNCLEAR | | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
+| T30 | SKIPPED-UNCLEAR | 228e691 | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
+| T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
 | T32 | blocked | | Requires T28. |
-| T33 | SKIPPED-UNCLEAR | | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
-| T34 | SKIPPED-UNCLEAR | | Inherits the same unresolved preflight layout contract from T33. |
+| T33 | SKIPPED-UNCLEAR | 52b2d96 | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
+| T34 | SKIPPED-UNCLEAR | 2132855 | Inherits the same unresolved preflight layout contract from T33. |
 | T36 | blocked | | Requires T28. |
-| T21 | SKIPPED-UNCLEAR | | No production or test changes. Test-first attempt exposed an existing record bound that cannot represent the required current wall-clock milliseconds. | needs architect clarification |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
-## Questions (for the architect; one blocks T21)
+## Questions for the architect
 
 - T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
 - T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
-
 - T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
 - T30: when a simulated mid-chain state is replaced under its original hash, the store's hash-verifying `get` causes the required whole-chain check to return `(None, 0)`. The test's requirement that no head be newer than the preceding round permits this result, but the ticket also says B continues the remaining rounds without specifying what to do when no head is adopted. Should B stop with a result identifying hard verification failure, and what fields must `Result2` expose? The simulator has no `Result2` definition. The existing verification checks remain unchanged.
 - T21 confirmation before implementation (2026-12-02): `created_ms` is required in `params`, as stated above. It is an audit field supplied by the caller; `create_job` does not read a clock.
