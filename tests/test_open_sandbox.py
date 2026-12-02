@@ -65,9 +65,6 @@ def test_huge_file_limit_does_not_escape_as_subprocess_error(tmp_path):
 
 
 # ---- SANDBOX-3 ----------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SANDBOX-3: run() leaks its private temp dir (and the "
-                   "child's files in it) when the child chmods a subdirectory to 000; rmtree "
-                   "ignore_errors silently gives up")
 def test_private_tmp_removed_even_if_child_locks_it(tmp_path):
     code = ("import os\n"
             "t = os.environ['TMPDIR']\n"

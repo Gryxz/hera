@@ -25,6 +25,7 @@ import contextlib
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -343,6 +344,25 @@ def _make_preexec(limits: Limits):
     return apply
 
 
+def _remove_private(root: str) -> None:
+    """Delete a run's private temp dir even if the child took the permissions off a directory in it.
+    The approach of worker/runtime._open_up (not imported: that module imports this one): add
+    owner rwx to real directories only, checked with lstat so never via a symlink, the root first
+    and then each directory before os.walk enters it."""
+    def open_dir(p: str) -> None:
+        try:
+            st = os.lstat(p)
+            if stat.S_ISDIR(st.st_mode):
+                os.chmod(p, stat.S_IMODE(st.st_mode) | 0o700)
+        except OSError:
+            pass
+    open_dir(root)
+    for dirpath, dirnames, _files in os.walk(root):       # top-down: opened before it is entered
+        for d in dirnames:
+            open_dir(os.path.join(dirpath, d))
+    shutil.rmtree(root, ignore_errors=True)
+
+
 # ---- running ----------------------------------------------------------------------------
 def _drain(stream, cap: int, buf: bytearray, flag: list) -> None:
     try:
@@ -633,6 +653,6 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
         return RunResult(None if timed_out else proc.returncode, bytes(out), bytes(err),
                          timed_out, trunc[0], time.monotonic() - t0, mechanism)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        _remove_private(tmp)
         if mark_dir is not None:
             shutil.rmtree(mark_dir, ignore_errors=True)
