@@ -24,7 +24,7 @@
 | T21 | done | 19f1b1d | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
 | T22 | done | 7fb6a3b | Round dispatch with pinned preflighted workers, persisted slot attempts, capped downloads and deadline release. 15 in-process fake-worker tests. |
 | T23 | done | this commit | Screens and measures delivered deltas, gates the aggregate, and writes round accounting and verified checkpoints. Uses a lease-bound worker receipt to attribute a delta with another immutable origin. 16 fake-workflow tests. |
-| T24 | ready | | T23 completed. |
+| T24 | done | see T24 commit | Spot checks rebuild the original local input tree from persisted hashes. Local recomputation supplies replacements under enforcement. Schema v16 records unavailable checks without an evaluator artifact or measurement and preserves existing ledger rows and guards. |
 | T25 | ready | | T23 completed. |
 | T26 | blocked | | Requires T25. |
 | T27 | blocked | | Requires T26. |

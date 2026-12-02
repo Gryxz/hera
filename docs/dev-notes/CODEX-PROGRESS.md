@@ -12,6 +12,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T21 | Added public-input and worker validation, scanned manifest creation, experiment/job registration, and a pinned genesis checkpoint. Widened only `JobManifest.created_ms` to `2**53-1` after owner approval. | 38 passed in test_dacp_job_create.py and test_dacp_records.py; 303 passed across DACP, network-isolation and authority-isolation tests excluding the known sandbox GPU fixture failure. |
 | T22 | Dispatches capped, pinned training to preflighted workers. Persists attempts, excludes base model objects and worker-origin inputs, and releases leases at the round deadline. | 15 targeted passed. DACP, network and authority isolation: 329 passed, 1 skipped and the documented macOS CUDA mock failure reproduced. |
 | T23 | Screens, evaluates and gates delivered updates. Records lease-bound contributions without changing artifact ownership. Commits a verified checkpoint and updates the pin atomically. | 16 workflow tests passed. DACP, experiment ledger, reliability, network and authority isolation: 444 passed, 1 skipped and 1 deselected for the known macOS CUDA mock failure. |
+| T24 | Added local spot checks, replacement and calibration handling, and a v16 migration for unavailable measurements. | 40 focused tests passed. 563 passed, 1 skipped, 1 deselected across DACP, migrations and isolation. |
 
 ## Skipped / refuted
 
@@ -36,6 +37,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - PROMO-1 | Should the implementation change the recipe to filter disputed verdicts from reported rates and block human promotion overrides and human rollbacks while a dispute is open? The recipe's rollback guard only blocks rule-triggered rollback, and its rate fields still treat disputes as failures.
 
 ## Log
+
+- 2026-12-02, T24: seven tests failed and the no-draw control passed before implementation. Verified a fresh driver can recover the same original slot tree, and a v15 database migrates with prior results, artifact foreign keys and append-only protections intact. The known macOS CUDA mock was deselected in the broader check.
 
 - 2026-12-02, T33: confirmed the strict preflight constructor succeeds with its existing fields and raises `TypeError` when A/B layouts are supplied. Recorded the contract question without changing the backend, record or tests.
 - 2026-12-02, T34: confirmed that step 3 inherits T33's preflight contract. No backend code was added.
@@ -70,4 +73,4 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   Implemented lease-bound attribution and the screening, gating and commit steps. The 16 final workflow tests
   pass, including shared local-origin data, mismatched leases and receipts, and retry after failed evaluation.
 
-Next: T24.
+Next: T25.
