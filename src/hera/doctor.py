@@ -205,7 +205,11 @@ def check_proxy() -> Check:
     ambient = [k for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
                if os.environ.get(k, "").strip()]
     proxy = os.environ.get(PROXY_ENV, "").strip()
-    if proxy and urllib.parse.urlsplit(proxy).scheme.lower() not in ("http", "https"):
+    try:
+        scheme = urllib.parse.urlsplit(proxy).scheme.lower() if proxy else ""
+    except ValueError:
+        scheme = ""
+    if proxy and scheme not in ("http", "https"):
         return Check("proxy", WARN, f"{PROXY_ENV} is set but is not an http:// or https:// URL, so HERA ignores "
                      "it and remote providers connect directly",
                      f"write it as a URL, for example `export {PROXY_ENV}=http://host:port`")

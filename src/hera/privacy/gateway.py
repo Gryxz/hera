@@ -90,7 +90,11 @@ def remote_proxy_for(dest: "Destination") -> dict:
         return {}
     if urllib.parse.urlsplit(dest.url).scheme.lower() != "https":
         return {}
-    if urllib.parse.urlsplit(proxy).scheme.lower() not in ("http", "https"):
+    try:
+        proxy_scheme = urllib.parse.urlsplit(proxy).scheme.lower()
+    except ValueError:                      # e.g. an unbalanced IPv6 bracket: ignored, as doctor warns
+        return {}
+    if proxy_scheme not in ("http", "https"):
         return {}
     return {"https": proxy}
 

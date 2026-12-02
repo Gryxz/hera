@@ -26,7 +26,6 @@ HOST_PROVIDER = ('\n[providers.host]\nkind = "openai_compat"\nlocal = true\ntier
                  'url = "http://127.0.0.1:8091/v1/chat/completions"\n')
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DOCTOR-1: check_proxy crashes with ValueError on a HERA_HTTPS_PROXY with an unbalanced IPv6 bracket")
 def test_proxy_with_malformed_ipv6_host_does_not_crash_doctor(monkeypatch):
     monkeypatch.setenv("HERA_HTTPS_PROXY", "http://[::1")
     c = doctor.check_proxy()                     # urlsplit raises ValueError("Invalid IPv6 URL")
