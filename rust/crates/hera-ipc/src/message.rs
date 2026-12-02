@@ -137,7 +137,9 @@ pub struct Configure {
     /// `[["203.0.113.10", "127.0.0.1:45123"]]` (amendment A1).
     ///
     /// Python judges resolved addresses with its own functions, so a local test server has to
-    /// look like a remote address to Python and to the child's checks alike.
+    /// look like a remote address to Python and to the child's checks alike. The example's
+    /// `203.0.113.10` is a documentation address: it passes a worker's check, but the `tool`
+    /// check refuses it as not global, so a tool test needs an address that is global.
     #[cfg(feature = "test-seams")]
     #[serde(default)]
     pub test_connect: Vec<(std::net::IpAddr, std::net::SocketAddr)>,
@@ -222,7 +224,8 @@ pub struct Exchange {
 ///
 /// Answered by a `failure` instead when `dest` names no configured destination
 /// (`unknown_destination` at stage `check`), or when resolution fails or finds no address
-/// (`resolve_failed` at stage `resolve`). A held connection stays held.
+/// (`resolve_failed` at stage `resolve`). A `resolve`, answered or failed, leaves a held
+/// connection as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resolve {
@@ -247,10 +250,15 @@ pub struct Resolve {
 /// - `close` drops it;
 /// - any other `open`, a `configure`, or an `exchange` with another `id` or `dest` drops it
 ///   before doing anything else;
-/// - after a `failure`, nothing is held.
+/// - a `resolve`, answered or failed, leaves it as it is;
+/// - after a `failure` that answers an `open` or an `exchange`, nothing is held.
 ///
 /// Answered by `opened`, or by a `failure` at stage `check`, `resolve` (the check of `address`),
-/// `connect` or `handshake`.
+/// `connect` or `handshake`. A `model` destination is refused with `invalid_request` at stage
+/// `check`, because model destinations always take the one-shot path of [`Exchange`]. A worker
+/// whose certificate does not match its pin is `pin_mismatch` at stage `handshake`, although the
+/// connection itself succeeded: Python records that case as a "blocked" row, not as a failed
+/// connect (`_post_worker` in `gateway.py`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
@@ -299,7 +307,9 @@ pub enum ChildMessage {
     Resolved {
         /// The `id` of the `resolve` this answers.
         id: u64,
-        /// Every address the host resolved to, in resolver order, unjudged; never empty.
+        /// Every address the host resolved to, in resolver order, unjudged. Never empty, because
+        /// the child answers `resolve_failed` instead; decoding does not check this, so the
+        /// parent must.
         addresses: Vec<String>,
     },
     /// Answers `open`: the connection is open and held. Body: the peer's leaf certificate in

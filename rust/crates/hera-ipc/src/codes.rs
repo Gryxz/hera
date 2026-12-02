@@ -25,8 +25,11 @@ pub enum FailureCode {
     /// `local` whose host is not loopback.
     InvalidRequest,
     /// Cleartext `http` to a host that is not loopback by the rule of `is_loopback_url` in
-    /// `gateway.py` (`127.0.0.0/8`, `::1` or `localhost`), whatever the destination's `local`
-    /// says.
+    /// `gateway.py` (`localhost`, `127.0.0.0/8`, or an IPv6 address that Python's `ipaddress`
+    /// calls loopback: on Python 3.13 `::1` and the IPv4-mapped `::ffff:127.0.0.0/104`),
+    /// whatever the destination's `local` says. A destination marked `local` whose host is not
+    /// loopback is [`FailureCode::InvalidRequest`] instead, as `Gateway.add_destination` checks
+    /// that first.
     CleartextRefused,
     /// Name resolution failed or returned no address.
     ResolveFailed,
@@ -83,8 +86,9 @@ pub enum FailureCode {
     UnknownProtocol,
     /// A chunk size below -1: the `ValueError` `http.client` lets through for a negative size.
     ///
-    /// `http.client` turns a chunk size that is not hexadecimal, and a size of -1, into
-    /// `IncompleteRead`, so those are [`FailureCode::IncompleteBody`].
+    /// `http.client` reads a chunk size with `int(line, 16)`, so `0x5` and `1_0` are sizes too.
+    /// It turns a line that `int` refuses, and a size of -1, into `IncompleteRead`, so those are
+    /// [`FailureCode::IncompleteBody`].
     InvalidChunkSize,
 }
 
@@ -198,8 +202,8 @@ impl Stage {
 /// this `stage`: the value of [`ExchangeFailure::may_have_arrived`].
 ///
 /// Mirrors `_may_have_arrived` in `gateway.py` as Python applies it on the model path, where
-/// urllib wraps every error raised while connecting and writing, and none raised while reading.
-/// The rule, in order:
+/// urllib wraps in `URLError` every `OSError` raised while connecting and writing (`h.request`),
+/// TLS errors included, and nothing raised while reading. The rule, in order:
 ///
 /// 1. stage `read`: true. The whole request had been written.
 /// 2. code `deadline`: true. Every timeout counts as possibly arrived, as in Python, where a
@@ -209,7 +213,8 @@ impl Stage {
 ///    `certificate_invalid` and `pin_mismatch`, and for `connection_closed` at `handshake`: the
 ///    cases Python answers false for, a refused connection and a TLS error raised before the
 ///    request was complete. True for every other code, because unrecorded spend is the unsafe
-///    side.
+///    side. The false cases hold at `write` too, although request bytes may have left by then:
+///    Python cannot tell where inside `h.request` a wrapped error was raised.
 ///
 /// On the tool and worker paths Python ignores this field and decides by where the call stood
 /// when it failed (before or after the "sent" row), so this rule matters only for model

@@ -547,17 +547,22 @@ Everything is added to protocol version 1. No existing message, field, wire name
    - `open` (`id: u64`, `dest: string`, `address: string`, `deadline_ms: u32`) asks the child to check the
      destination and the address by the destination's kind, connect to exactly that address, complete TLS and,
      for a worker, the pin check, and then hold the connection. No request byte is written. `address` stays a
-     string: the child judges it, and one that does not parse is a `failure`, not a `fatal`.
+     string: the child judges it, and one that does not parse is a `failure`, not a `fatal`. A `model`
+     destination is refused with `invalid_request` at stage `check`. A worker whose certificate does not match
+     its pin is answered by a `failure` with `pin_mismatch` at stage `handshake`. Python writes a "blocked" row
+     for that case after a successful connect (GW:1210-1217), so R4's connection object must report it from
+     `peer_certificate()`, not raise it from `connect()`.
    - `close` (`id: u64`) drops the held connection.
 2. **Three child messages.** `resolved` (`id`, `addresses: [string]`) and `closed` (`id`) have an empty body.
    `opened` (`id`, `address: string`, `peer_cert_sha256: string or null`) carries the peer's leaf certificate in
    DER as its body, which the Python client's `peer_certificate()` returns (GW:1211).
 3. **The held connection.** The child holds at most one connection. An `exchange` whose `id` and `dest` equal those
    of the held `open` uses it. `close` drops it and always answers `closed`, also when nothing is held. Any other
-   `open`, a `configure`, or an `exchange` with another `id` drops the held connection first. An `exchange` with
-   no held connection is the one-shot path of section 3.5 (check, resolve, judge, connect, handshake, write,
-   read), and model destinations always use it. It follows that the Python client's lock (section 3.4) covers a
-   call's whole sequence of messages, not one message.
+   `open`, a `configure`, or an `exchange` with another `id` or `dest` drops the held connection first. A
+   `resolve`, answered or failed, leaves it as it is. After a `failure` that answers an `open` or an `exchange`,
+   nothing is held. An `exchange` with no held connection is the one-shot path of section 3.5 (check, resolve,
+   judge, connect, handshake, write, read), and model destinations always use it. It follows that the Python
+   client's lock (section 3.4) covers a call's whole sequence of messages, not one message.
 4. **Ten failure codes**, after the existing fifteen: `connect_refused`, `connection_reset`, `connection_closed`,
    `broken_pipe`, `certificate_invalid`, `incomplete_body`, `too_many_headers`, `line_too_long`,
    `unknown_protocol` and `invalid_chunk_size`. Each stands for one Python exception class, named in its doc
@@ -575,14 +580,17 @@ Everything is added to protocol version 1. No existing message, field, wire name
 6. **A third `test-seams` field of `configure`**: `test_connect`, a list of `[address, socket address]` pairs, for
    example `[["203.0.113.10", "127.0.0.1:45123"]]`. A TCP connection to the first address goes to the second
    socket address instead, while the address is still judged and reported as the first. A release build refuses
-   the field like any unknown field.
+   the field like any unknown field. The example's `203.0.113.10` is a documentation address: a worker accepts
+   it, but the `tool` check refuses it as not global, so a tool test needs a global address.
 
 The same ticket corrects doc comments without changing any type. `response.status` may be any status, 3xx
 included, because the child never follows a redirect. `redirect_refused` is reserved and not sent in protocol 1;
 the code stays so the list does not change. For a `tool` or `worker` destination, `max_response_bytes` cuts the body
 the way `http.client`'s `read(n)` does, without an error; for a `model` destination a longer body is
 `response_too_large`. `http` is accepted exactly when the host is loopback by the `is_loopback_url` rule, whatever
-`local` says, and `local: true` with a host that is not loopback is `invalid_request`.
+`local` says, and `local: true` with a host that is not loopback is `invalid_request`, which is checked first, as in
+`add_destination` (GW:621-626). The rule follows Python's `ipaddress`, which on Python 3.13 also counts the
+IPv4-mapped `::ffff:127.0.0.0/104` as loopback.
 
 ### 12.2 Why
 
@@ -596,7 +604,12 @@ the way `http.client`'s `read(n)` does, without an error; for a `model` destinat
    into `redirect_refused` would change what callers see.
 3. **Reason strings are exception class names.** Python writes `transport error: ` followed by the class name of
    the exception (GW:1056, GW:1136, GW:1142, GW:1192). R4 can produce the same strings from `(code, stage)` only
-   if the codes are as fine as those classes. Section 11 left this unverified.
+   if the codes are as fine as those classes. Section 11 left this unverified. On the model path, urllib wraps
+   an error raised while connecting, in the handshake or while writing, and the reason names the wrapper,
+   `URLError` (GW:1140-1142). There the string depends on the stage, and the finer codes change it only at stage
+   `read`. An exception without a code of its own, such as `ConnectionAbortedError`, falls under
+   `connect_failed`, `tls_failed`, `write_failed` or `read_failed`, so R4 cannot reproduce its class name. That
+   gap is known and rare.
 4. **http to loopback, and body cuts.** Python accepts `http` exactly for a loopback URL, not by the `local` flag
    (GW:108, GW:621-626). The tool and worker paths read at most `max_response_bytes + 1` bytes and cut the rest
    (GW:1084, GW:1227), while the model path reads the whole body (GW:1131). The earlier doc comments in `hera-ipc`
@@ -610,6 +623,12 @@ the way `http.client`'s `read(n)` does, without an error; for a `model` destinat
 
 - **Section 3.5**, where `redirect_refused` is listed among the failure codes as the answer to a 3xx. The code stays
   in the list but is not sent; a 3xx is a `response`. The message tables of section 3.5 gain the messages of 12.1.
+- **Section 3.5, the `local` and `max_response_bytes` rows of the `Destination` table.** `http` is accepted by the
+  loopback rule of 12.1, not by `local`. The body cap cuts the body for `tool` and `worker` and fails a `model`
+  exchange with `response_too_large`.
+- **Section 4.4**, "connection objects forward one request as one `exchange`". A tool or worker connection object
+  sends `open` when it connects, then the request as an `exchange` with the same `id`, or `close` if it is closed
+  unused.
 - **Section 4.6 item 4**, "Cargo feature `test-seams` adds two `configure` fields". It adds three.
 - **Section 4.7, last paragraph.** Its last sentence ("A 3xx status is returned to the gateway crate, which turns
   it into `redirect_refused`") is replaced: the gateway crate returns the 3xx as a `response`. Its body cap works

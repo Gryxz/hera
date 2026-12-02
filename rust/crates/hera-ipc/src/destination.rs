@@ -67,9 +67,12 @@ pub struct Destination {
     /// `true` only for a loopback destination.
     ///
     /// Whether `http` is accepted does not depend on this field: it is accepted exactly when the
-    /// host is loopback by the rule of `is_loopback_url` in `gateway.py` (`127.0.0.0/8`, `::1`
-    /// or `localhost`), as `Gateway.add_destination` decides it, and refused otherwise with
-    /// `cleartext_refused`. `local: true` with a host that is not loopback is `invalid_request`.
+    /// host is loopback by the rule of `is_loopback_url` in `gateway.py`, as
+    /// `Gateway.add_destination` decides it, and refused otherwise with `cleartext_refused`; see
+    /// [`FailureCode::CleartextRefused`] for the rule. `local: true` with a host that is not
+    /// loopback is `invalid_request`, which is checked first.
+    ///
+    /// [`FailureCode::CleartextRefused`]: crate::FailureCode::CleartextRefused
     pub local: bool,
     /// Upper bound on one exchange in milliseconds; the smaller of this and the exchange's
     /// `deadline_ms` applies.

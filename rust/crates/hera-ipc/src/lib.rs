@@ -16,7 +16,8 @@
 //!   limits enforced before any large allocation;
 //! - [`message`]: the typed messages. Headers are parsed strictly: an unknown `type` or an unknown
 //!   field is refused, so a misspelt field cannot silently switch a check off;
-//! - [`codes`]: the closed lists of `failure.code`, `failure.stage` and `fatal.code` values.
+//! - [`codes`]: the closed lists of `failure.code`, `failure.stage` and `fatal.code` values, and
+//!   [`may_have_arrived`], the one rule for a failure's `may_have_arrived` field.
 //!
 //! [`SecretValue`] holds the value of a secret header. It cannot be printed, cloned or
 //! serialised, and no error in this crate ever contains input text, so a key that arrives in a
