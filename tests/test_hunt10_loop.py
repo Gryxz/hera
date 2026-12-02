@@ -17,7 +17,6 @@ class _Stub:
                             had_reply=True)
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LOOP-1: billed ReplyRejected (refusal/content_filter/truncated) is retried and billed twice (agent/loop.py _complete)")
 @pytest.mark.parametrize("kind", ["refusal", "content_filter", "truncated"])
 def test_billed_rejected_reply_is_not_resent(kind):
     """A reply that arrived and was billed (refusal / filtered / truncated) is deterministic-ish;
