@@ -11,6 +11,16 @@ name = "hera-gpu"
 path = "src/main.rs"
 
 [dependencies]
+# The only crate allowed beyond the gateway's list (DR-RUST-2 section 4.7): it opens NVML at run
+# time, so the probe builds and runs on machines without an NVIDIA driver.
+libloading.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Built for the tests only: the stub shared library the integration tests load by path.
+hera-nvml-stub = { path = "../hera-nvml-stub" }
 
 [lints]
 workspace = true
