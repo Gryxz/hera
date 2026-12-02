@@ -13,7 +13,7 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 (see AGENT-LOOP.md).
 
 ## A. Fix what is red
-- [ ] A1 `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
+- [x] A1 `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
   provider after a provider error. Read `docs/AGENT.md`.
   - If it specifies escalation, update the tests.
   - If it specifies stopping with PROVIDER_ERROR, change the fix.
