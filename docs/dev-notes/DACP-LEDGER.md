@@ -26,7 +26,7 @@
 | T23 | done | this commit | Screens and measures delivered deltas, gates the aggregate, and writes round accounting and verified checkpoints. Uses a lease-bound worker receipt to attribute a delta with another immutable origin. 16 fake-workflow tests. |
 | T24 | done | see T24 commit | Spot checks rebuild the original local input tree from persisted hashes. Local recomputation supplies replacements under enforcement. Schema v16 records unavailable checks without an evaluator artifact or measurement and preserves existing ledger rows and guards. |
 | T25 | done | this commit | Restartable job loop and final held-out gate, exact lease recovery, run-wide GC exclusion, and integer timing and work metrics. |
-| T26 | ready | | T25 completed. |
+| T26 | done | this commit | `dacp/mirror.py` uploads public, scanned checkpoint objects through DHCA, catches up strict bounded chains, and announces the head last after a durable commit. Transfer failures are ledger notes and do not roll back the round. Eight in-process tests cover success, catch-up, retries, no-offer behavior, privacy and transaction ownership. |
 | T27 | blocked | | Requires T26. |
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
 | T30 | SKIPPED-UNCLEAR | 228e691 | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
@@ -299,3 +299,13 @@ worker before T14b can only train with `train_gpu = ""`, which relies on today's
 4. T29 timing: a lease starts at the round start (or at the re-assignment), the worker delivers at `end - 1`, TICK at
    `end`; a worker that falls asleep in `(lease start, end)` loses the lease at that time (`expired`) and the slot is
    re-offered to any awake worker holding no slot and not excluded (none, with 3 workers and 3 slots).
+
+## T26 replication note (2026-12-02)
+
+The mirror path refuses any artifact whose indexed origin starts with `worker:`. In the fake-worker fixture,
+default Nesterov with identical worker deltas makes round-one momentum byte-identical to a raw worker delta, so
+that committed round is retained locally and the mirror result records `worker-owned artifacts cannot be replicated`.
+No metadata is relabeled and no bytes are sent. The successful replication and catch-up fixtures use the supported
+SGD setting with a non-unit learning rate, where the persisted checkpoint objects do not alias worker outputs.
+This origin collision is an operational limitation of byte-identical artifacts under the current global index; any
+future change must preserve the prohibition on transmitting worker-origin outputs.
