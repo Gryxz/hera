@@ -87,6 +87,7 @@ AUTHORITY_FORBIDDEN = (
     "hera.trajectory",   # model trajectories and teacher reviews
     "hera.lessons",      # harness-learning lessons store
     "hera.report",       # learning ledger report
+    "hera.dacp",         # training coordination: never imported by privacy/ or oracle/
 )
 
 _ABS_RE = re.compile(r"hera(\.[A-Za-z_]\w*)*")
