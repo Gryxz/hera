@@ -11,6 +11,7 @@
 //! | `zero-gpus` | NVML works and reports no GPU |
 //! | `init-error` | `nvmlInit_v2` fails with "driver not loaded" |
 //! | `field-not-available` | two GPUs; the driver version and the second GPU's memory are "not supported" |
+//! | `name-not-available` | one GPU whose name is "not supported" |
 //!
 //! Any other value makes `nvmlInit_v2` fail with NVML's "unknown error", so a misspelt script
 //! name cannot pass for a working one.

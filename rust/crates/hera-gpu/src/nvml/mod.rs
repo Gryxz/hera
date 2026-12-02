@@ -79,8 +79,8 @@ pub(crate) struct Nvml {
 }
 
 impl Nvml {
-    /// Opens the NVML library at `library` (a file name searched by the system loader, or a path)
-    /// and calls `nvmlInit_v2`.
+    /// Opens the NVML library at `library` (a bare file name, looked for only in the system's
+    /// library directories, or a path) and calls `nvmlInit_v2`.
     ///
     /// Returns `Ok(None)` when the library cannot be opened, which means NVML is not installed.
     /// Refuses when the library lacks a function the probe needs or when initialisation fails

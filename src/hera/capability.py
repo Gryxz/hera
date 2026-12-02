@@ -399,7 +399,7 @@ def parse_hera_gpu_json(text: str) -> tuple[str, list[dict] | None]:
     when NVML answered and saw no GPU. Fields NVML did not report are None."""
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):            # RecursionError: nesting deeper than json can follow
         return "output not understood", None
     if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("gpus"), list):
         return "output not understood", None

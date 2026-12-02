@@ -110,6 +110,12 @@ def test_parse_states_and_garbage():
         assert cap.parse_hera_gpu_json(text) == ("output not understood", None), text
 
 
+def test_parse_deeply_nested_output_is_not_understood():
+    # Deep enough for json to raise RecursionError, and well under the runner's 1 MB output cap.
+    for text in ("[" * 200_000, '{"a":' * 200_000):
+        assert cap.parse_hera_gpu_json(text) == ("output not understood", None)
+
+
 def test_binary_location_is_the_env_or_the_package_never_path(monkeypatch):
     monkeypatch.delenv(cap.GPU_PROBE_ENV, raising=False)
     default = cap.gpu_probe_path()
@@ -148,6 +154,33 @@ def test_any_native_failure_falls_back_to_nvidia_smi_unchanged(fake_bin, native,
     smi = LocalCapabilityProvider(linux_host(tools={"nvidia-smi"}, cmds={NV_ARGV: NVIDIA})).probe_record().to_dict()
     assert rec["detectors"].pop("hera-gpu") == status
     assert rec == smi
+
+
+def test_deeply_nested_native_output_falls_back_to_nvidia_smi_unchanged(fake_bin):
+    """Output json cannot follow (RecursionError) is output not understood: nvidia-smi, sysfs and vulkaninfo
+    still run, and the record is the nvidia-smi one."""
+    mk = lambda cls, *a: cls(*a, tools={"nvidia-smi", "vulkaninfo"}, cmds={NV_ARGV: NVIDIA},
+                             dirs={"/sys/class/drm": ["card0"]},
+                             files={**linux_host().files, "/sys/class/drm/card0/device/vendor": "0x10de\n"})
+    h = mk(NativeHost, "[" * 200_000)
+    rec = LocalCapabilityProvider(h).probe_record().to_dict()
+    smi = LocalCapabilityProvider(mk(FakeHost)).probe_record().to_dict()
+    assert any(argv == NV_ARGV for argv, _ in h.ran)
+    assert rec["detectors"].pop("hera-gpu") == "output not understood"
+    assert rec == smi and rec["gpus"]
+
+
+def test_native_name_reported_as_na_is_an_unknown_field(fake_bin):
+    native = json.dumps({"schema_version": 1, "nvml": "ok", "driver_version": "550.54.14",
+                         "gpus": [{"index": 0, "name": None, "memory_total_bytes": 24564 * MIB,
+                                   "memory_free_bytes": 23010 * MIB}]})
+    h = native_host(native, tools={"nvidia-smi"}, cmds={NV_ARGV: NVIDIA})
+    rec = LocalCapabilityProvider(h).probe_record()
+    assert not any(argv == NV_ARGV for argv, _ in h.ran)
+    [gpu] = rec.gpus
+    assert (gpu.vendor, gpu.name, gpu.driver, gpu.api) == ("nvidia", None, "550.54.14", "cuda")
+    assert gpu.unknown == (("name", "reported as N/A by hera-gpu"),)
+    assert [b.evidence for b in rec.backends if b.name == "cuda"] == ["hera-gpu lists an NVIDIA GPU"]
 
 
 def test_absent_binary_leaves_the_record_byte_identical(monkeypatch):
@@ -238,6 +271,16 @@ def test_real_binary_on_the_stub_with_zero_gpus(monkeypatch):
     rec = LocalCapabilityProvider(native_host(out)).probe_record()
     assert dict(rec.detectors)["hera-gpu"] == "ok" and "nvidia-smi" not in dict(rec.detectors)
     assert "cuda" not in [b.name for b in rec.backends]
+
+
+def test_real_binary_on_the_stub_with_name_not_available(monkeypatch):
+    out = _run_stub("name-not-available")
+    monkeypatch.setenv(cap.GPU_PROBE_ENV, FAKE_BIN)
+    rec = LocalCapabilityProvider(native_host(out, tools={"nvidia-smi"})).probe_record()
+    assert dict(rec.detectors)["hera-gpu"] == "ok"
+    [gpu] = rec.gpus
+    assert gpu.name is None and gpu.driver == "550.54.14"
+    assert gpu.unknown == (("name", "reported as N/A by hera-gpu"),)
 
 
 def test_real_binary_init_error_falls_back_to_nvidia_smi(monkeypatch):
