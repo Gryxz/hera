@@ -71,6 +71,7 @@ PROTECTED_GLOBS = (
 
 _TAP_TOP = re.compile(r"^(not )?ok \d+ - (.*)$")
 MAX_COUNT_DIGITS = 9
+MAX_SUITE_DEPTH = 10_000
 _TAP_COUNT = re.compile(r"^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$")
 _TAP_DIRECTIVE = re.compile(r"(?<!\\) # (SKIP|TODO)\b.*$")
 _TAP_NOISE = re.compile(r"^# (?:Subtest: |duration_ms |(?:tests|suites|pass|fail|cancelled|skipped|todo) \d+$)")
@@ -180,24 +181,38 @@ def _evaluate(rr, root: ET.Element | None, tap: _Tap | None, rel: str) -> _FileR
     cases: dict[str, list[tuple[tuple[str, ...], CheckStatus, str, float]]] = {}
     is_suite: dict[str, bool] = {}
 
-    def walk(el: ET.Element, trail: tuple[str, ...]) -> None:
-        for ch in el:
-            if ch.tag == "testsuite":
-                walk(ch, trail + (ch.get("name") or "",))
-            elif ch.tag == "testcase":
-                st, text = _status_of(ch)
-                try:
-                    dur = float(ch.get("time") or 0.0)
-                except ValueError:
-                    dur = 0.0
-                cases.setdefault(trail[0] if trail else (ch.get("name") or ""), []).append(
-                    (trail + (ch.get("name") or "",), st, text, dur))
+    def note_case(ch: ET.Element, trail: tuple[str, ...]) -> None:
+        st, text = _status_of(ch)
+        try:
+            dur = float(ch.get("time") or 0.0)
+        except ValueError:
+            dur = 0.0
+        cases.setdefault(trail[0] if trail else (ch.get("name") or ""), []).append(
+            (trail + (ch.get("name") or "",), st, text, dur))
+
+    def walk(el: ET.Element) -> bool:
+        """Document order, no recursion (one <testsuite> per describe() level). False: nested too deep."""
+        stack = [(iter(el), ())]
+        while stack:
+            it, trail = stack[-1]
+            for ch in it:
+                if ch.tag == "testsuite":
+                    if len(stack) >= MAX_SUITE_DEPTH:
+                        return False
+                    stack.append((iter(ch), trail + (ch.get("name") or "",)))
+                    break
+                if ch.tag == "testcase":
+                    note_case(ch, trail)
+            else:
+                stack.pop()
+        return True
     for ch in root:
         if ch.tag in ("testsuite", "testcase"):
             name = ch.get("name") or ""
             j_names.append(name)
             is_suite[name] = ch.tag == "testsuite"
-    walk(root, ())
+    if not walk(root):
+        return _FileRun(rr)                  # not parsed: handled like a missing junit file
 
     tap_names = [n for n, _s in tap.top]
     fail_total = tap.counts["fail"] + tap.counts["cancelled"]

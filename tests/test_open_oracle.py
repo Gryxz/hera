@@ -58,7 +58,6 @@ def test_node_tap_parse_survives_candidate_printed_count_line():
 
 
 # ---- hunt: deeply nested suites crash the node result evaluation ------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-4: node _evaluate walk() recurses per nested testsuite; candidate-registered deep describe() nesting raises RecursionError out of verify")
 def test_node_evaluate_survives_deeply_nested_suites():
     """Candidate code imported by a check can register nested describe() blocks; node's junit
     reporter nests one <testsuite> per level and _evaluate's walk() recurses once per level."""
