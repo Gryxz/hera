@@ -51,6 +51,8 @@ def test_a_budget_censored_attempt_continues_in_the_same_conversation_once_a_cap
     default = rig.add("default", "openai", [BIG, BIG])
     out = rig.run()
     assert out.status == "BUDGET_CENSORED" and len(default.requests) == 2
+    # Simulate continuing a task that stopped before runs recorded a repository class.
+    conn.execute("DELETE FROM repo_policy WHERE repo_id='toy'")
     old = load_events(conn, "toy")
     refused(rig, "per-task")                                  # the cap that stopped it still leaves no room
     refused(rig, "per-task", max_usd=0.05)
@@ -58,6 +60,7 @@ def test_a_budget_censored_attempt_continues_in_the_same_conversation_once_a_cap
     seen = []
     out = cont(rig, max_usd=1.0, on_event=seen.append)
     assert out.status == "PASSED" and out.verdict == "PASS" and out.attempts == 2
+    assert conn.execute("SELECT class FROM repo_policy WHERE repo_id='toy'").fetchone()[0] == "public"
     new = load_events(conn, "toy")
     assert new[:len(old)] == old                              # the log is append-only
     assert [e["kind"] for e in new[len(old):]] == ["continued", "retry", "attempt_started", "attempt_ended",
