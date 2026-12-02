@@ -211,8 +211,10 @@ Rules, in order (the first that applies wins):
 
 `rollback_due(live_new, live_previous, thresholds) -> bool` (pure): true when the incumbent's
 `live` pass rate over its first `rollback_window` live tasks is below the previous incumbent's
-last `rollback_window` live tasks by more than `rollback_margin`. A `human:` may roll back at any
-time without it. A rollback restores the previous experiment's outputs byte for byte, because the
+last `rollback_window` live tasks by more than `rollback_margin`. Open disputes leave the verdict
+unknown and hold rule-based rollback while either window contains one. Rule-based promotion already
+holds on an open dispute under rule 5. A `human:` may roll back at any time. A rollback restores
+the previous experiment's outputs byte for byte, because the
 experiment's `output` links point at the same artifacts.
 
 **Default thresholds (owner-tunable; stored in every decision row):**

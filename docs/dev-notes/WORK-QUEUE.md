@@ -22,9 +22,9 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
   The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
-- [x] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+- [x] B1 (3a24706) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
   Finished runs now have a repository class available when recording trajectories locally.
-- [ ] B2 PROMO-1: leave open disputes out of the rollback rate, and block promotion and rollback while one is open.
+- [x] B2 PROMO-1: leave open disputes out of the rollback rate and hold rule-based promotion and rollback while one is open.
 - [ ] B3 `python -m hera.cli` dies with NameError, because the `__main__` guard sits mid-file. Move it to the end and
   add a test.
 
