@@ -8,6 +8,7 @@ Phase: A (integration handover queue)
 |---|---|---|
 | AGENTTOOLS-5 follow-up | Preserved automatic escalation and exercised a real provider-error stop and crash recovery with scripted providers. | 96 passed across continuation, orchestrator, agenttools and network-isolation tests. 62 passed across ladder and authority-isolation tests. |
 | T15 | Worker-owned train configuration, execution, output slots and control files. | 270 passed across T15, worker, runtime, isolation, mirror, dispatch and inference tests; 393 passed, 1 skipped, 2 xfailed and one protocol-pin failure in the earlier consumer batch, resolved and verified in the 270-test run; 12 decide-wiring tests passed. |
+| T20 | Local sandboxed evaluation and recomputation with bounded output collection. | 59 passed across local runner, DACP boundaries, network and authority isolation. |
 
 ## Skipped / refuted
 
@@ -28,6 +29,8 @@ Phase: A (integration handover queue)
 - T21 | Should `JobManifest.created_ms` get a wider bound than `COUNT` so current Unix milliseconds fit? Design section 4.2 defines a wall-clock timestamp, but the current `2**40` upper bound rejects it. No code or regression test is retained pending the architect decision.
 
 ## Log
+
+- 2026-12-02, T20: six tests failed first because the local runner did not yet exist. Verified fake evaluation and worker-identical recomputation, cleanup, output bounds and isolation after implementation.
 
 - 2026-12-02, AGENTTOOLS-5: reproduced both handover failures before editing the tests. Verified the updated tests on macOS with Python 3.12 and scripted loopback providers.
 - 2026-12-02, DATASET-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits after identifying unknown-class downgrade and a concurrent-update race in the approved recipe.
