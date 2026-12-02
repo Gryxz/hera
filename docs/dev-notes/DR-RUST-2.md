@@ -527,3 +527,94 @@ Blocked on hardware and on R6. Not to be started in this session.
 - That NVML exports are stable across the driver versions members run. The stub proves the calling code, not
   the driver.
 - Line numbers above were read on `rust-2026-12` at commit `37ce94c`.
+
+---
+
+## 12. Amendment A1 (2026-12-02)
+
+**Status: architect amendment; Connor to confirm.** Sections 1 to 11 are left as written. Where this section
+disagrees with them, this section applies. Ticket R1A implements it in `hera-ipc`; the doc comments in
+`rust/crates/hera-ipc/src/message.rs` and `codes.rs` carry the full rules. Line numbers were read at commit
+`ccc1b30`; `gateway.py` is unchanged since `37ce94c`.
+
+### 12.1 What is added
+
+Everything is added to protocol version 1. No existing message, field, wire name or code changes.
+
+1. **Three parent messages**, each with an empty body.
+   - `resolve` (`id: u64`, `dest: string`) asks for every address the destination's host resolves to, in resolver
+     order and unjudged. A host that is an address literal answers itself.
+   - `open` (`id: u64`, `dest: string`, `address: string`, `deadline_ms: u32`) asks the child to check the
+     destination and the address by the destination's kind, connect to exactly that address, complete TLS and,
+     for a worker, the pin check, and then hold the connection. No request byte is written. `address` stays a
+     string: the child judges it, and one that does not parse is a `failure`, not a `fatal`.
+   - `close` (`id: u64`) drops the held connection.
+2. **Three child messages.** `resolved` (`id`, `addresses: [string]`) and `closed` (`id`) have an empty body.
+   `opened` (`id`, `address: string`, `peer_cert_sha256: string or null`) carries the peer's leaf certificate in
+   DER as its body, which the Python client's `peer_certificate()` returns (GW:1211).
+3. **The held connection.** The child holds at most one connection. An `exchange` whose `id` and `dest` equal those
+   of the held `open` uses it. `close` drops it and always answers `closed`, also when nothing is held. Any other
+   `open`, a `configure`, or an `exchange` with another `id` drops the held connection first. An `exchange` with
+   no held connection is the one-shot path of section 3.5 (check, resolve, judge, connect, handshake, write,
+   read), and model destinations always use it. It follows that the Python client's lock (section 3.4) covers a
+   call's whole sequence of messages, not one message.
+4. **Ten failure codes**, after the existing fifteen: `connect_refused`, `connection_reset`, `connection_closed`,
+   `broken_pipe`, `certificate_invalid`, `incomplete_body`, `too_many_headers`, `line_too_long`,
+   `unknown_protocol` and `invalid_chunk_size`. Each stands for one Python exception class, named in its doc
+   comment. The older codes now cover what is left: `connect_failed` is any other error while connecting
+   (`OSError`), `tls_failed` any other TLS error (`SSLError`), `malformed_response` is `BadStatusLine`,
+   `response_too_large` is a model body over the cap, and `write_failed` and `read_failed` are other I/O errors.
+5. **One rule for `may_have_arrived`**, as the pure function `hera_ipc::may_have_arrived(code, stage)`. Stage `read`
+   gives true. Otherwise code `deadline` gives true, because every timeout counts as possibly arrived. Otherwise
+   stage `check` or `resolve` gives false. Otherwise, at stage `connect`, `handshake` or `write`, the answer is
+   false for `connect_refused`, `tls_failed`, `certificate_invalid` and `pin_mismatch`, and for
+   `connection_closed` at `handshake`; it is true for every other code. This reproduces `_may_have_arrived`
+   (GW:547) as Python applies it on the model path. On the tool and worker paths Python ignores the field and
+   decides by where the call stood when it failed (GW:1073-1074 and GW:1088-1089; GW:1209 and GW:1231). The
+   Python fake child of R4 must copy the same rule.
+6. **A third `test-seams` field of `configure`**: `test_connect`, a list of `[address, socket address]` pairs, for
+   example `[["203.0.113.10", "127.0.0.1:45123"]]`. A TCP connection to the first address goes to the second
+   socket address instead, while the address is still judged and reported as the first. A release build refuses
+   the field like any unknown field.
+
+The same ticket corrects doc comments without changing any type. `response.status` may be any status, 3xx
+included, because the child never follows a redirect. `redirect_refused` is reserved and not sent in protocol 1;
+the code stays so the list does not change. For a `tool` or `worker` destination, `max_response_bytes` cuts the body
+the way `http.client`'s `read(n)` does, without an error; for a `model` destination a longer body is
+`response_too_large`. `http` is accepted exactly when the host is loopback by the `is_loopback_url` rule, whatever
+`local` says, and `local: true` with a host that is not loopback is `invalid_request`.
+
+### 12.2 Why
+
+1. **Row order.** Python writes the transmission row between connecting and sending. On the tool path, a failed
+   connect gives a "sent" row whose reason ends in `NOT_DELIVERED`, and a successful connect gives the "sent" row
+   before any request byte leaves (GW:1058-1079). On the worker path, the pin is checked and the row is written
+   after the handshake and before the request (GW:1194-1222). A one-shot `exchange` connects and sends in one
+   step, so Python could not keep that order. `resolve`, `open` and the held connection let it keep it.
+2. **Python returns a 3xx.** The model path returns a 3xx as a `SendResult` with that status and body
+   (GW:1132-1138), and `http.client` on the tool and worker paths does not follow redirects either. Turning a 3xx
+   into `redirect_refused` would change what callers see.
+3. **Reason strings are exception class names.** Python writes `transport error: ` followed by the class name of
+   the exception (GW:1056, GW:1136, GW:1142, GW:1192). R4 can produce the same strings from `(code, stage)` only
+   if the codes are as fine as those classes. Section 11 left this unverified.
+4. **http to loopback, and body cuts.** Python accepts `http` exactly for a loopback URL, not by the `local` flag
+   (GW:108, GW:621-626). The tool and worker paths read at most `max_response_bytes + 1` bytes and cut the rest
+   (GW:1084, GW:1227), while the model path reads the whole body (GW:1131). The earlier doc comments in `hera-ipc`
+   said otherwise.
+5. **Local test servers and Python's own address judge.** Python judges resolved addresses itself
+   (`_checked_address`, GW:799; `_checked_worker_address`, GW:1146), so it refuses a test server on loopback
+   before the child is asked. `test_connect` lets the judged and reported address look remote while the connection
+   reaches the local server.
+
+### 12.3 What this supersedes
+
+- **Section 3.5**, where `redirect_refused` is listed among the failure codes as the answer to a 3xx. The code stays
+  in the list but is not sent; a 3xx is a `response`. The message tables of section 3.5 gain the messages of 12.1.
+- **Section 4.6 item 4**, "Cargo feature `test-seams` adds two `configure` fields". It adds three.
+- **Section 4.7, last paragraph.** Its last sentence ("A 3xx status is returned to the gateway crate, which turns
+  it into `redirect_refused`") is replaced: the gateway crate returns the 3xx as a `response`. Its body cap works
+  as 12.1 says: a cut for `tool` and `worker`, `response_too_large` for `model`.
+- **The test-binary handling** in section 7 (the `native-parity` job) and in R7's acceptance line, which build once
+  with `--features test-seams` and run every gateway test file against that build. The six existing test files of
+  section 4.6 item 1 run against a plain build, because they cannot pass `allow_test_binary=True` and may not be
+  edited. Only `tests/test_gateway_native.py` uses a `test-seams` build.
