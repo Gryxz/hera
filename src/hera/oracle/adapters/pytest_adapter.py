@@ -57,6 +57,7 @@ PROTECTED_GLOBS = (
 # pytest 9 adds items such as "2 subtests passed" (built-in ``subtests`` and unittest ``subTest``).
 # Passed subtests have no JUnit record, so they are counted under their own key and never compared.
 _SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ (?:subtests )?[a-z]+(?:, )?)+)\s+in [0-9.]+s(?: \(\d+:\d+:\d+\))?(?: =+)?$")
+MAX_COUNT_DIGITS = 9
 _COUNT = re.compile(r"(\d+) ((?:subtests )?[a-z]+)")
 
 
@@ -441,6 +442,8 @@ def _summary_counts(stdout: bytes, truncated: bool) -> dict[str, int] | None:
         if m:
             counts: dict[str, int] = {}
             for n, word in _COUNT.findall(m.group(1)):
+                if len(n) > MAX_COUNT_DIGITS:             # no real run has this many tests: not a summary
+                    return None
                 counts[word] = counts.get(word, 0) + int(n)
             return counts
     return None
