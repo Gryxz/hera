@@ -109,8 +109,8 @@ def scan(conn, store, gateway, h: str) -> None:
 _scan = scan          # `put_tensors` has a keyword of the same name
 
 
-def put_record(conn, store, gateway, rec, *, kind: str, parents: Sequence[str]):
-    data, salted = records.encode_clean(rec, blocked_by(gateway))
+def put_record(conn, store, gateway, rec, *, kind: str, parents: Sequence[str], start_salt: int = 0):
+    data, salted = records.encode_clean(rec, blocked_by(gateway), start_salt=start_salt)
     h = record_public(conn, store, data, kind=kind, parents=parents)
     scan(conn, store, gateway, h)
     return h, salted

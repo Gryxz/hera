@@ -10,6 +10,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T15 | Worker-owned train configuration, execution, output slots and control files. | 270 passed across T15, worker, runtime, isolation, mirror, dispatch and inference tests; 393 passed, 1 skipped, 2 xfailed and one protocol-pin failure in the earlier consumer batch, resolved and verified in the 270-test run; 12 decide-wiring tests passed. |
 | T20 | Local sandboxed evaluation and recomputation with bounded output collection. | 59 passed across local runner, DACP boundaries, network and authority isolation. |
 | T21 | Added public-input and worker validation, scanned manifest creation, experiment/job registration, and a pinned genesis checkpoint. Widened only `JobManifest.created_ms` to `2**53-1` after owner approval. | 38 passed in test_dacp_job_create.py and test_dacp_records.py; 303 passed across DACP, network-isolation and authority-isolation tests excluding the known sandbox GPU fixture failure. |
+| T22 | Dispatches capped, pinned training to preflighted workers. Persists attempts, excludes base model objects and worker-origin inputs, and releases leases at the round deadline. | 15 targeted passed. DACP, network and authority isolation: 329 passed, 1 skipped and the documented macOS CUDA mock failure reproduced. |
 
 ## Skipped / refuted
 
@@ -50,4 +51,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - 2026-12-02, T15: tests failed before implementation; a separate safe-path regression also failed before the train-only environment fix. Preserved the existing WorkerRuntime protocol and updated the concrete signature test for the three added keyword-only arguments. Live-device check remains pending.
 - 2026-12-02, integration verification: 95 passed across continuation, worker training, local runner, DACP, network and authority boundaries, and both runtime signature checks. The branch diff leaves the privacy modules, sandbox and budget implementation, public WorkerRuntime protocol and isolation tests unchanged.
 
-BLOCKED: The remaining code queue needs the recipe and DACP decisions in Questions. Device-specific checks remain in the hardware queue.
+- 2026-12-02, T22: wrote and ran nine red dispatch scenarios before adding the driver, then verified scan retries,
+  missing labels, the shared deadline, input provenance and verified checkpoint admission. The standing macOS
+  CUDA mock failure is still present. The fifth-item full suite is being run separately on the T22 snapshot.
+
+Next: T23.
