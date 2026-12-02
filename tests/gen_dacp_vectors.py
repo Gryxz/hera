@@ -14,10 +14,26 @@ Encodings used in the files:
 - a refusal: `{"error": <exception class name>, "message": <str(exception)>}`;
 - in `aggregate.json` and the float outputs of `floats.json` (`fsum`), a NaN *result* is written as `"nan"`:
   the sign and payload of a NaN made by an invalid operation (inf - inf) depend on the CPU (x86 sets the sign,
-  ARM does not), in Python as in Rust. NaN *inputs* keep their exact bits everywhere.
+  ARM does not), in Python as in Rust. NaN *inputs* keep their exact bits everywhere;
+- a few large inputs are written as a rule instead of bytes, so the files stay small:
+  `"tensors_rule": "many:<n>"` is `n` tensors `t00000`, `t00001`, ... of shape `[1]`, each holding its own index;
+  `"file_rule": "nest_arrays:<n>"` is a tensor file with no body whose header is
+  `{"dtype":` + `[` * (n - 1) + `]` * (n - 1) + `,"salt":0,"tensors":[]}` (containers nested `n` deep), and
+  `"file_rule": "nest_objects:<n>"` is the same with the header `{"a":` * (n - 1) + `{"a":1` + `}` * n.
 
-The expected values describe CPython 3.13 (its `list.sort` run detection, its float packing, its JSON nesting
-limit and its 4300-digit integer limit), so the script refuses to run on another version.
+The expected values describe CPython 3.13 (its `list.sort` run detection, its float packing and its 4300-digit
+integer limit), so the script refuses to run on another version. JSON nesting is tested only at depth 100 (parsed
+everywhere) and 200,000 (refused everywhere): CPython's own limit depends on the platform and the call depth, and
+the Rust reader stops at 1000.
+
+Contract for the Rust port where Python's integers are unbounded or its algorithms differ:
+- `to_e6` results are Python integers of any size. Rust returns an `i64` and refuses a result outside the `i64`
+  range (a Rust-only refusal); an expected integer that does not fit `i64` therefore expects that refusal.
+- `expected_size` has no cap in Python; Rust computes sizes as `u128`, which holds every layout the file format
+  admits (at most 4096 tensors of at most (2**31 - 1)**2 elements).
+- The `sort` vectors cover lists shorter than 64 only, where CPython 3.13 sorts by run detection and binary
+  insertion and Rust ports both. For 64 or more floats Rust uses a stable sort, which gives the same result
+  unless there is a NaN; with a NaN it refuses. `median_long_nan` (inputs only) asserts that refusal.
 """
 from __future__ import annotations
 
@@ -184,6 +200,12 @@ def encode_cases(g: Gen) -> list:
                      rule=f"many:{T.MAX_TENSORS}"),
         _encode_case("4097 tensors", _many_tensors(T.MAX_TENSORS + 1), 0, rule=f"many:{T.MAX_TENSORS + 1}"),
         _encode_case("salt 4096", REF, 4096),
+        _encode_case("array length differs from the shape", [["a", [2, 2], ["3f800000"] * 3]], 0),
+        _encode_case("no dimensions", [["a", [], ["3f800000"]]], 0),
+        _encode_case("three dimensions", [["a", [1, 1, 1], ["3f800000"]]], 0),
+        _encode_case("zero dimension", [["a", [2, 0], []]], 0),
+        _encode_case("dimension 2**31", [["a", [2 ** 31], []]], 0),
+        _encode_case("bad shape before a bad name", [["B", [1], ["3f800000"]], ["a", [0], []]], 0),
     ]
     for label, bad in (("upper case", "A"), ("empty", ""), ("97 characters", "n" * 97), ("space", "a b"),
                        ("non-ASCII", "é"), ("colon", "a:b"), ("newline", "a\n")):
@@ -276,12 +298,21 @@ def _malformed_files() -> dict[str, bytes]:
         "bad escape": _file(b'{"dtype":"\\x","salt":0,"tensors":[]}'),
         "short unicode escape": _file(b'{"dtype":"\\u12","salt":0,"tensors":[]}'),
         "unterminated string": _file(b'{"dtype":"f32'),
-        "nesting 9998 deep": _file(b'{"dtype":' + b"[" * 9997 + b"]" * 9997 + b',"salt":0,"tensors":[]}'),
-        "nesting 9999 deep": _file(b'{"dtype":' + b"[" * 9998 + b"]" * 9998 + b',"salt":0,"tensors":[]}'),
-        "nested objects 9999 deep": _file(b'{"a":' * 9998 + b"1" + b"}" * 9999),
+        "nesting 100 deep": _nested("nest_arrays:100"),
+        "nested objects 100 deep": _nested("nest_objects:100"),
         "literals": _file(b'{"dtype":[true,false,null],"salt":0,"tensors":[]}'),
         "misspelt literal": _file(b'{"dtype":tru,"salt":0,"tensors":[]}'),
     }
+
+
+def _nested(rule: str) -> bytes:
+    """Rules `nest_arrays:<n>` and `nest_objects:<n>` (see the module docstring): headers nested `n` deep."""
+    kind, n = rule.split(":")
+    depth = int(n)
+    if kind == "nest_arrays":
+        return _file(b'{"dtype":' + b"[" * (depth - 1) + b"]" * (depth - 1) + b',"salt":0,"tensors":[]}')
+    assert kind == "nest_objects", rule
+    return _file(b'{"a":' * (depth - 1) + b'{"a":1' + b"}" * depth)
 
 
 def decode_cases(g: Gen) -> list:
@@ -298,6 +329,11 @@ def decode_cases(g: Gen) -> list:
         result, err = run(T.decode, data)
         expect = err or {"salt": result[1], "tensors": tensors_out(result[0])}
         cases.append({"name": name, "file": data.hex(), "expect": expect})
+    for name, rule in (("nesting 200000 deep", "nest_arrays:200000"),
+                       ("nested objects 200000 deep", "nest_objects:200000")):
+        _, err = run(T.decode, _nested(rule))
+        assert err, rule
+        cases.append({"name": name, "file_rule": rule, "expect": err})
     return cases
 
 
@@ -362,10 +398,22 @@ def encode_clean_cases() -> list:
     return out
 
 
+def all_finite_cases() -> list:
+    S = SPECIAL
+    sets = [("finite", REF), ("empty set", []),
+            ("subnormals, signed zero and the largest value", [["a", [4], [S["min_subnormal"], S["max_subnormal"],
+                                                                         S["negzero"], S["negmax"]]]]),
+            ("inf in the last tensor", REF + [["z", [1], [S["inf"]]]]), ("negative inf", [["a", [1], [S["neginf"]]]]),
+            ("quiet nan", [["a", [2], [S["one"], S["qnan"]]]]), ("signalling nan", [["a", [1], [S["snan"]]]])]
+    return [{"name": name, "tensors": spec, "expect": {"all_finite": T.all_finite(tensors_in(spec))}}
+            for name, spec in sets]
+
+
 def tensorfile_vectors(g: Gen) -> dict:
     return {"constants": {"MAX_BYTES": T.MAX_BYTES, "MAX_TENSORS": T.MAX_TENSORS},
             "encode": encode_cases(g), "decode": decode_cases(g), "layout": layout_cases(),
-            "expected_size": expected_size_cases(), "encode_clean": encode_clean_cases()}
+            "expected_size": expected_size_cases(), "encode_clean": encode_clean_cases(),
+            "all_finite": all_finite_cases()}
 
 
 # ---------------------------------------------------------------- tokens.json
@@ -399,6 +447,11 @@ def token_vectors() -> dict:
         ("empty sequence", [["train", [[0, 0, []]]]], 0),
         ("sequence too long", [["train", [[0, 0, [1] * (T.MAX_SEQ + 1)]]]], 0),
         ("salt 4096", base, 4096),
+        ("unknown set name", [["secret", [[0, 0, [1]]]]], 0),
+        ("unknown set name after a known one", [["train", [[0, 0, [1]]]], ["secret", [[0, 0, [1]]]]], 0),
+        ("id above u32", [["train", [[u32 + 1, 0, [1]]]]], 0),
+        ("label above 65535", [["train", [[0, 65536, [1]]]]], 0),
+        ("token above u32", [["train", [[0, 0, [1, u32 + 1]]]]], 0),
     ]
     for name, spec, salt in refused:
         _, err = run(T.encode_tokens, _sets_in(spec), salt=salt)
@@ -448,7 +501,20 @@ def token_vectors() -> dict:
             sets, salt = T.decode_tokens(bytes.fromhex(case["expect"]["file"]))
             dec.append({"name": "round trip: " + case["name"], "file": case["expect"]["file"],
                         "expect": {"salt": salt, "sets": _sets_out(sets)}})
-    return {"constants": {"MAX_SEQ": T.MAX_SEQ, "SETS": list(T.SETS)}, "encode": enc, "decode": dec}
+    return {"constants": {"MAX_SEQ": T.MAX_SEQ, "SETS": list(T.SETS)}, "encode": enc, "decode": dec,
+            "select": select_cases()}
+
+
+def select_cases() -> list:
+    examples = [[0, 1, [5, 6]], [3, 0, [7]], [9, 2, [1, 2, 3]]]
+    exs = _sets_in([["train", examples]])["train"]
+    out = []
+    for name, positions in (("in order", [0, 1, 2]), ("reordered with a repeat", [2, 0, 2]), ("none", []),
+                            ("one past the end", [0, 3]), ("far past the end", [7, 0])):
+        result, err = run(T.select, exs, positions)
+        expect = err or {"examples": [[ex.id, ex.label, list(ex.tokens)] for ex in result]}
+        out.append({"name": name, "examples": examples, "positions": positions, "expect": expect})
+    return out
 
 
 # ---------------------------------------------------------------- floats.json
@@ -626,10 +692,19 @@ def mean_median_cases(g: Gen, fn) -> list:
              ("layouts differ", [_t(S["one"]), _t(S["one"], S["one"])]),
              ("odd count", [_t("40400000"), _t("3f800000"), _t("40000000")]),
              ("10 with nan", [_t(g.small() if i % 3 else S["qnan"]) for i in range(10)]),
-             ("70 with nan", [_t(S["qnan"] if i in (3, 40) else g.small()) for i in range(70)]),
+             ("63 with nan", [_t(S["qnan"] if i in (5, 30) else g.small()) for i in range(63)]),
              ("70 without nan", [_t(g.small()) for _ in range(70)])]
     return [_agg_case(n, lambda r: {"tensors": tensors_out(r, nan_free=True)}, {"deltas": ds},
                       lambda ds=ds: fn([tensors_in(d) for d in ds])) for n, ds in sets]
+
+
+def median_long_nan_cases(g: Gen) -> list:
+    """Inputs only: `median` of 64 or more deltas with a NaN in a column. Python's result depends on CPython's
+    merge sort; Rust refuses these (see the module docstring), so no expected value is written."""
+    S = SPECIAL
+    sets = [("64 with nan", [_t(g.small(), S["qnan"] if i == 63 else g.small()) for i in range(64)]),
+            ("70 with nan", [_t(S["qnan"] if i in (3, 40) else g.small()) for i in range(70)])]
+    return [{"name": n, "deltas": ds} for n, ds in sets]
 
 
 def outer_cases(g: Gen) -> list:
@@ -707,7 +782,8 @@ def aggregate_vectors(g: Gen) -> dict:
     return {"manifests": MANIFESTS, "sub": sub_cases(g), "norm": norm_cases(g), "cosine": cosine_cases(g),
             "clip_factors": clip_cases(g), "scale": scale_cases(g),
             "mean": mean_median_cases(g, ag.mean), "median": mean_median_cases(g, ag.median),
-            "outer_step": outer_cases(g), "aggregate_round": round_cases(g)}
+            "outer_step": outer_cases(g), "aggregate_round": round_cases(g),
+            "median_long_nan": median_long_nan_cases(g)}
 
 
 # ---------------------------------------------------------------- digests.json
