@@ -147,3 +147,69 @@ def test_encode_clean_changes_only_the_salt():
     assert T.decode(data)[0] == _ref()
     with pytest.raises(T.TensorFileError):
         T.encode_clean(_ref(), lambda d: True)
+
+
+# ================================================================ T05: HTK1
+
+def _sets():
+    return {"train": (T.Example(0, 1, (5, 6)), T.Example(3, 0, (7,))), "heldout": (T.Example(1, 2, (9, 9, 9)),)}
+
+
+def test_tokens_round_trip():
+    data = T.encode_tokens(_sets())
+    sets, salt = T.decode_tokens(data)
+    assert salt == 0 and sets == _sets()
+    assert T.encode_tokens(sets, salt=salt) == data
+    assert data[:4] == b"HTK1"
+    assert T.encode_tokens({"heldout": _sets()["heldout"], "train": _sets()["train"]}) == data   # SETS order
+
+
+def test_tokens_refusals():
+    good = T.encode_tokens(_sets())
+    hl = struct.unpack("<I", good[4:8])[0]
+    head, rest = good[8:8 + hl], good[8 + hl:]
+
+    def tok(header: bytes, body: bytes = rest):
+        return _file(header, body, magic=b"HTK1")
+
+    cases = {
+        "not bytes": "HTK1",
+        "wrong magic": b"HTK2" + good[4:],
+        "trailing byte": good + b"\0",
+        "truncated": good[:-1],
+        "header not canonical": tok(head.replace(b'"salt":0,', b'"salt": 0,')),
+        "unknown set": tok(head.replace(b'"heldout"', b'"secret"')),
+        "sets out of order": tok(b'{"salt":0,"sets":[["heldout",1],["train",2]]}'),
+        "salt out of range": tok(head.replace(b'"salt":0', b'"salt":5000')),
+        "ids not ascending": tok(
+            b'{"salt":0,"sets":[["train",2]]}',
+            struct.pack("<IHHI", 5, 0, 1, 1) + struct.pack("<IHHI", 2, 0, 1, 1)),
+        "zero length example": tok(b'{"salt":0,"sets":[["train",1]]}', struct.pack("<IHH", 0, 0, 0)),
+        "length past end": tok(b'{"salt":0,"sets":[["train",1]]}', struct.pack("<IHHI", 0, 0, 3, 1)),
+    }
+    for name, data in cases.items():
+        with pytest.raises(T.TensorFileError):
+            T.decode_tokens(data)
+        assert name
+
+
+def test_tokens_encode_refusals():
+    for sets in ({"train": (T.Example(1, 0, (1,)), T.Example(1, 0, (1,)))},       # duplicate id
+                 {"train": (T.Example(0, 0, ()),)},                                # empty prompt
+                 {"train": (T.Example(0, 0, (1,) * (T.MAX_SEQ + 1)),)},
+                 {"train": (T.Example(0, 65536, (1,)),)},
+                 {"train": (T.Example(0, 0, (2 ** 32,)),)},
+                 {"train": (T.Example(2 ** 32, 0, (1,)),)},
+                 {"nope": (T.Example(0, 0, (1,)),)},
+                 {"train": (T.Example(2, 0, (1,)), T.Example(1, 0, (1,)))}):
+        with pytest.raises(T.TensorFileError):
+            T.encode_tokens(sets)
+
+
+def test_select_keeps_the_given_order():
+    ex = _sets()["train"] + (T.Example(9, 1, (1,)),)
+    assert T.select(ex, [2, 0]) == (ex[2], ex[0])
+    with pytest.raises(T.TensorFileError):
+        T.select(ex, [3 + 1])
+    with pytest.raises(T.TensorFileError):
+        T.select(ex, [-1])

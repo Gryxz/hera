@@ -12,7 +12,8 @@ import math
 import re
 import struct
 import sys
-from typing import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import Callable, Iterator, Mapping, Sequence
 
 MAGIC = b"HDT1"
 MAX_BYTES = 512 * 1024 * 1024
@@ -206,3 +207,99 @@ def encode_clean(tensors: Mapping[str, tuple[tuple[int, ...], array.array]],
         if not is_blocked(_quoted_digest(data)):
             return data, salt
     raise TensorFileError("no clean salt")
+
+
+# ---------------------------------------------------------------- HTK1 token files (design section 4.5)
+
+TOKEN_MAGIC = b"HTK1"
+SETS = ("train", "probe", "canary", "regress", "heldout")
+MAX_SEQ = 4096
+_U32 = 2 ** 32 - 1
+
+
+@dataclass(frozen=True)
+class Example:
+    id: int
+    label: int
+    tokens: tuple[int, ...]
+
+
+def _token_header(counts: list[tuple[str, int]], salt: int) -> bytes:
+    return json.dumps({"salt": salt, "sets": [[n, c] for n, c in counts]}, sort_keys=True,
+                      separators=(",", ":")).encode("ascii")
+
+
+def encode_tokens(sets: Mapping[str, Sequence[Example]], *, salt: int = 0) -> bytes:
+    _check_salt(salt)
+    if any(name not in SETS for name in sets):
+        raise TensorFileError("unknown set name")
+    present = [n for n in SETS if n in sets]
+    body = []
+    for name in present:
+        prev = -1
+        for ex in sets[name]:
+            if not (_is_int(ex.id) and _is_int(ex.label) and 0 <= ex.id <= _U32 and 0 <= ex.label <= 65535):
+                raise TensorFileError("id or label out of range")
+            if ex.id <= prev:
+                raise TensorFileError("example ids must be strictly ascending")
+            prev = ex.id
+            n = len(ex.tokens)
+            if not 1 <= n <= MAX_SEQ or any(not _is_int(t) or not 0 <= t <= _U32 for t in ex.tokens):
+                raise TensorFileError("token sequence out of range")
+            body.append(struct.pack("<IHH", ex.id, ex.label, n) + struct.pack("<%dI" % n, *ex.tokens))
+    head = _token_header([(n, len(sets[n])) for n in present], salt)
+    data = b"".join([TOKEN_MAGIC, struct.pack("<I", len(head)), head, *body])
+    if len(data) > MAX_BYTES:
+        raise TensorFileError("file too large")
+    return data
+
+
+def decode_tokens(data: bytes) -> tuple[dict[str, tuple[Example, ...]], int]:
+    obj, _hl, pos = _parse(data, TOKEN_MAGIC)
+    if set(obj) != {"salt", "sets"}:
+        raise TensorFileError("unexpected header keys")
+    salt = obj["salt"]
+    _check_salt(salt)
+    items = obj["sets"]
+    if type(items) is not list or len(items) > len(SETS):
+        raise TensorFileError("bad set list")
+    counts: list[tuple[str, int]] = []
+    for it in items:
+        if type(it) is not list or len(it) != 2 or type(it[0]) is not str or not _is_int(it[1]) or it[1] < 0:
+            raise TensorFileError("bad set entry")
+        counts.append((it[0], it[1]))
+    names = [n for n, _ in counts]
+    if any(n not in SETS for n in names) or names != sorted(set(names), key=SETS.index):
+        raise TensorFileError("sets are unknown, repeated or out of order")
+    if _token_header(counts, salt) != data[8:pos]:
+        raise TensorFileError("header is not canonical")
+    out: dict[str, tuple[Example, ...]] = {}
+    for name, count in counts:
+        exs = []
+        prev = -1
+        for _ in range(count):
+            if pos + 8 > len(data):
+                raise TensorFileError("truncated example")
+            ex_id, label, n = struct.unpack("<IHH", data[pos:pos + 8])
+            pos += 8
+            if not 1 <= n <= MAX_SEQ or pos + 4 * n > len(data):
+                raise TensorFileError("bad example length")
+            if ex_id <= prev:
+                raise TensorFileError("example ids must be strictly ascending")
+            prev = ex_id
+            exs.append(Example(ex_id, label, struct.unpack("<%dI" % n, data[pos:pos + 4 * n])))
+            pos += 4 * n
+        out[name] = tuple(exs)
+    if pos != len(data):
+        raise TensorFileError("trailing bytes")
+    return out, salt
+
+
+def select(examples: Sequence[Example], ids: Sequence[int]) -> tuple[Example, ...]:
+    """The examples at the given 0-based positions, in the order of `ids`."""
+    out = []
+    for i in ids:
+        if not _is_int(i) or not 0 <= i < len(examples):
+            raise TensorFileError("example position out of range")
+        out.append(examples[i])
+    return tuple(out)
