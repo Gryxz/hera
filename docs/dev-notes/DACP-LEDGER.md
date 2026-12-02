@@ -29,12 +29,14 @@
 | T27 | blocked | | Requires T26. |
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
 | T30 | SKIPPED-UNCLEAR | | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
+| T31 | SKIPPED-UNCLEAR | | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
 | T21 | SKIPPED-UNCLEAR | | No production or test changes. Test-first attempt exposed an existing record bound that cannot represent the required current wall-clock milliseconds. | needs architect clarification |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
 ## Questions (for the architect; one blocks T21)
 
+- T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
 - T30: when a simulated mid-chain state is replaced under its original hash, the store's hash-verifying `get` causes the required whole-chain check to return `(None, 0)`. The test's requirement that no head be newer than the preceding round permits this result, but the ticket also says B continues the remaining rounds without specifying what to do when no head is adopted. Should B stop with a result identifying hard verification failure, and what fields must `Result2` expose? The simulator has no `Result2` definition. The existing verification checks remain unchanged.
 - T21 confirmation before implementation (2026-12-02): `created_ms` is required in `params`, as stated above. It is an audit field supplied by the caller; `create_job` does not read a clock.
 - T21 blocker (2026-12-02): design section 4.2 defines `created_ms` as wall-clock milliseconds, while `JobManifest.created_ms` uses `COUNT` (maximum `2**40`, before current Unix milliseconds). A realistic value raises `ProtocolError: JobManifest.created_ms: integer out of range`. Should the record field use a wider integer bound? This change is outside T21's specified files and needs an architect decision before implementation.
