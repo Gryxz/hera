@@ -82,3 +82,20 @@ See the "Full suite on `integration`" line appended below by the session that bu
   "paid model runs only with the owner's permission").
 - 1 environmental: `tests/test_open_sandbox.py::test_private_tmp_removed_even_if_child_locks_it` fails as root on the
   original code too (SANDBOX-3, needs a non-root run).
+
+## 7. Getting this into the real repo (run on the owner's Mac, in the hera checkout)
+
+The bundle's `main` is a fresh import of the zip (snapshot 60e82f1), not GitHub history. Replay the work onto the
+real commit:
+
+```
+git fetch ~/Downloads/hera-2026-12-02.bundle 'refs/heads/*:refs/remotes/bundle/*'
+git checkout -b integration 60e82f1
+git rebase --rebase-merges --onto 60e82f1 bundle/main bundle/integration   # replays every commit
+git checkout -B integration                                                 # name the result
+git diff bundle/integration --stat                                          # must print nothing
+git push -u origin integration                                              # then open a PR to main
+```
+
+If the rebase stops on a conflict (only if the zip differed from 60e82f1), abort it (`git rebase --abort`) and use the
+single-commit fallback: `git checkout -b integration 60e82f1 && git checkout bundle/integration -- . && git commit`.
