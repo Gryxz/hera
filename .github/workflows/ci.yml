@@ -52,7 +52,7 @@ jobs:
       - name: hera doctor (informational)
         shell: bash
         run: hera doctor || true
-      # Last, so a Rust failure never hides the Python results above. Nothing on Windows runs these binaries yet.
+      # Last, so a Rust failure never hides the Python results above. It only builds; no step here runs a binary.
       - name: Native build (informational)
         continue-on-error: true
         working-directory: rust
