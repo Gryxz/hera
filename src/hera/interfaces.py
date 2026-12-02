@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:                       # INF.1: no runtime import of hera.inference
     from .inference import InferResult, JobSpec, ScoreResult
+    from .sandbox import Limits
 
 
 class ModelProvider(Protocol):
@@ -42,7 +43,8 @@ class StreamingArtifactStore(ArtifactStore, Protocol):
 
 
 class WorkerRuntime(Protocol):
-    def run(self, argv: Sequence[str], *, cwd_artifact: str, limits: dict) -> dict: ...
+    def run(self, argv: Sequence[str], *, cwd_artifact: str, limits: dict | None,
+            gpu: str | None = None, read_only: Sequence[str] = (), limits_obj: Limits | None = None) -> dict: ...
 
 
 class VerificationAdapter(Protocol):
