@@ -170,7 +170,8 @@ def _advance(st: LadderState, why: str, caps: Caps, limits: RecoveryLimits, rule
         st = _fresh_state(replace(st, diagnosed=True), "impl", key,
                           min(limits.max_retries, rules.retries_after_diagnosis))
         return Action("diagnose", rung=3, why=why, then=fresh), st
-    if room:
+    strong_room = caps.strong and st.strong_candidates < limits.max_candidates_per_tier
+    if room and not (why == "provider" and not caps.alt and strong_room):
         key = ALT if (why in ("overfit", "tamper", "provider") and caps.alt) else caps.impl_key
         return (Action("fresh", rung=3, role="impl", provider_key=key, why=why),
                 _fresh_state(st, "impl", key, min(limits.max_retries, rules.retries_fresh)))
