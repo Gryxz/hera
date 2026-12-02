@@ -9,7 +9,7 @@ import pytest
 from hera import decisions as D
 from hera.store import db
 from test_decisions import _V10_EXTRA, add_receipt, args
-from test_store import _DROP_V12, _V8_ROWS, _V9_EXTRA, _V12_TABLES
+from test_store import _DROP_V12, _V8_ROWS, _V9_EXTRA, _V12_TABLES, _DROP_V15, _V15_TABLES
 
 H = {k: k * 64 for k in "abcdef"}
 N1, N2 = "11" * 32, "22" * 32
@@ -70,7 +70,7 @@ def collecting(c, job="j1"):
 def test_populated_v11_store_migrates_to_v12_with_every_old_row_intact(tmp_path):
     p = tmp_path / "v11.sqlite"
     conn = db.connect(p)
-    conn.executescript(_DROP_V12 + "PRAGMA user_version=11;")           # step back to a genuine v11 store
+    conn.executescript(_DROP_V15 + _DROP_V12 + "PRAGMA user_version=11;")           # step back to a genuine v11 store
     assert not _V12_TABLES & _tables(conn)
     for sql in [*_V8_ROWS.values(), *_V9_EXTRA, *_V10_EXTRA]:
         conn.execute(sql)
@@ -86,9 +86,9 @@ def test_populated_v11_store_migrates_to_v12_with_every_old_row_intact(tmp_path)
     old_schema = [s for s in _schema(raw)]
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {t: _dump(conn, t) for t in tables} == before                # all old rows intact
-    assert _tables(conn) == set(tables[:-1]) | _V12_TABLES
+    assert _tables(conn) == set(tables[:-1]) | _V12_TABLES | _V15_TABLES
     assert set(old_schema) <= set(_schema(conn))                        # no old object changed
     assert all(conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0 for t in _V12_TABLES)
     schema = _schema(conn)
@@ -99,7 +99,7 @@ def test_populated_v11_store_migrates_to_v12_with_every_old_row_intact(tmp_path)
 
 
 def test_fresh_store_is_v12_with_the_four_tables(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15
     cols = {t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")] for t in _V12_TABLES}
     assert cols == {
         "workers": ["worker_id", "name", "endpoint_url", "cert_fingerprint", "allowed_labels_json", "enabled",

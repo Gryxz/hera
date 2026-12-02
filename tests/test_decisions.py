@@ -13,7 +13,7 @@ from hera import decisions as D
 from hera.artifacts import gc, index
 from hera.artifacts.store import LocalArtifactStore
 from hera.store import db
-from test_store import _DROP_V11, _DROP_V12, _V8_ROWS, _V9_EXTRA, _V11_TABLES, _V12_TABLES
+from test_store import _DROP_V11, _DROP_V12, _V8_ROWS, _V9_EXTRA, _V11_TABLES, _V12_TABLES, _DROP_V15, _V15_TABLES
 
 Q = {"id": "route.impl", "version": 1, "decision_type": "route.impl"}
 
@@ -83,7 +83,7 @@ def _schema(conn):
 def test_populated_v10_store_migrates_to_v11_with_every_old_row_intact(tmp_path):
     p = tmp_path / "v10.sqlite"
     conn = db.connect(p)
-    conn.executescript(_DROP_V12 + _DROP_V11 + "PRAGMA user_version=10;")          # step back to a genuine v10 store
+    conn.executescript(_DROP_V15 + _DROP_V12 + _DROP_V11 + "PRAGMA user_version=10;")          # step back to a genuine v10 store
     conn.close()
     raw = sqlite3.connect(p)
     raw.execute("PRAGMA foreign_keys=ON")
@@ -98,9 +98,9 @@ def test_populated_v10_store_migrates_to_v11_with_every_old_row_intact(tmp_path)
     assert all(before[t] for t in tables)                               # every v10 table has a row
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {t: sorted(tuple(r) for r in conn.execute(f"SELECT * FROM {t}")) for t in tables} == before
-    assert _tables(conn) == set(tables[:-1]) | _V11_TABLES | _V12_TABLES
+    assert _tables(conn) == set(tables[:-1]) | _V11_TABLES | _V12_TABLES | _V15_TABLES
     triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
     assert {f"{t}_{g}" for t in _V11_TABLES for g in ("no_update", "no_delete", "no_replace")} <= triggers
     assert {"decision_log_chosen_is_candidate", "decision_log_propensity_keys",
@@ -114,7 +114,7 @@ def test_populated_v10_store_migrates_to_v11_with_every_old_row_intact(tmp_path)
 
 
 def test_fresh_store_is_v11_with_both_tables(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15
     assert [r[1] for r in c.execute("PRAGMA table_info(decision_log)")] == list(D._LOG_COLUMNS)
     assert [r[1] for r in c.execute("PRAGMA table_info(decision_outcomes)")] == ["id", *D._OUTCOME_COLUMNS]
     assert "decisions" in _tables(c)                                    # the v9 ledger table keeps its name

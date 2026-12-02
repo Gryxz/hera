@@ -97,7 +97,7 @@ def test_v8_db_with_rows_migrates_to_v9_intact(tmp_path, art):
     cols = {t: [r[1] for r in raw.execute(f"PRAGMA table_info({t})")] for t in tables}
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {t: sorted(tuple(r) for r in conn.execute(f"SELECT {','.join(cols[t])} FROM {t}")) for t in tables} == before
     assert conn.execute("SELECT hash FROM artifacts").fetchone()[0] == h
     assert conn.execute("SELECT count(*) FROM experiments").fetchone()[0] == 0
@@ -115,14 +115,14 @@ def test_v6_db_migrates_through_v9(tmp_path):
                        "DROP TABLE teacher_reviews; DROP TABLE trajectories; PRAGMA user_version=6;")
     conn.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"trajectories", "artifacts", *LEDGER_TABLES} <= names
     conn.close()
 
 
 def test_fresh_db_is_v9(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15
     assert [r[1] for r in c.execute("PRAGMA table_info(experiments)")] == [
         "id", "parent", "kind", "target", "code_commit", "config_hash", "base_model_hash", "dataset_hash",
         "heldout_hash", "created"]
@@ -550,7 +550,7 @@ def test_decision_floors(c, world):
 def test_every_ledger_artifact_column_is_a_gc_root(c, world, art):
     fks = {(t, fk[3]) for t in LEDGER_TABLES for fk in c.execute(f"PRAGMA foreign_key_list({t})")
            if fk[2] == "artifacts"}
-    assert set(index.REFERENCING_TABLES) - {("tool_packs", "hash"), ("decision_log", "context_artifact"), ("job_results", "output_manifest_hash")} == fks and len(fks) == 8   # TP.2 adds the tool-pack root
+    assert set(index.REFERENCING_TABLES) - {("tool_packs", "hash"), ("decision_log", "context_artifact"), ("job_results", "output_manifest_hash")} - {p for p in index.REFERENCING_TABLES if p[0].startswith("dacp_")} == fks and len(fks) == 8   # TP.2 adds the tool-pack root
     for t, col in fks:
         fk = [f for f in c.execute(f"PRAGMA foreign_key_list({t})") if f[3] == col][0]
         assert (fk[4], fk[6]) == ("hash", "RESTRICT")
