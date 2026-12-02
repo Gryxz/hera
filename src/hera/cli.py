@@ -188,10 +188,14 @@ def main(argv: list[str] | None = None) -> int:
     bench_mod.add_parser(sub)
     from . import setup_wizard
     setup_wizard.add_parser(sub)
+    from .dacp import cli as dacp_cli
+    dacp_cli.add_parser(sub)
     a = ap.parse_args(argv)
     if a.cmd == "doctor":
         from . import doctor
         return doctor.run(as_json=a.json, report=a.report)
+    if a.cmd == "dacp":
+        return dacp_cli.run(a)
     if a.cmd == "setup":
         return setup_wizard.run(a)
     if a.cmd == "watch":

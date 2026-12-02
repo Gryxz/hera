@@ -32,6 +32,47 @@ _DERIVED_FIELDS = {
 }
 
 
+def local_head(conn, job_id: str) -> tuple[str | None, int | None]:
+    """Return a validated local rollback head and lineage, or the verified canonical head."""
+    job = dstore.get_job(conn, job_id)
+    if job is None:
+        raise ValueError("unknown DACP job")
+    if not experiment_store.verify(conn)[0]:
+        raise ValueError("experiment ledger integrity check failed")
+    row = conn.execute(
+        "SELECT payload_json FROM experiment_events WHERE experiment_id=? AND type='note' "
+        "AND json_extract(payload_json,'$.event')='manual_rollback' ORDER BY seq DESC LIMIT 1",
+        (job["experiment_id"],)).fetchone()
+    if row is None:
+        return dstore.canonical_head(conn, job_id), None
+    payload = json.loads(row[0])
+    head_hash, lineage = payload.get("checkpoint"), payload.get("lineage")
+    cp = conn.execute("SELECT lineage,verified FROM dacp_checkpoints WHERE checkpoint_hash=? AND job_id=?",
+                      (head_hash, job_id)).fetchone()
+    pins = [h for (h,) in conn.execute("SELECT hash FROM artifact_pins WHERE name=?",
+                                       (f"dacp:{job_id}:head",))]
+    actor = payload.get("by")
+    if (not isinstance(head_hash, str) or type(lineage) is not int or lineage < 1 or cp is None
+            or not cp["verified"] or cp["lineage"] >= lineage
+            or not isinstance(actor, str) or not actor.startswith("human:")
+            or not actor[6:].strip() or len(pins) != 1):
+        raise ValueError("manual rollback record does not match a verified pinned checkpoint")
+    pinned_head = current = pins[0]
+    seen = set()
+    for _ in range(checkpoints.MAX_CHAIN):
+        if current == head_hash:
+            return pinned_head, lineage
+        if current in seen:
+            break
+        seen.add(current)
+        row = conn.execute("SELECT predecessor,lineage,verified FROM dacp_checkpoints "
+                           "WHERE checkpoint_hash=? AND job_id=?", (current, job_id)).fetchone()
+        if row is None or not row["verified"] or row["lineage"] != lineage or row["predecessor"] is None:
+            break
+        current = row["predecessor"]
+    raise ValueError("pinned head is not a verified descendant of the manual rollback checkpoint")
+
+
 def _manifest_params(params: Mapping[str, object]) -> dict:
     if not isinstance(params, Mapping):
         raise ValueError("params must be a mapping")
@@ -143,6 +184,8 @@ class RoundDriver:
         job = dstore.get_job(conn, self.job_id)
         if job is None or job["manifest_hash"] != job_hash:
             raise ValueError("the manifest does not name a registered DACP job")
+        _head_hash, manual_lineage = local_head(conn, self.job_id)
+        self._manual_lineage = manual_lineage or 0
         self.task_id = job["task_id"]
         self.experiment_id = job["experiment_id"]
         handover = mirror.local_handover(conn, store, gateway, job, self.manifest)
@@ -158,7 +201,7 @@ class RoundDriver:
         self._genesis_regress_e6: dict[localrun.LocalConfig, int] = {}
 
     def _lineage(self, head: records.CheckpointManifest) -> int:
-        return max(head.lineage, self._takeover_lineage)
+        return max(head.lineage, self._takeover_lineage, self._manual_lineage)
 
     def _public_local_label(self, h: str) -> Label:
         row = index.get(self.conn, h)
@@ -425,7 +468,7 @@ class RoundDriver:
 
     def run_training(self, round_no: int) -> rounds.Round:
         m = self.manifest
-        head_hash = dstore.canonical_head(self.conn, self.job_id)
+        head_hash, _ = local_head(self.conn, self.job_id)
         if head_hash is None:
             raise ValueError("the job has no verified checkpoint")
         head = checkpoints.load(self.store, head_hash)
@@ -690,7 +733,8 @@ class RoundDriver:
                 payload = json.loads(event["payload_json"])
                 if payload.get("round") == result.round:
                     checkpoint_hash = payload.get("hash")
-        if checkpoint_hash is None or dstore.canonical_head(self.conn, self.job_id) != checkpoint_hash:
+        current_head, _ = local_head(self.conn, self.job_id)
+        if checkpoint_hash is None or current_head != checkpoint_hash:
             return result
         checkpoint_row = self.conn.execute(
             "SELECT lineage,round,verified,origin FROM dacp_checkpoints WHERE checkpoint_hash=? AND job_id=?",
@@ -752,7 +796,7 @@ class RoundDriver:
 
     def _finish_round(self, round_: rounds.Round, local_cfg: localrun.LocalConfig, *, work_root: str) -> rounds.Round:
         conn, m = self.conn, self.manifest
-        head_hash = dstore.canonical_head(conn, self.job_id)
+        head_hash, _ = local_head(conn, self.job_id)
         if head_hash is None:
             raise ValueError("the job has no verified checkpoint")
         head = checkpoints.load(self.store, head_hash)
@@ -1002,7 +1046,7 @@ def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.L
 
         completed = 0
         while True:
-            head_hash = dstore.canonical_head(conn, job_id)
+            head_hash, _ = local_head(conn, job_id)
             if head_hash is None:
                 raise ValueError("the job has no verified checkpoint")
             head = checkpoints.load(store, head_hash)
@@ -1080,7 +1124,7 @@ def metrics(conn, job_id: str, *, store=None) -> dict[str, int]:
         metric = json.loads(row["payload_json"])
         if metric["name"] in measured:
             measured[metric["name"]] += int(metric["value"])
-    head_hash = dstore.canonical_head(conn, job_id)
+    head_hash, _ = local_head(conn, job_id)
     checkpoint = conn.execute(
         "SELECT json_extract(payload_json,'$.steps_total') FROM experiment_events "
         "WHERE experiment_id=? AND type='checkpoint' AND json_extract(payload_json,'$.hash')=?",

@@ -86,4 +86,13 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   established that a malformed foreign report in a rejected tail also needs strict decoding. The takeover tests
   use two local stores and fake workers, including six replicated source rounds and three importer rounds.
 
-Next: T28.
+- 2026-12-02, T28: the first eight CLI tests failed at the absent `dacp` parser before production edits. The final
+  CLI file has eleven passing command tests for imports, job creation, status, fake-worker run and preflight,
+  rollback to a new local lineage, mirror import wiring, and export. The combined CLI, round, mirror, checkpoint,
+  record, label and network-isolation run passed 106 tests before the final empty-status regression; the final
+  `test_cli_getting_started.py` plus CLI tests passed 12.
+- Scheduled full-suite baseline on detached `cf6ca8a` (T27, macOS/Python 3.12, 254 test files in four pytest
+  processes from a no-spaces checkout): 5626 passed, 13 skipped, 5 xfailed, 1 existing failure
+  (`tests/test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda`), 14:17 wall.
+
+Next: T30 review, then T31 before T32.

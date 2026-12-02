@@ -28,7 +28,7 @@
 | T25 | done | this commit | Restartable job loop and final held-out gate, exact lease recovery, run-wide GC exclusion, and integer timing and work metrics. |
 | T26 | done | this commit | `dacp/mirror.py` uploads public, scanned checkpoint objects through DHCA, catches up strict bounded chains, and announces the head last after a durable commit. Transfer failures are ledger notes and do not roll back the round. Eight in-process tests cover success, catch-up, retries, no-offer behavior, privacy and transaction ownership. |
 | T27 | done | this commit | Finds local mirror heads, re-hashes and recomputes the checkpoint chain, and evaluates candidates locally before publishing an adopted prefix. Persists the importer identity and lineage through a local Handover. |
-| T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
+| T28 | done | this commit | Adds the `hera dacp` CLI for artifact imports, job creation and operation, preflight, manual rollback, mirror import, and adapter export. Uses the configured privacy policy, worker destination helper, and explicit local backend. |
 | T30 | SKIPPED-UNCLEAR | 228e691 | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
 | T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
 | T32 | blocked | | Requires T28. |
@@ -325,3 +325,17 @@ future change must preserve the prohibition on transmitting worker-origin output
   avoids the T26 identical-delta alias and a separate SGD alias found in the red fixture. When zero SGD momentum
   shares the genesis hash, committing it again adds predecessor ancestry to that hash, and the existing
   worker-origin lineage check refuses round-three preflight. Both origin checks remain in force.
+
+## T28 CLI notes (2026-12-02)
+
+- The test-first CLI run failed all eight initial command cases because `hera` had no `dacp` parser. After adding
+  the command, eleven CLI tests pass, including a fake-worker run and preflight, manual rollback into a new lineage,
+  and import wiring to `find_heads`, `import_chain`, and `measure_unindexed` with a new spot key.
+- `local_head` honors a manually pinned verified checkpoint and its descendant lineage while retaining
+  `dstore.canonical_head` for generic verified-chain ordering. It verifies the experiment ledger, validates the
+  human actor and sole head pin, and walks at most `checkpoints.MAX_CHAIN` predecessor links. Rollback holds the
+  coordinator run lock across head validation and the atomic note/pin/status write. It refuses finished jobs
+  because their experiment output links are final; supporting rollback after finish needs a defined experiment
+  fork contract.
+- The run fixture uses one fake worker, no mirrors, and compatible Nesterov settings. All existing provenance,
+  privacy, scanner, and worker-origin checks remain enabled.
