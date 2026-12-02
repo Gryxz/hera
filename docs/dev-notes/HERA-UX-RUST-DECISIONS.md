@@ -372,3 +372,16 @@ Must not: make the extension required; let the extension's result be used where 
 ## Live results
 
 (The owner pastes opt-in results here, with the date and the machine.)
+
+### Deciding about Rust
+
+Fill from `hera bench --json` on each machine (the owner pastes the raw output above this table, with date and
+machine). A value here is a measurement, not a decision; the bar is the one in DR-RUST.
+
+| Benchmark | Machine | Value (MB/s or items/s) | Share of a real workflow it represents |
+|---|---|---|---|
+| sha256 | | | |
+| manifest | | | |
+| store_put | | | |
+| aggregate (needs DACP T07) | | | |
+| scan (needs `dacp/seeds.py`) | | | |
