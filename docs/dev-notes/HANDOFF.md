@@ -1,5 +1,7 @@
 # HERA handoff: where things stand and what to do next
 
+> Full context, the Fable architect prompt and the Codex loop: [FULL-HANDOVER.md](FULL-HANDOVER.md), [FABLE-DACP-PROMPT.md](FABLE-DACP-PROMPT.md), [CODEX-LOOP.md](CODEX-LOOP.md), [/AGENTS.md](../../AGENTS.md).
+
 HERA is a safety-first runner for coding agents. Its parts:
 - an egress privacy gateway and privacy scanners;
 - a hash-chained transaction log;
