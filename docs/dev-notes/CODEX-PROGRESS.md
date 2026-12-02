@@ -7,6 +7,7 @@ Phase: A (integration handover queue)
 | ID | Change | Tests |
 |---|---|---|
 | AGENTTOOLS-5 follow-up | Preserved automatic escalation and exercised a real provider-error stop and crash recovery with scripted providers. | 96 passed across continuation, orchestrator, agenttools and network-isolation tests. 62 passed across ladder and authority-isolation tests. |
+| T15 | Worker-owned train configuration, execution, output slots and control files. | 270 passed across T15, worker, runtime, isolation, mirror, dispatch and inference tests; 393 passed, 1 skipped, 2 xfailed and one protocol-pin failure in the earlier consumer batch, resolved and verified in the 270-test run; 12 decide-wiring tests passed. |
 
 ## Skipped / refuted
 
@@ -32,3 +33,4 @@ Phase: A (integration handover queue)
 - 2026-12-02, DATASET-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits after identifying unknown-class downgrade and a concurrent-update race in the approved recipe.
 - 2026-12-02, PROMO-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits because the approved recipe does not implement the approved rate-reporting and human-override behavior.
 - 2026-12-02, T21: confirmed `created_ms` is an explicit params field before coding. Test-first attempt reproduced the record-bound failure with a realistic millisecond timestamp. Reverted partial tests and implementation pending the record-design decision.
+- 2026-12-02, T15: tests failed before implementation; a separate safe-path regression also failed before the train-only environment fix. Preserved the existing WorkerRuntime protocol and updated the concrete signature test for the three added keyword-only arguments. Live-device check remains pending.

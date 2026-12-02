@@ -19,6 +19,7 @@
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
 | T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
+| T15 | done | see commit | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
 | T21 | SKIPPED-UNCLEAR | | No production or test changes. Test-first attempt exposed an existing record bound that cannot represent the required current wall-clock milliseconds. | needs architect clarification |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |

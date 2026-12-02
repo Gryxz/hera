@@ -83,8 +83,14 @@ PY_WRITE = ("import os,pathlib;"
 # ================================================================ protocol and normal run
 
 def test_run_matches_the_worker_runtime_protocol():
-    assert inspect.signature(LocalWorkerRuntime.run).parameters.keys() == \
-        inspect.signature(WorkerRuntime.run).parameters.keys()
+    concrete = inspect.signature(LocalWorkerRuntime.run).parameters
+    protocol = inspect.signature(WorkerRuntime.run).parameters
+    assert set(concrete) == set(protocol) | {"gpu", "read_only", "limits_obj"}
+    for name, parameter in protocol.items():
+        assert concrete[name] == parameter
+    for name, default in (("gpu", None), ("read_only", ()), ("limits_obj", None)):
+        assert concrete[name].kind is inspect.Parameter.KEYWORD_ONLY
+        assert concrete[name].default == default
     for name in ("cwd_artifact", "limits"):
         assert inspect.signature(LocalWorkerRuntime.run).parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
 
