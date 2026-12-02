@@ -70,6 +70,7 @@ PROTECTED_GLOBS = (
 )
 
 _TAP_TOP = re.compile(r"^(not )?ok \d+ - (.*)$")
+MAX_COUNT_DIGITS = 9
 _TAP_COUNT = re.compile(r"^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$")
 _TAP_DIRECTIVE = re.compile(r"(?<!\\) # (SKIP|TODO)\b.*$")
 _TAP_NOISE = re.compile(r"^# (?:Subtest: |duration_ms |(?:tests|suites|pass|fail|cancelled|skipped|todo) \d+$)")
@@ -147,7 +148,7 @@ def _parse_tap(stdout: bytes, truncated: bool) -> _Tap | None:
             top.append((name, status))
             continue
         c = _TAP_COUNT.match(line)
-        if c:
+        if c and len(c.group(2)) <= MAX_COUNT_DIGITS:
             counts[c.group(1)] = int(c.group(2))
         elif line.startswith("# ") and not _TAP_NOISE.match(line):
             notes.append(line[2:])

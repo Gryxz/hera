@@ -47,7 +47,6 @@ def test_pytest_summary_counts_survives_huge_digit_run():
     assert _summary_counts(stdout, False) is None or isinstance(_summary_counts(stdout, False), dict)
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-3: node _parse_tap int()s a '# fail <digits>' line a candidate can print; ValueError escapes verify")
 def test_node_tap_parse_survives_candidate_printed_count_line():
     """Whatever a check child prints reaches the TAP stream as '# <line>', so a candidate's
     console.log('fail ' + '9'.repeat(5000)) becomes a '# fail <digits>' count line."""
