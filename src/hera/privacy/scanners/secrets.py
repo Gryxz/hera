@@ -40,9 +40,7 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 ENTROPY_MIN_BITS = 4.0
 
 _B64_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
-_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
 _UESC = re.compile(r"\\u([0-9A-Fa-f]{4})")
-_XESC = re.compile(r"\\x([0-9A-Fa-f]{2})")
 
 
 def shannon_entropy(s: str) -> float:
@@ -105,10 +103,22 @@ def _base64_decoded(text: str) -> list[str]:
     return out
 
 
+_PCT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_XESC_RUN = re.compile(r"(?:\\x[0-9A-Fa-f]{2})+")
+
+
+def _bytes_text(raw: bytes) -> str:
+    """UTF-8 when the bytes are UTF-8, else one character per byte (what was done before)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
 def _unescaped(text: str) -> str:
-    text = _PCT.sub(lambda m: chr(int(m.group(1), 16)), text)
+    text = _PCT_RUN.sub(lambda m: _bytes_text(bytes.fromhex(m.group(0).replace("%", ""))), text)
     text = _UESC.sub(lambda m: chr(int(m.group(1), 16)), text)
-    return _XESC.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return _XESC_RUN.sub(lambda m: _bytes_text(bytes.fromhex(m.group(0).replace("\\x", ""))), text)
 
 
 def scan_secrets(data: bytes) -> list[str]:

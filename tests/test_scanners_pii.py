@@ -127,3 +127,8 @@ def test_zero_width_stripped_and_no_text_in_findings():
     assert "pii:email" in kinds("ines​@quill‌mere.io")
     for f in scan_pii_combined(b"ines@quillmere.io 1420 Marlow Street"):
         assert "ines" not in f and "Marlow" not in f
+
+
+def test_percent_encoded_utf8_email_is_seen():
+    from hera.privacy.scanners.pii import scan_pii
+    assert "pii:email (decoded)" in scan_pii(b"contact jos%C3%A9%40gmail.com now")
