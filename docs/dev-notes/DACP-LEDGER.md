@@ -35,6 +35,8 @@ T17 notes and questions:
 - `Job.expect_sizes` refuses 0 and non-integers (ValueError); the ticket did not say.
 - The in-process worker refuses `train` specs (T15 not built), so the tests give it a stand-in `_plan`; behaviour tests for the three old `run_job` scenarios are the existing ones in test_dhca_dispatch.py, which pass unchanged through the split.
 
+T19 question (implementation done, NOT committed; stopped on a ticket error): the ticket's first example `settings(8, 8000, 3000, 500)` -> mb 8 contradicts its own formula. The budget is 8000*80//100 = 6400, and for mb 8 the peak is 3000 + 7*500 = 6500 > 6400, so the formula gives mb 4 (the second example, (8, 6000, 3000, 500) -> 4, agrees with the formula). Which is wrong, the example or the rule? Options: change the example to e.g. mem_free 8200 (budget 6560), or change `mem_free_mb` in it to >= 8125. I did not change the rule or weaken the test. Also noted: test_resume_needs_three_minutes assumes the first eligible sample is at t=0 (since=0, RUN at 180 s), because `eligible_since_ms` is set at the first eligible sample after PAUSE.
+
 ## Architect review (2026-12-01, commits f910806..29df90f)
 
 Verdicts: T01 ok. T02 ok. T03 fixed (`n_candidates`). T04 ok (reference vector pinned). T05 ok. T09 fixed
