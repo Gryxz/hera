@@ -49,8 +49,6 @@ def test_grok_parse_tolerates_malformed_reasoning_tokens():
     assert reply.text == "hi"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-4: make_tool_call catches only ValueError from json.loads; "
-                                       "deeply nested arguments raise RecursionError out of normalise_calls")
 def test_deeply_nested_tool_arguments_become_invalid_call():
     reply = ModelReply(text="", tool_calls=(
         {"id": "a", "function": {"name": "x", "arguments": "[" * 100000}},
