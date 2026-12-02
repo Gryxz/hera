@@ -42,9 +42,6 @@ def _grok():
     return p
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-3: GrokProvider._parse int()s raw usage fields; a "
-                                       "non-numeric reasoning_tokens raises ValueError, the reply is lost and the "
-                                       "paid call is recorded as free ('unparsed', zero usage)")
 def test_grok_parse_tolerates_malformed_reasoning_tokens():
     body = _openai_body(usage={"prompt_tokens": 10, "completion_tokens": 5,
                                "completion_tokens_details": {"reasoning_tokens": "lots"}})
