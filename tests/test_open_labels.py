@@ -11,8 +11,6 @@ def _write(tmp_path, text):
     return p
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-1: a duplicate [[repo]] id silently "
-                   "overrides an earlier stricter class (sensitive -> public)")
 def test_duplicate_repo_id_does_not_downgrade_class(tmp_path):
     repo = tmp_path / "r"
     repo.mkdir()

@@ -61,5 +61,7 @@ def load_policy(path: str | Path) -> Policy:
             cls = RepoClass(entry["class"])
         except ValueError:
             raise ValueError(f"unknown repository class for {repo_id!r}") from None
+        if repo_id in repos:                                   # LABELS-1
+            raise ValueError(f"repository id {repo_id!r} is listed twice")
         repos[repo_id] = (Path(str(entry["path"])).expanduser().resolve(), cls)
     return Policy(repos=repos, terms=[dict(t) for t in data.get("term", [])])
