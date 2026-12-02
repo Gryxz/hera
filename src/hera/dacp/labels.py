@@ -6,6 +6,8 @@ Nothing here changes `privacy/`.
 from __future__ import annotations
 
 import fnmatch
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Callable, Sequence
 
 from hera.artifacts import index
@@ -17,6 +19,35 @@ from hera.types import Label, RepoClass
 ORIGIN = "local:dacp"
 _IMPORT_ORIGIN = "local:dacp-import"
 _PREFIX = "artifact:"
+
+_scan_observer: ContextVar[tuple[Callable[[], int], Callable[[int], None]] | None] = ContextVar(
+    "dacp_scan_observer", default=None)
+
+
+@contextmanager
+def measure_scans(clock_ms: Callable[[], int], record: Callable[[int], None]):
+    """Observe elapsed time for each outermost scan operation within this scope."""
+    token = _scan_observer.set((clock_ms, record))
+    try:
+        yield
+    finally:
+        _scan_observer.reset(token)
+
+
+@contextmanager
+def _measured_scan(enabled: bool = True):
+    observer = _scan_observer.get() if enabled else None
+    if observer is None:
+        yield
+        return
+    clock_ms, record = observer
+    start = clock_ms()
+    token = _scan_observer.set(None)
+    try:
+        yield
+    finally:
+        _scan_observer.reset(token)
+        record(max(0, clock_ms() - start))
 
 
 class LabelRefused(ValueError):
@@ -99,32 +130,35 @@ def record_root(conn, store, h: str, *, kind: str, declared_public_by: str) -> N
 
 
 def scan(conn, store, gateway, h: str) -> None:
-    label = transfer.scan_artifact(conn, store, h, scanners=gateway.scanners, blocking=gateway.blocking,
-                                   clock=gateway.clock)
-    stored = LabelStore(conn).get(index.label_id(h)) or label
-    if stored.restricted_findings:
-        raise Unsendable(h)
+    with _measured_scan():
+        label = transfer.scan_artifact(conn, store, h, scanners=gateway.scanners, blocking=gateway.blocking,
+                                       clock=gateway.clock)
+        stored = LabelStore(conn).get(index.label_id(h)) or label
+        if stored.restricted_findings:
+            raise Unsendable(h)
 
 
 _scan = scan          # `put_tensors` has a keyword of the same name
 
 
 def put_record(conn, store, gateway, rec, *, kind: str, parents: Sequence[str], start_salt: int = 0):
-    data, salted = records.encode_clean(rec, blocked_by(gateway), start_salt=start_salt)
-    h = record_public(conn, store, data, kind=kind, parents=parents)
-    scan(conn, store, gateway, h)
-    return h, salted
+    with _measured_scan():
+        data, salted = records.encode_clean(rec, blocked_by(gateway), start_salt=start_salt)
+        h = record_public(conn, store, data, kind=kind, parents=parents)
+        scan(conn, store, gateway, h)
+        return h, salted
 
 
 def put_tensors(conn, store, gateway, tensors, *, kind: str, parents: Sequence[str], scan: bool = True) -> str:
     """Store and label a tensor file. `scan=False` is for a file that never leaves this machine (an evaluation
     candidate): it stays unscanned, and the transfer layer refuses every unscanned artifact, so it cannot be sent
     until `labels.scan` has passed it. Everything that is sent to a worker or a mirror keeps the default."""
-    data, _salt = tensorfile.encode_clean(tensors, blocked_by(gateway))
-    h = record_public(conn, store, data, kind=kind, parents=parents)
-    if scan:
-        _scan(conn, store, gateway, h)
-    return h
+    with _measured_scan(scan):
+        data, _salt = tensorfile.encode_clean(tensors, blocked_by(gateway))
+        h = record_public(conn, store, data, kind=kind, parents=parents)
+        if scan:
+            _scan(conn, store, gateway, h)
+        return h
 
 
 def require_public(conn, hashes: Sequence[str]) -> None:

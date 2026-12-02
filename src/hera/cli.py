@@ -1631,25 +1631,37 @@ def _artifact(a) -> int:
                 print(f"{h} {state}")
             return 1 if bad else 0
         if a.acmd == "gc":
+            from contextlib import nullcontext
+            from .dacp.coordinator import try_run_lock
+
             try:
-                p = agc.plan(conn, store)
-            except agc.GcError as exc:
+                lock = try_run_lock() if a.apply else nullcontext()
+            except compat.LockBusy:
+                print("error: a DACP run is active; artifact gc --apply is refused until it stops", file=sys.stderr)
+                return 3
+            except (OSError, RuntimeError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
-            verb = "removing" if a.apply else "would remove"
-            for c in p.candidates:
-                print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
-            print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
-            if a.apply:
+            with lock:
                 try:
-                    removed, skipped = agc.apply(conn, p)
+                    p = agc.plan(conn, store)
                 except agc.GcError as exc:
                     print(f"error: {exc}", file=sys.stderr)
                     return 2
-                for c, why in skipped:
-                    print(f"skipped {c.ident}: {why}")
-                print(f"removed {len(removed)}, skipped {len(skipped)}")
-            return 0
+                verb = "removing" if a.apply else "would remove"
+                for c in p.candidates:
+                    print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
+                print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
+                if a.apply:
+                    try:
+                        removed, skipped = agc.apply(conn, p)
+                    except agc.GcError as exc:
+                        print(f"error: {exc}", file=sys.stderr)
+                        return 2
+                    for c, why in skipped:
+                        print(f"skipped {c.ident}: {why}")
+                    print(f"removed {len(removed)}, skipped {len(skipped)}")
+                return 0
         return 1
     finally:
         conn.close()

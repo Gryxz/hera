@@ -25,8 +25,8 @@
 | T22 | done | 7fb6a3b | Round dispatch with pinned preflighted workers, persisted slot attempts, capped downloads and deadline release. 15 in-process fake-worker tests. |
 | T23 | done | this commit | Screens and measures delivered deltas, gates the aggregate, and writes round accounting and verified checkpoints. Uses a lease-bound worker receipt to attribute a delta with another immutable origin. 16 fake-workflow tests. |
 | T24 | done | see T24 commit | Spot checks rebuild the original local input tree from persisted hashes. Local recomputation supplies replacements under enforcement. Schema v16 records unavailable checks without an evaluator artifact or measurement and preserves existing ledger rows and guards. |
-| T25 | ready | | T23 completed. |
-| T26 | blocked | | Requires T25. |
+| T25 | done | this commit | Restartable job loop and final held-out gate, exact lease recovery, run-wide GC exclusion, and integer timing and work metrics. |
+| T26 | ready | | T25 completed. |
 | T27 | blocked | | Requires T26. |
 | T28 | blocked | | Requires T25, plus T26 and T27 for their commands. |
 | T30 | SKIPPED-UNCLEAR | 228e691 | A hash-corrupt state makes `verify_chain` return no head before recomputation. The ticket does not specify how B continues or what `Result2` contains in that case. |
@@ -76,8 +76,27 @@ helpers receive the caller's `at`.
   The existing reliability reader excludes later faults for an epoch with an accepted result, so this event
   exists for audit while the transport estimator still counts the epoch as accepted.
 
+## T25 implementation notes
+
+- The run and CLI GC apply hold the same exclusive lock for their whole operation. Each assigned lease also
+  pins its indexed inference spec and input tree while the round remains unfinished, so an offline GC plan
+  cannot remove the exact replay files after a crash. Terminal round persistence removes only those pins.
+- Restore reads the persisted spec binding and does not rely on a new backend choice for an existing lease.
+  A pre-T25 lease without a binding can resume only when exactly one matching indexed spec is still available.
+  Recovered active leases are polled before new workers' preflights. The optional `backend_for` mapping
+  selects future worker jobs, with the local backend as the default for a homogeneous worker set.
+- The scoped observer in `dacp/labels.py` records inclusive scan calls made inside evaluation and commit
+  helpers without double-counting embedded scans. Unscanned evaluation candidates stay excluded from the
+  scan timer. Timing entries are additive across training, finishing and the final held-out evaluation.
+  Older checkpoints without the steps summary are read from the trusted local artifact store.
+- The run cap limits the work done by one invocation and leaves an unfinished job resumable. A final gate
+  writes its advisory result and an adapter link. It does not write a decision row.
+
 ## Questions for the architect
 
+- T25 follow-up: the existing job's eval-set hash is stored in its manifest, which GC does not traverse
+  as an artifact tree. An offline GC past grace can collect an unpinned eval set. Job-input rooting across
+  long idle periods is separate from the exact leased-worker replay files protected here.
 - T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
 - T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
 - T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
