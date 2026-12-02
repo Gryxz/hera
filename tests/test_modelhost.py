@@ -81,6 +81,23 @@ def group_gone(pgid: int, timeout: float = 5.0) -> bool:
         time.sleep(0.05)
 
 
+def grandchild_exited(pid: int, pgid: int) -> bool:
+    if not sys.platform.startswith("linux"):
+        return group_gone(pgid)
+    deadline = time.monotonic() + 5
+    stat_path = Path(f"/proc/{pid}/stat")
+    while True:
+        try:
+            state = stat_path.read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state in ("Z", "X"):  # an init process in a container may leave an exited child unreaped
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def records(path: Path) -> list:
     if not path.exists():
         return []
@@ -363,7 +380,7 @@ def test_no_grandchild_survives_an_eviction(rig, conn):
         os.killpg(pgid, 0)                                      # the group is alive
         r.host.evict("test")
         assert r.spawner.procs[-1].poll() is not None
-        assert group_gone(pgid), "a grandchild outlived the eviction"
+        assert grandchild_exited(start["grandchild"], pgid), "a grandchild outlived the eviction"
 
 
 def test_a_child_that_ignores_sigterm_is_killed_after_the_grace_period(rig, monkeypatch):
