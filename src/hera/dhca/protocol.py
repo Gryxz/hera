@@ -606,3 +606,19 @@ def label_control(store: LabelStore, data: bytes, *, allowed_hashes: Set[str]) -
     label = Label(CONTROL_ID_PREFIX + digest, RepoClass.PUBLIC, digest, (), (CONTROL_ORIGIN,))
     store.put(label)
     return label
+
+
+# ---------------------------------------------------------------- public names for hera.dacp.records
+# Aliases only (DACP milestone 1, T02): the record codec reuses these building blocks. No message, kind or
+# function above changed.
+Kind = _Kind
+Message = _Message
+field_of = _f
+int_kind = _int
+enum_kind = _enum
+list_kind = _list
+to_plain = _to_plain
+from_plain = _from_plain
+canonical = _canonical
+no_dupes = _no_dupes
+refuse_number = _refuse
