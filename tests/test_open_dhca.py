@@ -48,8 +48,6 @@ def _run(state: State, epoch: int = 2) -> D._Run:
 
 # ---------------------------------------------------------------- DHCA-1
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: worker's unknown_job poll reply carries epoch 0 "
-                                       "and dispatch._poll feeds it as a stale reply, so it is ignored")
 def test_unknown_job_poll_reply_requeues_unsure_offer():
     # hera/worker/server.py _on_poll always answers unknown_job with epoch=0 (PollReply doc:
     # "0 when the worker knows no epoch for the job").
@@ -61,8 +59,6 @@ def test_unknown_job_poll_reply_requeues_unsure_offer():
     assert run.lease.state is State.QUEUED
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: unknown_job poll reply (epoch 0) on a RUNNING "
-                                       "lease is ignored instead of expiring it at once")
 def test_unknown_job_poll_reply_expires_running_lease():
     reply = P.PollReply(job_id=JOB, epoch=0, status="unknown_job", reason="none")
     d = _dispatcher(reply)
@@ -71,8 +67,6 @@ def test_unknown_job_poll_reply_expires_running_lease():
     assert run.lease.state is State.EXPIRED
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-1: unknown_job result reply (epoch 0) while "
-                                       "COLLECTING is ignored instead of expiring the lease")
 def test_unknown_job_result_reply_expires_collecting_lease():
     reply = P.ResultReply(job_id=JOB, epoch=0, status="unknown_job", exit_code=0)
     d = _dispatcher(reply)
