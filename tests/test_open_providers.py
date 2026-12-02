@@ -21,8 +21,6 @@ def _openai_body(content="hi", usage=None, finish="stop"):
     return json.dumps(obj, ensure_ascii=False).encode("utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-1: _num calls math.isfinite on a huge JSON int -> "
-                                       "OverflowError escapes parse_openai/parse_anthropic instead of clamping to 2**53")
 def test_huge_integer_token_count_is_clamped_not_overflow():
     body = _openai_body(usage={"prompt_tokens": 10 ** 400, "completion_tokens": 5})
     reply = N.parse_openai(OPENAI_GENERIC, body)
