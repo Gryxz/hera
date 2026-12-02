@@ -234,6 +234,10 @@ Python's `_post` honours for remote `https` model sends. Until R10 lands:
 
 Sends the proxy does not apply to (local destinations, tools, workers) are unaffected.
 
+**Note (2026-12-02, DR-CLI-PROVIDERS OD-9).** The subscription-CLI transport of `DR-CLI-PROVIDERS.md` is Python-only in
+phase 1 and is refused under `HERA_GATEWAY=rust`. The fallback is therefore unavailable after the D-DEFAULT flip
+until ticket P11 ports its relay into `hera-gateway`. The owners accepted this gap.
+
 ### 4.6 Parity strategy
 
 1. **Existing tests, unchanged.** `tests/test_gateway.py`, `test_gateway_tool.py`, `test_gateway_worker.py`,
