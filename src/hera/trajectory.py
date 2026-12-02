@@ -20,6 +20,7 @@ import json
 import sqlite3
 import time
 
+from hera.privacy.policy import repo_class_for_attempt
 from hera.report import PASS, _fallback_receipt, _receipt_facts, _task_events
 
 REVIEW_OUTCOMES = ("ok", "blocked", "budget_censored", "provider_error")
@@ -48,14 +49,6 @@ def steps_of(conn: sqlite3.Connection, attempt_id: str) -> list[dict]:
             for r in rows]
 
 
-def _repo_class(conn: sqlite3.Connection, task_id: str) -> str:
-    row = conn.execute("SELECT p.class FROM tasks t JOIN repo_policy p ON p.repo_id = t.repo_id WHERE t.id=?",
-                       (task_id,)).fetchone()
-    if row is None or not row["class"]:
-        raise ValueError(f"no repository class for task {task_id!r}; a trajectory is not recorded unlabelled")
-    return row["class"]
-
-
 def has_sensitive_label(conn: sqlite3.Connection, attempt_id: str) -> bool:
     """Whether any label of the attempt's artefacts (ids ``<attempt_id>:...``) is ``sensitive``."""
     prefix = attempt_id + ":"
@@ -78,7 +71,10 @@ def record_trajectory(conn: sqlite3.Connection, attempt_id: str, receipt_id: str
         rec = conn.execute("SELECT task_id FROM receipts WHERE id=?", (receipt_id,)).fetchone()
         if rec is not None and rec["task_id"] != task_id:      # an unknown id fails the foreign key
             raise ValueError(f"receipt {receipt_id!r} does not belong to task {task_id!r}")
-    repo_class = _repo_class(conn, task_id)
+    classified = repo_class_for_attempt(conn, task_id, attempt_id)
+    if classified is None:
+        raise ValueError(f"no repository class for task {task_id!r}; a trajectory is not recorded unlabelled")
+    repo_class = classified[1]
     if has_sensitive_label(conn, attempt_id):
         repo_class = "sensitive"
     steps = json.dumps(steps_of(conn, attempt_id), sort_keys=True, separators=(",", ":"))

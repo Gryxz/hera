@@ -67,6 +67,7 @@ import socketserver
 import ssl
 import stat
 import sys
+import tempfile
 import threading
 import time
 from typing import Callable
@@ -76,7 +77,7 @@ from ..artifacts.store import ArtifactCorrupt, ArtifactNotFound, LocalArtifactSt
 from ..dhca import pairing as PR
 from ..dhca import protocol as P
 from ..dhca.leases import WEv, WState
-from ..inference import InferenceRefused, parse_job_spec
+from ..inference import TRAIN_BACKENDS, InferenceRefused, parse_job_spec
 from . import serve as SV
 from .runtime import LeaseSlot, LocalWorkerRuntime, _check_argv, _check_limits
 
@@ -141,6 +142,11 @@ class WorkerConfig:
     models_lock: str = ""
     serve_timeout_s: float = SV.DEFAULT_FORWARD_TIMEOUT_S
     serve_max_tokens: int = SV.DEFAULT_MAX_TOKENS
+    train_enabled: bool = False
+    train_backends: tuple[str, ...] = ()
+    train_gpu: str = ""
+    models_root: str = ""
+    control_dir: str = ""
 
     def __post_init__(self) -> None:
         P.WORKER_ID.check(self.worker_id, "worker_id")
@@ -191,6 +197,24 @@ class WorkerConfig:
               self.serve_timeout_s, self.serve_max_tokens) != (0, "", "", "", SV.DEFAULT_FORWARD_TIMEOUT_S,
                                                                SV.DEFAULT_MAX_TOKENS):
             raise ValueError('serve settings need mode = "serve"; jobs, serve and mirror are exclusive per worker')
+        object.__setattr__(self, "train_backends", _train_backends(
+            self.mode, self.train_enabled, self.train_backends, self.train_gpu, self.models_root, self.control_dir))
+
+
+def _train_backends(mode, enabled, backends, gpu, models_root, control_dir) -> tuple[str, ...]:
+    if type(enabled) is not bool:
+        raise ValueError("train_enabled must be a boolean")
+    if not isinstance(backends, (list, tuple)) or any(b not in TRAIN_BACKENDS for b in backends):
+        raise ValueError("train_backends must list supported training backends")
+    if not isinstance(gpu, str) or (gpu and gpu not in sandbox.GPU_MODES):
+        raise ValueError("train_gpu must be empty or a supported GPU mode")
+    if not isinstance(models_root, str) or not isinstance(control_dir, str):
+        raise ValueError("models_root and control_dir must be paths")
+    if enabled and (mode != "jobs" or not backends or not models_root or not control_dir):
+        raise ValueError("training requires jobs mode, backends, models_root and control_dir")
+    if not enabled and (backends or gpu or models_root or control_dir):
+        raise ValueError("training settings require train_enabled")
+    return tuple(backends)
 
 
 def serve_settings(cfg: WorkerConfig) -> SV.ServeSettings:
@@ -343,7 +367,9 @@ class WorkerService:
 
     def __init__(self, *, worker_id: str, store: LocalArtifactStore, runtime: LocalWorkerRuntime,
                  slot: LeaseSlot, max_wall_s: int, max_blob_bytes: int,
-                 probe: Callable[[], P.ProbeReply], mode: str = "jobs") -> None:
+                 probe: Callable[[], P.ProbeReply], mode: str = "jobs", train_enabled: bool = False,
+                 train_backends: tuple[str, ...] = (), train_gpu: str = "", models_root: str = "",
+                 control_dir: str = "", eligible: Callable[[], bool] = lambda: True) -> None:
         if runtime.lease is not slot:
             raise ValueError("the runtime must run under the service's lease slot")
         if mode not in ("jobs", "serve", "mirror"):
@@ -356,6 +382,16 @@ class WorkerService:
         self.max_wall_s = max_wall_s
         self.max_blob_bytes = max_blob_bytes
         self._probe = probe
+        self.train_backends = _train_backends(mode, train_enabled, train_backends, train_gpu, models_root, control_dir)
+        self.train_enabled = train_enabled
+        self.train_gpu = train_gpu
+        self.models_root = os.path.realpath(models_root) if train_enabled else ""
+        self.control_dir = os.path.realpath(control_dir) if train_enabled else ""
+        self.eligible = eligible
+        self._control_lock = threading.Lock()
+        if train_enabled:
+            os.makedirs(self.control_dir, mode=0o700, exist_ok=True)
+            self.set_control("")
         self._lock = threading.Lock()
         self._job: threading.Thread | None = None
         self._job_token: tuple[str, int, str] | None = None
@@ -405,10 +441,60 @@ class WorkerService:
             job.join(timeout)
         return not self.job_running()
 
+    def set_control(self, state: str) -> None:
+        if state not in ("", "yield", "throttle") or not self.control_dir:
+            raise ValueError("worker needs a control directory and a valid training control state")
+        with self._control_lock:
+            for name in ("yield", "throttle"):
+                path = os.path.join(self.control_dir, name)
+                if name == state:
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    except FileExistsError:
+                        continue
+                    os.close(fd)
+                else:
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+
+    def _model_dir(self, tree: str) -> str:
+        path = os.path.join(self.models_root, check_id(tree))
+        if not os.path.isdir(path):
+            os.makedirs(self.models_root, mode=0o700, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".hera-model-", dir=self.models_root) as temp:
+                staged = os.path.join(temp, "model")
+                self.store.materialize(tree, staged)
+                os.rename(staged, path)
+        return path
+
+    def _plan_train(self, spec):
+        entry, backend = spec.params["entry"], spec.params["backend"]
+        wall = spec.limits["wall_s"]
+        if not self.train_enabled or backend not in self.train_backends or spec.requires or wall > self.max_wall_s:
+            return "unsupported"
+        if entry == "train" and not self.eligible():
+            return "busy"
+        # Isolate Python's import path from the input tree and ambient environment.
+        argv = [sys.executable, "-I", "-m", "hera.dacp.trainer", "--entry", entry, "--backend", backend]
+        read_only = [os.path.dirname(os.path.dirname(os.path.realpath(__file__))), self.control_dir]
+        if entry != "tokenize" and backend != "fake":
+            directory = self._model_dir(spec.model_ref[7:])
+            argv.extend(["--model-dir", directory])
+            read_only.append(directory)
+        argv.extend(["--control-dir", self.control_dir])
+        limits = sandbox.Limits(wall_s=wall, cpu_s=min(wall * (os.cpu_count() or 1), 2**31 - 1),
+                                memory_mb=None, max_procs=512, max_output_bytes=2_000_000, max_file_mb=4096)
+        gpu = (self.train_gpu or None) if backend != "fake" else None
+        return argv, spec.inputs[0], None, limits, tuple(read_only), gpu
+
     def _plan(self, spec_hash: str):
-        """(argv, tree, limits) for an acceptable command job spec, else a refusal reason."""
+        """Return a local job plan or an offer refusal reason."""
         try:
             spec = parse_job_spec(self.store.get(spec_hash))
+            if spec.workload == "train":
+                return self._plan_train(spec)
             if spec.workload != "command" or spec.params["env"] or spec.requires:
                 return "unsupported"
             limits = dict(spec.limits)
@@ -423,7 +509,7 @@ class WorkerService:
         except (ArtifactNotFound, ArtifactCorrupt, InferenceRefused, OSError, ValueError,
                 TypeError, IndexError, KeyError, RecursionError):
             return "unsupported"                         # never a dropped connection (W4.4b review)
-        return argv, spec.inputs[0], limits
+        return argv, spec.inputs[0], limits, None, (), None
 
     def _on_offer(self, msg: P.OfferRequest, _data: bytes):
         def reply(status: str, reason: str = "none") -> P.OfferReply:
@@ -448,15 +534,16 @@ class WorkerService:
                         return reply("accepted"), b""
                 return reply("busy"), b""                # the previous run has not returned
             plan = self._plan(msg.job_spec_hash)
+            if plan == "busy":
+                return reply("busy"), b""
             if isinstance(plan, str):
                 return reply("refused", plan), b""
             step = self.slot.apply(WEv.OFFER, **offer)
             if step.reply == "accepted":
                 if "start_job" in step.actions:
-                    argv, tree, limits = plan
                     self._outcome = None
                     self._job_token = token
-                    self._job = threading.Thread(target=self._run_job, args=(token, argv, tree, limits),
+                    self._job = threading.Thread(target=self._run_job, args=(token, *plan),
                                                  name="hera-worker-job", daemon=True)
                     self._job.start()
                 return reply("accepted"), b""
@@ -464,10 +551,12 @@ class WorkerService:
                 return reply("busy"), b""
             return reply("refused", "stale_epoch"), b""
 
-    def _run_job(self, token, argv, tree, limits) -> None:
+    def _run_job(self, token, argv, tree, limits, limits_obj, read_only, gpu) -> None:
         assert self.mode == "jobs", "only a jobs worker runs a job"
+        training = limits_obj is not None
         try:
-            result = self.runtime.run(argv, cwd_artifact=tree, limits=limits)
+            options = dict(limits_obj=limits_obj, read_only=read_only, gpu=gpu) if training else {}
+            result = self.runtime.run(argv, cwd_artifact=tree, limits=limits, **options)
         except Exception:                                # never leave the slot RUNNING
             self.slot.finish(token, ok=False)
             result = {"status": "failed", "reason": "internal"}
@@ -478,6 +567,13 @@ class WorkerService:
                                      "tree": result["output_manifest_hash"], "truncated": result["truncated"]},
                                     sort_keys=True, separators=(",", ":")).encode("ascii")
                 result = dict(result, record_hash=self.store.put(record), record_size=len(record))
+                if training:
+                    paths = ("out/delta.hdt", "out/receipt.json", "out/preflight.json", "out/eval-report.json",
+                             "out/tokens.tok")
+                    by_path = {entry["path"]: entry for entry in result["outputs"]}
+                    result["workload"] = "train"
+                    result["extra_outputs"] = [{"hash": by_path[path]["hash"], "size": by_path[path]["size"]}
+                                               for path in paths if path in by_path]
             except (OSError, ValueError, TypeError):
                 result = dict(result, status="failed", reason="internal")
         with self._lock:
@@ -519,11 +615,12 @@ class WorkerService:
             return P.ResultReply(job_id=msg.job_id, epoch=epoch, status="not_done", exit_code=0), b""
         if out.get("status") != "ok":                    # the output record could not be stored
             return P.ResultReply(job_id=msg.job_id, epoch=epoch, status="fenced", exit_code=0), b""
-        entries, seen = [], set()
-        for h in (out["record_hash"], out["stdout_hash"], out["stderr_hash"]):
-            if h not in seen:
-                seen.add(h)
-                entries.append(P.OutputEntry(hash=h, size=self._size(h)))
+        hashes = (out["record_hash"], out["stdout_hash"], out["stderr_hash"])
+        if out.get("workload") == "train":
+            entries = [P.OutputEntry(hash=h, size=self._size(h)) for h in hashes]
+            entries.extend(P.OutputEntry(**entry) for entry in out["extra_outputs"])
+        else:
+            entries = [P.OutputEntry(hash=h, size=self._size(h)) for h in dict.fromkeys(hashes)]
         code = out["exit_code"] if type(out["exit_code"]) is int else -1
         return P.ResultReply(job_id=msg.job_id, epoch=epoch, status="ok", exit_code=code,
                              output_manifest_hash=out["output_manifest_hash"], outputs=tuple(entries)), b""
@@ -1099,7 +1196,9 @@ class WorkerServer:
         self.forwarder = forwarder
         self.service = WorkerService(worker_id=cfg.worker_id, store=store, runtime=runtime, slot=slot,
                                      max_wall_s=cfg.max_wall_s, max_blob_bytes=cfg.max_blob_bytes,
-                                     probe=probe, mode=cfg.mode)
+                                     probe=probe, mode=cfg.mode, train_enabled=cfg.train_enabled,
+                                     train_backends=cfg.train_backends, train_gpu=cfg.train_gpu,
+                                     models_root=cfg.models_root, control_dir=cfg.control_dir)
         if cfg.pairing_file:
             pairing = _Pairing(cfg, pair_clock or time.time, self.service.lease_held)
         self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, pin,

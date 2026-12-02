@@ -231,17 +231,18 @@ class LocalWorkerRuntime:
         return out
 
     # -- the protocol method ------------------------------------------------------------------
-    def run(self, argv: Sequence[str], *, cwd_artifact: str, limits: dict) -> dict:
+    def run(self, argv: Sequence[str], *, cwd_artifact: str, limits: dict | None, gpu: str | None = None,
+            read_only: Sequence[str] = (), limits_obj: sandbox.Limits | None = None) -> dict:
         argv = _check_argv(argv)
-        lim = _check_limits(limits)
+        lim = _check_limits(limits) if limits_obj is None else limits_obj
         check_id(cwd_artifact)
         if self.lease is None:
-            return self._execute(argv, cwd_artifact, lim, None)
+            return self._execute(argv, cwd_artifact, lim, None, read_only=read_only, gpu=gpu)
         token = self.lease.current()
         if token is None:                                # no live lease: never start
             return self._result("fenced", "none", cwd_artifact)
         try:
-            result = self._execute(argv, cwd_artifact, lim, token)
+            result = self._execute(argv, cwd_artifact, lim, token, read_only=read_only, gpu=gpu)
         except BaseException:
             self.lease.finish(token, ok=False)           # never leave the slot RUNNING
             raise
@@ -267,7 +268,7 @@ class LocalWorkerRuntime:
         return None
 
     def _execute(self, argv: list[str], tree_id: str, lim: sandbox.Limits,
-                 token: tuple[str, int, str] | None) -> dict:
+                 token: tuple[str, int, str] | None, *, read_only: Sequence[str], gpu: str | None) -> dict:
         if self.mechanism == "none" and not self.allow_unsandboxed:
             return self._result("refused", "sandbox_unavailable", tree_id)
         reason = self._check_input(tree_id)
@@ -284,7 +285,7 @@ class LocalWorkerRuntime:
                 return self._result("refused", "hash_mismatch", tree_id)
             try:
                 r = sandbox.run(argv, cwd=cwd, limits=lim, mechanism=self.mechanism,
-                                allow_unsandboxed=self.allow_unsandboxed)
+                                allow_unsandboxed=self.allow_unsandboxed, read_only=read_only, gpu=gpu)
             except sandbox.SandboxUnavailable:
                 return self._result("refused", "sandbox_unavailable", tree_id)
             except (ValueError, OSError):                # the program could not be started

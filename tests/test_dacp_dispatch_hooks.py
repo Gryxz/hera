@@ -1,6 +1,6 @@
 """Ticket T17: dispatcher hooks (pinned worker, start/advance stepping, `train` specs, size caps, censor).
-Invented data only. The in-process workers refuse `train` specs (T15 is not built), so a test double makes the
-worker plan a `train` spec as the command that writes `out/delta.hdt`."""
+Invented data only. A test double uses fixed output bytes to exercise exact size expectations. T15's actual
+worker training entry point is covered in test_dacp_worker.py."""
 from __future__ import annotations
 
 import dataclasses
@@ -65,7 +65,7 @@ def train_job(c, worker, svc, expect_sizes=(), argv=WRITE_DELTA):
     spec = train_spec(base_model=base, tree=tree, entry="train", backend="fake", wall_s=30)
     spec_h = c.publish(encode_job_spec(spec), kind="config")
     real = svc._plan
-    svc._plan = lambda h: (argv, tree, {"wall_s": 30}) if h == spec_h else real(h)
+    svc._plan = lambda h: (argv, tree, {"wall_s": 30}, None, (), None) if h == spec_h else real(h)
     return dataclasses.replace(job, spec_hash=spec_h, pin_worker=worker, expect_sizes=tuple(expect_sizes))
 
 

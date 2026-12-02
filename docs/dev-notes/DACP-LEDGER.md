@@ -19,7 +19,12 @@
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
 | T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
-| T21 | ready, not started | | stopped by the orchestrator (budget) before any code; design read: `coordinator.create_job` needs `created_ms` in params (not derived by the ticket's text); next after T21: T15, T20, T22 to T25 untouched | unblocked by the architect on 2026-12-02 (field renames; answer 1 below) |
+| T21 | done | d18d023 | `coordinator.create_job` validates public inputs, records the scanned manifest and pins the genesis checkpoint in one transaction | The owner confirmed `created_ms` is required in `params` on 2026-12-02. |
+| T15 | done in fake-backed tests | 3cc6b8f | Worker accepts locally enabled trainer jobs and preserves positional results | The launcher uses Python isolated mode so the input tree and ambient Python settings cannot override trainer imports. Live sandboxed preflight remains unverified. |
+| T20 | done in fake-backed tests | 682eb19 | Local evaluation, bounded output reads and slot recomputation | The fake backend produced the same delta as the worker. This runner has no working Bubblewrap. |
+| T22 | done in fake-backed tests | af865f7 | Pinned training leases, seeded shards, deadlines and public transfer checks | HTK1 requires increasing IDs. Shard-local IDs preserve the seeded example order. Base weights and raw worker outputs stay out of uploads. |
+| T23 | done in fake-backed tests | 24a8fed | Screen and aggregate slots, apply the gate and persist the checkpoint and metrics | Identical deltas share one origin in the artifact index. A later worker's own receipt records its contribution without changing attribution rules. The fake backend does not train on labels, so the bad-direction test checks the probe using a changed delta. |
+| T24 | done in fake-backed tests | C06 | Spot-check a sampled slot using local recomputation and replace mismatches in enforcement mode | Schema 16 permits a missing evaluator delta only for an unavailable check. Existing records and append-only guards are preserved. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 

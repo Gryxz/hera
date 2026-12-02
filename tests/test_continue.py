@@ -51,6 +51,8 @@ def test_a_budget_censored_attempt_continues_in_the_same_conversation_once_a_cap
     default = rig.add("default", "openai", [BIG, BIG])
     out = rig.run()
     assert out.status == "BUDGET_CENSORED" and len(default.requests) == 2
+    # Simulate continuing a task that stopped before runs recorded a repository class.
+    conn.execute("DELETE FROM repo_policy WHERE repo_id='toy'")
     old = load_events(conn, "toy")
     refused(rig, "per-task")                                  # the cap that stopped it still leaves no room
     refused(rig, "per-task", max_usd=0.05)
@@ -58,6 +60,7 @@ def test_a_budget_censored_attempt_continues_in_the_same_conversation_once_a_cap
     seen = []
     out = cont(rig, max_usd=1.0, on_event=seen.append)
     assert out.status == "PASSED" and out.verdict == "PASS" and out.attempts == 2
+    assert conn.execute("SELECT class FROM repo_policy WHERE repo_id='toy'").fetchone()[0] == "public"
     new = load_events(conn, "toy")
     assert new[:len(old)] == old                              # the log is append-only
     assert [e["kind"] for e in new[len(old):]] == ["continued", "retry", "attempt_started", "attempt_ended",
@@ -94,7 +97,8 @@ def test_a_budget_stop_at_the_diagnosis_continues_with_the_diagnosis(rig, conn):
 
 # ---- PROVIDER_ERROR --------------------------------------------------------------------------------------
 def test_a_provider_error_stop_continues_from_the_next_rung(rig, conn):
-    default = rig.add("default", "openai", [])                # every request fails
+    default = rig.add("default", "openai", [])
+    alt = rig.add("default_alt", "openai", [])
     strong = rig.add("strong", "openai", GOOD)
     out = rig.run()
     assert out.status == "PROVIDER_ERROR" and out.attempts == 2 and strong.requests == []
@@ -109,7 +113,7 @@ def test_a_provider_error_stop_continues_from_the_next_rung(rig, conn):
     assert esc["provider_key"] == "strong" and esc["rung"] == 4 and esc["candidate"] == 3
     assert [r["tier"] for r in map(dict, conn.execute("SELECT tier FROM attempts ORDER BY seq"))] == \
         ["default", "default", "strong"]
-    assert len(default.requests) == 4                         # the failing provider was not asked again
+    assert len(default.requests) == len(alt.requests) == 2     # neither failing provider was asked again
 
 
 def test_a_provider_error_stop_with_no_rung_left_is_refused(rig):
@@ -270,6 +274,7 @@ def test_a_crash_in_the_middle_of_a_continuation_resumes_without_a_repeated_requ
 
 def test_a_crash_right_after_the_continued_event_resumes(rig, conn):
     rig.add("default", "openai", [])
+    rig.add("default_alt", "openai", [])
     strong = rig.add("strong", "openai", GOOD)
     assert rig.run().status == "PROVIDER_ERROR"
     with pytest.raises(Crash):
@@ -277,7 +282,7 @@ def test_a_crash_right_after_the_continued_event_resumes(rig, conn):
     assert rig.kinds()[-1] == "continued" and strong.requests == []
     out = cont(rig)
     assert out.status == "PASSED" and len(strong.requests) == 2 and len(rig.events("continued")) == 1
-    assert_no_duplicate_bodies([strong])               # (the failing default server saw its failed request again, by design)
+    assert_no_duplicate_bodies([strong])               # the failing providers retried their failed requests by design
 
 
 def test_run_task_on_a_continued_task_that_has_since_stopped_returns_it_as_stored(rig):

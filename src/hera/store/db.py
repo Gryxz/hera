@@ -4,7 +4,7 @@ import time
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def _guard_triggers(table: str, keys: tuple[tuple[str, ...], ...], what: str) -> str:
@@ -785,3 +785,21 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
             "PRIMARY KEY (job_id, lineage, round));"
             + _guard_triggers("dacp_spot_checks", (("job_id", "lineage", "round"),), "append-only")
             + "PRAGMA user_version=15;COMMIT;")
+    if version < 16:     # T24: an unavailable recomputation has no evaluator delta
+        _run_script(conn,
+            "BEGIN;ALTER TABLE dacp_spot_checks RENAME TO dacp_spot_checks_v15;"
+            "CREATE TABLE dacp_spot_checks ("
+            "job_id TEXT NOT NULL REFERENCES dacp_jobs(job_id) ON DELETE RESTRICT, "
+            "lineage INTEGER NOT NULL CHECK (typeof(lineage) = 'integer' AND lineage >= 0), "
+            "round INTEGER NOT NULL CHECK (typeof(round) = 'integer' AND round >= 0), "
+            "slot INTEGER NOT NULL CHECK (typeof(slot) = 'integer' AND slot >= 0), "
+            "evaluator_delta TEXT REFERENCES artifacts(hash) ON DELETE RESTRICT "
+            "CHECK (evaluator_delta IS NULL OR (length(evaluator_delta) = 64 "
+            "AND evaluator_delta NOT GLOB '*[^0-9a-f]*')), "
+            "rel_l2_e6 INTEGER NOT NULL, verdict TEXT NOT NULL, "
+            "CHECK (evaluator_delta IS NOT NULL OR verdict = 'unavailable'), "
+            "PRIMARY KEY (job_id, lineage, round));"
+            "INSERT INTO dacp_spot_checks SELECT * FROM dacp_spot_checks_v15;"
+            "DROP TABLE dacp_spot_checks_v15;"
+            + _guard_triggers("dacp_spot_checks", (("job_id", "lineage", "round"),), "append-only")
+            + "PRAGMA user_version=16;COMMIT;")

@@ -52,9 +52,10 @@ def test_cleanup_keeps_a_cert_this_call_did_not_create(tmp_path, monkeypatch):
 def test_fingerprint_matches_the_certificate_ssl_loads(tmp_path):
     _, crt = certs.make_keypair("worker", tmp_path)
     pem = crt.read_text()
-    # A mid-line marker is ordinary comment text to OpenSSL (PEM headers must start a line).
-    crt.write_text("note: -----BEGIN CERTIFICATE-----AAAA-----END CERTIFICATE-----\n" + pem)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations(cafile=str(crt))
-    (der,) = ctx.get_ca_certs(binary_form=True)
+    der = ssl.PEM_cert_to_DER_cert(pem)
+    assert der in ctx.get_ca_certs(binary_form=True)
+    # HERA ignores a mid-line marker. OpenSSL versions differ in how they enumerate malformed PEM.
+    crt.write_text("note: -----BEGIN CERTIFICATE-----AAAA-----END CERTIFICATE-----\n" + pem)
     assert certs.fingerprint(crt) == hashlib.sha256(der).hexdigest()

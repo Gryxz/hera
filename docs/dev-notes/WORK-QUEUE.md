@@ -13,28 +13,27 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 (see AGENT-LOOP.md).
 
 ## A. Fix what is red
-- [ ] A1 `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
+- [x] A1 (23c28ed) `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
   provider after a provider error. Read `docs/AGENT.md`.
   - If it specifies escalation, update the tests.
   - If it specifies stopping with PROVIDER_ERROR, change the fix.
   - If it is silent, mark this `[?]` and ask the owner, because it touches paid escalation.
-- [ ] A2 Any other failure in the latest full-suite run. See "Mac suite" in HANDOVER-ALEX.md. Fix each one, unless it
-  is environmental, for example a run as root or a proxy variable set.
+- [x] A2 (670f402) Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
+  The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
-- [ ] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
-- [ ] B2 PROMO-1: leave open disputes out of the rollback rate, and block promotion and rollback while one is open.
-- [ ] B3 `python -m hera.cli` dies with NameError, because the `__main__` guard sits mid-file. Move it to the end and
-  add a test.
+- [x] B1 (3a24706, d7fd50b, b5fe0d6) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+  Finished runs now have a repository class available when recording trajectories locally.
+- [x] B2 (223a424) PROMO-1: leave open disputes out of the rollback rate and hold rule-based promotion and rollback while one is open.
+- [x] B3 (a7240b9) `python -m hera.cli` now starts after all command parsers are defined. Verified in a subprocess.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
-- [ ] C01 T21 Job creation. First confirm the `created_ms` question in DACP-LEDGER.md. If it is unanswered, mark this
-  `[?]`.
-- [ ] C02 T15 Worker: run `train` jobs
-- [ ] C03 T20 Local sandboxed runs on the coordinator
-- [ ] C04 T22 Round driver, part 1
-- [ ] C05 T23 Round driver, part 2
-- [ ] C06 T24 Spot-check recompute
+- [x] C01 (d18d023) T21 Job creation. The owner confirmed that `create_job` requires `params["created_ms"]`.
+- [x] C02 (3cc6b8f) T15 Worker: run `train` jobs. Linux fake trainer and worker regressions passed. Live preflight remains a hardware check.
+- [x] C03 (682eb19) T20 Local sandboxed runs on the coordinator. Fake recomputation matches the worker byte for byte.
+- [x] C04 (af865f7) T22 Round driver, part 1. Fake workers delivered both slots, recovered from busy and lost leases, and refused extra or late outputs.
+- [x] C05 (24a8fed) T23 Round driver, part 2. Verified screening, calibration, rollback, momentum reset, and checkpoint ledger records.
+- [x] C06 T24 Spot-check recompute. Verified exact matches, local replacement, calibration, and unavailable recomputation.
 - [ ] C07 T25 Run loop, restart, lock, metrics
 - [ ] C08 T26 Replicate to mirrors
 - [ ] C09 T27 Import and takeover
@@ -68,3 +67,7 @@ For each area below, look for new bugs.
   live checks, then T35 calibration.
 
 ## Questions (for the owner)
+
+## Log
+
+- Full Linux suite at `9aa7266` reported 5,520 passed, 43 skipped, 1 xfailed and 3 failed. The failures involved an OpenSSL trust-store enumeration assumption, an unreaped but exited grandchild, and the expected refusal when this container blocks Bubblewrap. The corrected checks and dispatcher hooks then passed together (94 tests).

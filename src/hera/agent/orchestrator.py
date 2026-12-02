@@ -56,7 +56,7 @@ from ..oracle.summary import MAX_DECIDER_CHARS, MAX_NOTE_CHARS, _line
 from ..oracle.verify import render_feedback, run_baseline, verify
 from ..privacy.gate import permitted_destinations
 from ..privacy.labels import content_hash, derive, label_builtin, label_bytes
-from ..privacy.policy import Policy
+from ..privacy.policy import Policy, record_repo_class
 from ..store import db as _db
 from ..providers.base import BaseProvider, Message, ProviderBlocked, ProviderError, estimate_usd
 from ..report import HUMAN_JUDGEMENT
@@ -946,7 +946,8 @@ class _Run:
         provider = self.roles[plan["provider_key"]]
         detail = {"attempt": plan["attempt"], "candidate": plan["candidate"],
                   "worktree": wt_box.worktree.name, "provider_key": plan["provider_key"],
-                  "destination": provider.destination_name, "tier": provider.tier, "kind": plan["kind"]}
+                  "destination": provider.destination_name, "tier": provider.tier, "kind": plan["kind"],
+                  "repo_class": self.policy.repo_class(self.spec.repo_id).value}
         if not self.tools:
             self._emit("attempt_started", detail)
             return
@@ -1273,6 +1274,16 @@ class _Run:
         return self._loop_with_cap(max_usd)
 
     def _loop_with_cap(self, cap: float | None) -> TaskOutcome:
+        task_id = self.spec.task_id
+        row = self.conn.execute("SELECT repo_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row and row[0]:
+            repo_id = row[0]
+            route = self.conn.execute(
+                "SELECT json_extract(detail_json, '$.repo_class') FROM task_events "
+                "WHERE task_id=? AND kind='routing' ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+            if route and route[0] is not None:
+                record_repo_class(self.conn, repo_id, RepoClass(route[0]))
+            record_repo_class(self.conn, repo_id, self.policy.repo_class(repo_id))
         saved = self.ledger.budget
         if cap is not None:
             self.ledger.budget = dataclasses.replace(saved, per_task_usd=cap)
