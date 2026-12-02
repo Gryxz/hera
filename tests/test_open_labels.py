@@ -23,8 +23,6 @@ def test_duplicate_repo_id_does_not_downgrade_class(tmp_path):
     assert pol.repo_class("r") is RepoClass.SENSITIVE
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-2: a relative repo path in policy.toml "
-                   "is resolved against the process cwd, so the classified folder moves with cwd")
 def test_relative_repo_path_does_not_depend_on_cwd(tmp_path, monkeypatch):
     policy_dir = tmp_path / "policy"
     policy_dir.mkdir()

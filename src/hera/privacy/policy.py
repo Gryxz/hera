@@ -63,5 +63,8 @@ def load_policy(path: str | Path) -> Policy:
             raise ValueError(f"unknown repository class for {repo_id!r}") from None
         if repo_id in repos:                                   # LABELS-1
             raise ValueError(f"repository id {repo_id!r} is listed twice")
-        repos[repo_id] = (Path(str(entry["path"])).expanduser().resolve(), cls)
+        path = Path(str(entry["path"])).expanduser()           # LABELS-2
+        if not path.is_absolute():
+            raise ValueError(f"the path of repository {repo_id!r} must be absolute (start with / or ~)")
+        repos[repo_id] = (path.resolve(), cls)
     return Policy(repos=repos, terms=[dict(t) for t in data.get("term", [])])
