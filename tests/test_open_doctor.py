@@ -54,7 +54,6 @@ def test_commented_out_shortcut_is_not_reported_working(monkeypatch, tmp_path):
     assert c.status != "OK", c
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DOCTOR-5: check_local_model misses a missing model given as --model=/path in a raw command (false OK)")
 def test_raw_command_model_given_as_flag_equals_value_is_checked(home, tmp_path):
     exe = Path(sys.executable).as_posix()
     missing = (tmp_path / "nope.gguf").as_posix()

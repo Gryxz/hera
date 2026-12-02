@@ -701,7 +701,9 @@ def check_local_model(info: compat.PlatformInfo) -> Check:
         return Check("local_model", FAIL, f"[local_model] command starts `{exe}`, which was not found",
                      "install that program, or correct `command = [...]` under [local_model] in hera.toml")
     args = list(settings.command)
-    for flag, value in zip(args, args[1:]):
+    pairs = list(zip(args, args[1:]))
+    pairs += [tuple(a.split("=", 1)) for a in args[1:] if a.startswith(("--model=", "-m="))]
+    for flag, value in pairs:
         if flag in ("-m", "--model") and value.startswith(("/", "~", ".")) \
                 and not Path(os.path.expanduser(value)).exists():
             return Check("local_model", FAIL, f"the model file {value} named in [local_model] command was not "
