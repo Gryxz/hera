@@ -153,6 +153,7 @@ class DacpSlot:
     worker_id: str | None
     state: str
     reason: str
+    probe_loss_e6: int | None = None
 
 
 @dataclass(frozen=True)
@@ -192,7 +193,7 @@ def dacp_rounds(conn: sqlite3.Connection, job_id: str, limit: int = 20) -> tuple
             "SELECT lineage, round, state, reason FROM dacp_rounds WHERE job_id=? "
             "ORDER BY round DESC, lineage DESC LIMIT ?", (job_id, limit)):
         slots = tuple(DacpSlot(*r) for r in conn.execute(
-            "SELECT slot, attempt, worker_id, state, reason FROM dacp_slots "
+            "SELECT slot, attempt, worker_id, state, reason, probe_loss_e6 FROM dacp_slots "
             "WHERE job_id=? AND lineage=? AND round=? ORDER BY slot, attempt", (job_id, lineage, rnd)))
         out.append(DacpRound(lineage, rnd, state, reason, slots))
     return tuple(out)

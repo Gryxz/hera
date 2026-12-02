@@ -139,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--since", help="only attempts started on or after this date (YYYY-MM-DD, local time)")
     rp.add_argument("--task", help="only this task")
     rp.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
+    rp.add_argument("--html", metavar="PATH",
+                    help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
+                         "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path")
+    rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
     pr = sub.add_parser("providers", help="list configured model providers or test one")
     psub = pr.add_subparsers(dest="pcmd", required=True)
     psub.add_parser("list", help="name, kind, tier, host and whether the key variable is set")
@@ -1190,10 +1194,51 @@ def _dispute_resolve(a) -> int:
     return 0
 
 
+def _report_html(a) -> int:
+    import os
+    import time
+    from pathlib import Path
+    from .ui import html as ui_html
+    from .ui import readonly
+    target = Path(a.html)
+    if target.name == a.html:                     # a bare file name: under <HERA_HOME>/reports/
+        target = paths.hera_home() / "reports" / a.html
+        target.parent.mkdir(parents=True, exist_ok=True)
+    elif not target.parent.is_dir():
+        print(f"error: the folder {target.parent} does not exist", file=sys.stderr)
+        return 2
+    if target.exists() and not a.force:
+        print(f"error: {target} exists; give --force to overwrite it", file=sys.stderr)
+        return 2
+    try:
+        conn = readonly.open_readonly()
+    except FileNotFoundError:
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 2
+    except readonly.SchemaMismatch as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        data = ui_html.collect_all(conn)
+    finally:
+        conn.close()
+    doc = ui_html.render(data, generated_at=time.time())
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(doc.encode("utf-8"))
+    if os.name == "posix":
+        os.chmod(target, 0o600)                   # an overwritten file keeps its old mode otherwise
+    print(target.resolve())
+    return 0
+
+
 def _report(a) -> int:
     import json
     import time
     from . import report
+    if a.html:
+        return _report_html(a)
     since = None
     if a.since:
         try:
