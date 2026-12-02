@@ -1104,7 +1104,6 @@ class _Run:
         if not row["objective"] or not row["repo_id"]:
             self.conn.execute("UPDATE tasks SET objective=?, repo_id=? WHERE id=?",
                               (s.objective, row["repo_id"] or s.repo_id, s.task_id))
-        record_repo_class(self.conn, s.repo_id, self.policy.repo_class(s.repo_id))
         events = load_events(self.conn, s.task_id)
         self._settle_arm(events)
         self._settle_tools(events)
@@ -1274,6 +1273,16 @@ class _Run:
         return self._loop_with_cap(max_usd)
 
     def _loop_with_cap(self, cap: float | None) -> TaskOutcome:
+        task_id = self.spec.task_id
+        row = self.conn.execute("SELECT repo_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row and row[0]:
+            repo_id = row[0]
+            route = self.conn.execute(
+                "SELECT json_extract(detail_json, '$.repo_class') FROM task_events "
+                "WHERE task_id=? AND kind='routing' ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+            if route and route[0] is not None:
+                record_repo_class(self.conn, repo_id, RepoClass(route[0]))
+            record_repo_class(self.conn, repo_id, self.policy.repo_class(repo_id))
         saved = self.ledger.budget
         if cap is not None:
             self.ledger.budget = dataclasses.replace(saved, per_task_usd=cap)

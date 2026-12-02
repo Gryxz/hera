@@ -131,6 +131,25 @@ def test_build_rejects_invalid_policy_without_recording_export(seeded, capsys):
     assert ids == []
 
 
+def test_build_keeps_legacy_attempt_unlabelled_after_repo_is_classified(home, capsys):
+    from hera.privacy.policy import record_repo_class
+    from hera.types import RepoClass
+
+    _write_policy(home, **{"repo-pub": "public"})
+    conn = db.connect(paths.db_path())
+    try:
+        _attempt(conn, "legacy", "repo-pub", "public")
+        conn.execute("DELETE FROM repo_policy WHERE repo_id='repo-pub'")
+        record_repo_class(conn, "repo-pub", RepoClass.PUBLIC)
+        _attempt(conn, "new", "repo-pub", "public")
+        conn.execute("UPDATE attempts SET started_at=1e12 WHERE task_id='new'")
+    finally:
+        conn.close()
+
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=1" in out and "unlabelled=1" in out
+
+
 def test_show_prints_counts_and_filters(seeded, capsys):
     out = build(capsys, "--heldout-fraction", "0.5")[1]
     ds_id = field(out, "dataset id")

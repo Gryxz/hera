@@ -39,6 +39,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .artifacts import index, manifest
+from .privacy.policy import Policy, repo_class_for_attempt
 from .report import _receipt_facts
 from .trajectory import build_trajectory, has_sensitive_label
 from .types import RepoClass
@@ -119,15 +120,20 @@ def _parse_class(value) -> RepoClass | None:
         return None
 
 
-def _repo_class(conn: sqlite3.Connection, task_id: str, attempt_id: str) -> RepoClass | None:
+def _repo_class(conn: sqlite3.Connection, task_id: str, attempt_id: str,
+                policy: Policy | None = None) -> RepoClass | None:
     """The stricter of the policy class now and the class recorded with the trajectory, if any;
     ``sensitive`` when any artefact label of the attempt is. None when the policy class is missing or
     either class is not a known one (the attempt is then never exported)."""
-    row = conn.execute("SELECT p.class FROM tasks t JOIN repo_policy p ON p.repo_id = t.repo_id WHERE t.id=?",
-                       (task_id,)).fetchone()
-    cls = _parse_class(row[0]) if row is not None else None
+    classified = repo_class_for_attempt(conn, task_id, attempt_id)
+    if classified is None:
+        return None
+    repo_id, raw_class = classified
+    cls = _parse_class(raw_class)
     if cls is None:
         return None
+    if policy is not None:
+        cls = max(cls, policy.repo_class(repo_id), key=index.STRICTNESS.__getitem__)
     rec = conn.execute("SELECT repo_class FROM trajectories WHERE attempt_id=?", (attempt_id,)).fetchone()
     if rec is not None:
         recorded = _parse_class(rec[0])
@@ -144,7 +150,7 @@ def _jsonl(rows: list[dict]) -> bytes:
 
 
 def collect(conn: sqlite3.Connection, *, allow_classes=(RepoClass.PUBLIC,),
-            include_in_process_only: bool = False) -> tuple[list[dict], dict]:
+            include_in_process_only: bool = False, policy: Policy | None = None) -> tuple[list[dict], dict]:
     """The exportable rows (ordered) and the counts of what was seen and skipped. Read-only."""
     allowed = set(_allowed(allow_classes))
     skipped = {k: 0 for k in SKIP_REASONS}
@@ -168,7 +174,7 @@ def collect(conn: sqlite3.Connection, *, allow_classes=(RepoClass.PUBLIC,),
         if facts["unsandboxed"] is not False:      # no sandbox, or the receipt does not say: forgeable
             skipped["unsandboxed"] += 1
             continue
-        cls = _repo_class(conn, t["task_id"], attempt_id)
+        cls = _repo_class(conn, t["task_id"], attempt_id, policy)
         if cls is None:
             skipped["unlabelled"] += 1
             continue
@@ -185,7 +191,7 @@ def collect(conn: sqlite3.Connection, *, allow_classes=(RepoClass.PUBLIC,),
 def export_dataset(conn: sqlite3.Connection, store, *, allow_classes=(RepoClass.PUBLIC,),
                    include_in_process_only: bool = False,
                    heldout_fraction: float = DEFAULT_HELDOUT_FRACTION, salt: str = SPLIT_SALT,
-                   code_commit: str | None = None) -> DatasetExport:
+                   code_commit: str | None = None, policy: Policy | None = None) -> DatasetExport:
     """Build the dataset, store it in ``store`` and index it with kind ``dataset``; see the module doc."""
     fraction = _check_fraction(heldout_fraction)
     if not isinstance(salt, str) or not salt:
@@ -193,7 +199,7 @@ def export_dataset(conn: sqlite3.Connection, store, *, allow_classes=(RepoClass.
     if code_commit is not None and (not isinstance(code_commit, str) or not code_commit):
         raise ValueError("code_commit must be a non-empty string or None")
     allowed = _allowed(allow_classes)
-    rows, counts = collect(conn, allow_classes=allowed, include_in_process_only=include_in_process_only)
+    rows, counts = collect(conn, allow_classes=allowed, include_in_process_only=include_in_process_only, policy=policy)
 
     train = [r for r in rows if not is_heldout(r["task_id"], fraction, salt)]
     held = [r for r in rows if is_heldout(r["task_id"], fraction, salt)]

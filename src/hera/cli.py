@@ -1703,13 +1703,12 @@ def _dataset(a) -> int:
                 return 2
             try:
                 with conn:
-                    # Prevent a concurrent run from adding rows between reclassification and export.
                     conn.execute("BEGIN IMMEDIATE")
                     for (repo_id,) in conn.execute("SELECT repo_id FROM repo_policy").fetchall():
                         record_repo_class(conn, repo_id, policy.repo_class(repo_id))
-                    res = dsmod.export_dataset(conn, store, allow_classes=allow, heldout_fraction=fraction,
-                                               include_in_process_only=a.include_in_process_only,
-                                               code_commit=a.commit)
+                res = dsmod.export_dataset(conn, store, allow_classes=allow, heldout_fraction=fraction,
+                                           include_in_process_only=a.include_in_process_only,
+                                           code_commit=a.commit, policy=policy)
                 members = {e["path"]: e["sha256"] for e in manifest.load_tree(store, res.dataset_hash)}
                 meta = json.loads(store.get(members[dsmod.MANIFEST_FILE]))
                 cfg = store.put(dsmod.canonical(meta["filters"]))
