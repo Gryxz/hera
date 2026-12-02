@@ -31,17 +31,15 @@ A task goes: hera summary import/approve, then hera checks freeze, then hera run
 START-HERE.md walks through a first task. `hera --help` lists every command."""
 
 
-def main(argv: list[str] | None = None) -> int:
-    if argv is None:
-        argv = sys.argv[1:]
-    if not argv:
-        print(_GETTING_STARTED)
-        return 0
-    ap = argparse.ArgumentParser(prog="hera")
-    ap.add_argument("--version", action="version", version=__version__)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+def _init_parser(sub) -> None:
     sub.add_parser("init", help="create the local HERA home and state store")
+
+
+def _status_parser(sub) -> None:
     sub.add_parser("status", help="show spend and transmission-log integrity")
+
+
+def _doctor_parser(sub) -> None:
     dr = sub.add_parser("doctor", help="check this machine (OS, CPU, Python, install, git, sandbox, Node, "
                                        "file system, home, store, disk, memory, provider, local model) "
                                        "without using the network")
@@ -49,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--report", nargs="?", const="", default=None, metavar="PATH",
                     help="also write a plain-text report to send when stuck (no keys in it); default "
                          "~/Desktop/hera-doctor-report.txt on macOS, else the current directory")
+
+
+def _verify_parser(sub) -> None:
     v = sub.add_parser("verify", help="verify a candidate commit against a frozen check set")
     v.add_argument("--task", required=True)
     v.add_argument("--checkset", required=True)
@@ -60,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--worker", metavar="NAME",
                    help="first run the visible checks on this worker (advice only), then verify here as usual; "
                         "hidden checks never leave this computer")
+
+
+def _checks_parser(sub) -> None:
     ck = sub.add_parser("checks", help="author and freeze check sets")
     cksub = ck.add_subparsers(dest="ccmd", required=True)
     cf = cksub.add_parser("freeze", help="validate a hand-written check set on the base commit and freeze it")
@@ -73,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     cf.add_argument("--skip-validation", action="store_true", help="freeze without validating on the base commit")
     cf.add_argument("--allow-unsandboxed", action="store_true",
                     help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+
+
+def _run_parser(sub) -> None:
     rn = sub.add_parser("run", help="run a task from objective to verdict with the recovery ladder")
     rn.add_argument("--task", required=True)
     rn.add_argument("--checkset", required=True, help="check-set hash printed by `hera checks freeze`")
@@ -89,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
                          "fixed for the task: `hera task continue` reuses them")
     rn.add_argument("--allow-unsandboxed", action="store_true",
                     help="run with NO network or filesystem isolation if no sandbox mechanism exists")
+
+
+def _summary_parser(sub) -> None:
     sm = sub.add_parser("summary", help="the requirements summary: import, show, approve, reject, list")
     smsub = sm.add_subparsers(dest="scmd", required=True)
     si = smsub.add_parser("import", help="read a SUMMARY.toml, store it under its hash and show the screen")
@@ -108,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
     sj.add_argument("--note", required=True)
     sl = smsub.add_parser("list", help="hash, task, state and decider of every summary")
     sl.add_argument("--task")
+
+
+def _task_parser(sub) -> None:
     tk = sub.add_parser("task", help="inspect a task")
     tksub = tk.add_subparsers(dest="tcmd", required=True)
     ts = tksub.add_parser("status", help="show a task's events and its current status")
@@ -126,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="your judgement of the final change; a later judgement of the same task supersedes this one")
     tj.add_argument("--by", required=True, help="who judged: human:<name>")
     tj.add_argument("--note", help="why (one line, at most 500 characters)")
+
+
+def _dispute_parser(sub) -> None:
     dp = sub.add_parser("dispute", help="list and resolve disputes about visible checks")
     dpsub = dp.add_subparsers(dest="dcmd", required=True)
     dl = dpsub.add_parser("list", help="id, task, check, requirement, status, opened time and argument")
@@ -135,6 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--outcome", required=True, choices=["upheld", "check_amended", "requirement_amended"])
     dr.add_argument("--resolver", required=True, help="who decides: human:<name>")
     dr.add_argument("--new-checkset", help="check_amended only: hash of the frozen replacement check set")
+
+
+def _report_parser(sub) -> None:
     rp = sub.add_parser("report", help="the learning ledger: pass rates, UNKNOWN rate, dollars per verified task")
     rp.add_argument("--since", help="only attempts started on or after this date (YYYY-MM-DD, local time)")
     rp.add_argument("--task", help="only this task")
@@ -143,6 +162,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
                          "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path")
     rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
+
+
+def _providers_parser(sub) -> None:
     pr = sub.add_parser("providers", help="list configured model providers or test one")
     psub = pr.add_subparsers(dest="pcmd", required=True)
     psub.add_parser("list", help="name, kind, tier, host and whether the key variable is set")
@@ -151,6 +173,9 @@ def main(argv: list[str] | None = None) -> int:
     pc.add_argument("--full", action="store_true",
                     help="also test the token limit and a tool call round trip (4 tiny calls in all; "
                          "the cost ceiling is printed first)")
+
+
+def _host_parser(sub) -> None:
     hs = sub.add_parser("host", help="the supervised local model host (needs [local_model].command)")
     hsub = hs.add_subparsers(dest="hcmd", required=True)
     hsub.add_parser("status", help="state, pid, port, context cap, free memory, restarts, last error")
@@ -164,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
     hk = hsub.add_parser("check", help="conformance check of the live local endpoint: model list, chat, "
                                        "tool call, max tokens, thinking off")
     hk.add_argument("--json", action="store_true", help="print the result as JSON")
+
+
+def _probe_parser(sub) -> None:
     pb = sub.add_parser("probe", help="one real call with a fixed public prompt; prints the reply's shape as "
                                       "JSON, never its body")
     pbsub = pb.add_subparsers(dest="pbcmd", required=True)
@@ -172,6 +200,30 @@ def main(argv: list[str] | None = None) -> int:
     pa.add_argument("dest", help="the provider name in hera.toml")
     pbsub.add_parser("local", help="one n_probs completion on the supervised local model host: are the "
                                    "option tokens' probabilities reported?")
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        print(_GETTING_STARTED)
+        return 0
+    ap = argparse.ArgumentParser(prog="hera")
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    _init_parser(sub)
+    _status_parser(sub)
+    _doctor_parser(sub)
+    _verify_parser(sub)
+    _checks_parser(sub)
+    _run_parser(sub)
+    _summary_parser(sub)
+    _task_parser(sub)
+    _dispute_parser(sub)
+    _report_parser(sub)
+    _providers_parser(sub)
+    _host_parser(sub)
+    _probe_parser(sub)
     _artifact_parser(sub)
     _dataset_parser(sub)
     _decisions_parser(sub)
@@ -189,80 +241,57 @@ def main(argv: list[str] | None = None) -> int:
     from . import setup_wizard
     setup_wizard.add_parser(sub)
     a = ap.parse_args(argv)
-    if a.cmd == "doctor":
-        from . import doctor
-        return doctor.run(as_json=a.json, report=a.report)
-    if a.cmd == "setup":
-        return setup_wizard.run(a)
-    if a.cmd == "watch":
-        return ui_watch.run(a)
-    if a.cmd == "bench":
-        return bench_mod.main(a)
+    early = {"doctor": _doctor, "setup": setup_wizard.run, "watch": ui_watch.run, "bench": bench_mod.main}
+    if a.cmd in early:
+        return early[a.cmd](a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
             or (a.cmd == "checks" and not a.skip_validation)) and compat.is_native_windows():
         print(f"error: SandboxUnavailable: {compat.WSL2_MESSAGE}", file=sys.stderr)    # before any model call
         return 2
-    if a.cmd == "artifact":
-        return _artifact(a)
-    if a.cmd == "dataset":
-        return _dataset(a)
-    if a.cmd == "decisions":
-        return _decisions(a)
-    if a.cmd == "exp":
-        return _exp(a)
-    if a.cmd == "tool":
-        return _tool(a)
-    if a.cmd == "worker":
-        return _worker(a)
-    if a.cmd == "pair":
-        return _pair(a)
-    if a.cmd == "jobs":
-        return _jobs(a)
-    if a.cmd == "sim":
-        return _sim(a)
-    if a.cmd == "model":
-        return _model(a)
-    if a.cmd == "host":
-        return _host(a)
-    if a.cmd == "verify":
-        return _verify(a)
-    if a.cmd == "providers":
-        return _providers(a)
-    if a.cmd == "probe":
-        return _probe(a)
-    if a.cmd == "checks":
-        return _checks_freeze(a)
-    if a.cmd == "run":
-        return _run(a)
-    if a.cmd == "summary":
-        return _summary(a)
-    if a.cmd == "task":
-        return {"continue": _task_continue, "judge": _task_judge}.get(a.tcmd, _task_status)(a)
-    if a.cmd == "dispute":
-        return _dispute_list(a) if a.dcmd == "list" else _dispute_resolve(a)
-    if a.cmd == "report":
-        return _report(a)
-    if a.cmd == "init":
-        home = paths.ensure_layout()
-        conn = db.connect(paths.db_path())
-        try:
-            _backfill_never_leaving(conn)
-        finally:
-            conn.close()
-        print(f"initialised {home}")
-        return 0
-    if a.cmd == "status":
-        if not paths.db_path().exists():
-            print("not initialised; run `hera init`", file=sys.stderr)
-            return 1
-        from .ui import views
-        conn = db.connect(paths.db_path())
-        ov = views.overview(conn)
-        print(f"model calls: {ov.model_calls}  spend: ${ov.spend_usd:.4f}")
-        print(f"transmissions: {ov.sent} sent, {ov.blocked} blocked")
-        print("transmission log chain: " + ("intact" if ov.chain_ok else f"BROKEN at seq {ov.chain_bad_seq}"))
-        return 0 if ov.chain_ok else 2
-    return 1
+    handlers = {"artifact": _artifact, "dataset": _dataset, "decisions": _decisions, "exp": _exp, "tool": _tool,
+                "worker": _worker, "pair": _pair, "jobs": _jobs, "sim": _sim, "model": _model, "host": _host,
+                "verify": _verify, "providers": _providers, "probe": _probe, "checks": _checks_freeze, "run": _run,
+                "summary": _summary, "task": _task, "dispute": _dispute, "report": _report, "init": _init,
+                "status": _status}
+    handler = handlers.get(a.cmd)
+    return handler(a) if handler else 1
+
+
+def _doctor(a) -> int:
+    from . import doctor
+    return doctor.run(as_json=a.json, report=a.report)
+
+
+def _task(a) -> int:
+    return {"continue": _task_continue, "judge": _task_judge}.get(a.tcmd, _task_status)(a)
+
+
+def _dispute(a) -> int:
+    return _dispute_list(a) if a.dcmd == "list" else _dispute_resolve(a)
+
+
+def _init(a) -> int:
+    home = paths.ensure_layout()
+    conn = db.connect(paths.db_path())
+    try:
+        _backfill_never_leaving(conn)
+    finally:
+        conn.close()
+    print(f"initialised {home}")
+    return 0
+
+
+def _status(a) -> int:
+    if not paths.db_path().exists():
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 1
+    from .ui import views
+    conn = db.connect(paths.db_path())
+    ov = views.overview(conn)
+    print(f"model calls: {ov.model_calls}  spend: ${ov.spend_usd:.4f}")
+    print(f"transmissions: {ov.sent} sent, {ov.blocked} blocked")
+    print("transmission log chain: " + ("intact" if ov.chain_ok else f"BROKEN at seq {ov.chain_bad_seq}"))
+    return 0 if ov.chain_ok else 2
 
 
 def _providers(a) -> int:
