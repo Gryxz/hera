@@ -60,7 +60,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .scheduler import LOCAL_WORKER_ID, WORKER_ID, canonical_json

@@ -18,7 +18,6 @@ import re
 import sys
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 
 WSL2_MESSAGE = ("native Windows has no sandbox mechanism, so HERA will not run candidate code here; "
                 "run HERA inside WSL2 (see docs/COMPATIBILITY.md)")
