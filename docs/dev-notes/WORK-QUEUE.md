@@ -13,13 +13,13 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 (see AGENT-LOOP.md).
 
 ## A. Fix what is red
-- [x] A1 `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
+- [x] A1 (23c28ed) `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
   provider after a provider error. Read `docs/AGENT.md`.
   - If it specifies escalation, update the tests.
   - If it specifies stopping with PROVIDER_ERROR, change the fix.
   - If it is silent, mark this `[?]` and ask the owner, because it touches paid escalation.
-- [ ] A2 Any other failure in the latest full-suite run. See "Mac suite" in HANDOVER-ALEX.md. Fix each one, unless it
-  is environmental, for example a run as root or a proxy variable set.
+- [x] A2 Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
+  The real Bubblewrap GPU check skipped, and root-only SANDBOX-3 did not reproduce as an unexpected failure.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
 - [ ] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
