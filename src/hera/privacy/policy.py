@@ -57,11 +57,25 @@ def record_repo_class(conn: sqlite3.Connection, repo_id: str, cls: RepoClass) ->
 
 
 def repo_class_for_attempt(conn: sqlite3.Connection, task_id: str, attempt_id: str) -> tuple[str, str] | None:
-    """Find the stored class only if the repository was classified by the start of the attempt."""
-    row = conn.execute("SELECT t.repo_id, p.class FROM attempts a JOIN tasks t ON t.id=a.task_id "
-                       "JOIN repo_policy p ON p.repo_id=t.repo_id WHERE a.id=? AND t.id=? "
-                       "AND p.set_at <= COALESCE(a.started_at, t.created_at)", (attempt_id, task_id)).fetchone()
-    return (row[0], row[1]) if row is not None and row[1] else None
+    """Read the class of an attempt with evidence that its repository was classified at the start."""
+    row = conn.execute(
+        "SELECT t.repo_id, p.class, e.seq, json_extract(e.detail_json, '$.repo_class'), "
+        "p.set_at <= COALESCE(a.started_at, t.created_at) "
+        "FROM attempts a JOIN tasks t ON t.id=a.task_id JOIN repo_policy p ON p.repo_id=t.repo_id "
+        "LEFT JOIN task_events e ON e.task_id=t.id AND e.kind='attempt_started' "
+        "AND json_extract(e.detail_json, '$.attempt')=a.seq WHERE a.id=? AND t.id=?",
+        (attempt_id, task_id)).fetchone()
+    if row is None or not row[1]:
+        return None
+    repo_id, stored, event_seq, started_class, classified_at_start = row
+    if event_seq is None:
+        # Direct attempt records can predate the orchestrator and its events.
+        return (repo_id, stored) if classified_at_start else None
+    try:
+        strictest = max(RepoClass(stored), RepoClass(started_class), key=_STRICTNESS.index)
+    except ValueError:
+        return None
+    return repo_id, strictest.value
 
 
 def _stat(p: Path) -> os.stat_result | None:

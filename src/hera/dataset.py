@@ -199,7 +199,16 @@ def export_dataset(conn: sqlite3.Connection, store, *, allow_classes=(RepoClass.
     if code_commit is not None and (not isinstance(code_commit, str) or not code_commit):
         raise ValueError("code_commit must be a non-empty string or None")
     allowed = _allowed(allow_classes)
-    rows, counts = collect(conn, allow_classes=allowed, include_in_process_only=include_in_process_only, policy=policy)
+    # Collect a consistent policy and attempt snapshot without locking out concurrent writers.
+    snapshot = not conn.in_transaction
+    if snapshot:
+        conn.execute("BEGIN")
+    try:
+        rows, counts = collect(conn, allow_classes=allowed, include_in_process_only=include_in_process_only,
+                               policy=policy)
+    finally:
+        if snapshot:
+            conn.execute("ROLLBACK")
 
     train = [r for r in rows if not is_heldout(r["task_id"], fraction, salt)]
     held = [r for r in rows if is_heldout(r["task_id"], fraction, salt)]
