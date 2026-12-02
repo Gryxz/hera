@@ -68,7 +68,6 @@ def test_snapshot_does_not_keep_credentials_in_provider_url(tmp_path):
     assert "hunter2secret" not in snap and "sk-LEAKME" not in snap
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-6: providers local/send_store_false use bool(); the string false is read as true")
 @pytest.mark.parametrize("key", ["local", "send_store_false"])
 def test_string_false_is_not_read_as_true(tmp_path, key):
     p = tmp_path / "hera.toml"
