@@ -59,7 +59,6 @@ def test_snapshot_of_a_loadable_config_with_a_toml_date_does_not_crash(tmp_path)
     json.loads(config.snapshot_bytes(cfg))
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-5: config snapshot keeps provider URL userinfo/query credentials verbatim")
 def test_snapshot_does_not_keep_credentials_in_provider_url(tmp_path):
     p = tmp_path / "hera.toml"
     p.write_text('[providers.p]\nkind = "openai_compat"\n'
