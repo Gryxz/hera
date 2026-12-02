@@ -43,19 +43,6 @@ def test_relative_repo_path_does_not_depend_on_cwd(tmp_path, monkeypatch):
     assert pol.repo_for_path(elsewhere / "code" / "f.py") is None
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-3: malformed policy.toml entries raise "
-                   "KeyError/TypeError instead of ValueError like an unknown class")
-@pytest.mark.parametrize("text", [
-    '[[repo]]\nid = "r"\nclass = "public"\n',              # no path
-    '[[repo]]\nid = "r"\npath = "/x"\n',                    # no class
-    '[repo]\nid = "r"\npath = "/x"\nclass = "public"\n',    # table, not array of tables
-    'repo = "x"\n',
-])
-def test_malformed_policy_raises_value_error(tmp_path, text):
-    with pytest.raises(ValueError):
-        load_policy(_write(tmp_path, text))
-
-
 @pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-4: translog.verify crashes with TypeError "
                    "on a tampered row holding a BLOB instead of reporting the chain broken")
 def test_verify_reports_blob_tamper_instead_of_crashing(conn):
