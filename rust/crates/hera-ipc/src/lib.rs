@@ -32,13 +32,13 @@ pub mod frame;
 pub mod message;
 mod secret;
 
-pub use codes::{FailureCode, FatalCode, Stage};
+pub use codes::{FailureCode, FatalCode, Stage, may_have_arrived};
 pub use destination::{Destination, DestinationKind, Scheme, WorkerTls};
 pub use error::IpcError;
 pub use frame::{MAX_BODY_LEN, MAX_HEADER_LEN, RawFrame, read_frame, write_frame};
 pub use message::{
-    ChildFrame, ChildMessage, Configure, Exchange, ExchangeFailure, ExchangeResponse, Method,
-    PROTOCOL_VERSION, ParentFrame, ParentMessage, read_child_frame, read_parent_frame,
-    write_child_frame,
+    ChildFrame, ChildMessage, Configure, Exchange, ExchangeFailure, ExchangeResponse, Method, Open,
+    Opened, PROTOCOL_VERSION, ParentFrame, ParentMessage, Resolve, read_child_frame,
+    read_parent_frame, write_child_frame,
 };
 pub use secret::SecretValue;

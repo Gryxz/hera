@@ -7,8 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# Adds the two `configure` fields local test servers need (DR-RUST-2 section 4.6 item 4). A build
-# without this feature refuses those fields like any other unknown field.
+# Adds the three `configure` fields local test servers need (DR-RUST-2 section 4.6 item 4 and
+# section 12): `test_resolve`, `test_allow_loopback` and `test_connect`. A build without this
+# feature refuses those fields like any other unknown field.
 test-seams = []
 
 [dependencies]

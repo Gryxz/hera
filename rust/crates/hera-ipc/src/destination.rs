@@ -22,7 +22,8 @@ pub enum DestinationKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scheme {
-    /// Cleartext HTTP. The gateway accepts it only for a `local` destination.
+    /// Cleartext HTTP. The gateway accepts it only when the host is loopback (see
+    /// [`Destination::local`]).
     Http,
     /// HTTP over TLS.
     Https,
@@ -63,12 +64,24 @@ pub struct Destination {
     pub path_prefix: String,
     /// Header name and value pairs the child adds to every request, such as an API key.
     pub secret_headers: Vec<(String, SecretValue)>,
-    /// `true` only for a loopback destination; the only case where `http` is accepted.
+    /// `true` only for a loopback destination.
+    ///
+    /// Whether `http` is accepted does not depend on this field: it is accepted exactly when the
+    /// host is loopback by the rule of `is_loopback_url` in `gateway.py` (`127.0.0.0/8`, `::1`
+    /// or `localhost`), as `Gateway.add_destination` decides it, and refused otherwise with
+    /// `cleartext_refused`. `local: true` with a host that is not loopback is `invalid_request`.
     pub local: bool,
     /// Upper bound on one exchange in milliseconds; the smaller of this and the exchange's
     /// `deadline_ms` applies.
     pub timeout_ms: u32,
     /// Cap on the response body, in bytes.
+    ///
+    /// For a `tool` or `worker` destination the body is read as `http.client`'s `read(n)` reads
+    /// it, with `n` this cap: cut at `n` bytes without a failure, so the parent can pass its own
+    /// cap plus one and tell a cut body from one that fits (`_call_tool` and `_post_worker` in
+    /// `gateway.py`). Like `read(n)`, it also returns a `Content-Length` body that ends early as
+    /// far as it got, where `read()` would raise `IncompleteRead`. For a `model` destination a
+    /// longer body is `response_too_large`.
     pub max_response_bytes: u32,
     /// Mutual-TLS settings; present exactly when `kind` is `worker`.
     #[serde(default)]
