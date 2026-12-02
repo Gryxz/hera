@@ -77,7 +77,6 @@ def _fake_proxy():
     return f"http://127.0.0.1:{srv.getsockname()[1]}", got, t
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG GATEWAY-4: an https:// HERA_HTTPS_PROXY is accepted but spoken to in cleartext (CONNECT + Proxy-Authorization unencrypted)")
 def test_https_proxy_url_is_not_spoken_to_in_cleartext(conn, monkeypatch):
     # remote_proxy_for accepts an https:// HERA_HTTPS_PROXY, but urllib only ever speaks plain TCP to
     # the proxy: the CONNECT line and the Proxy-Authorization credentials of an "https" proxy leave in
