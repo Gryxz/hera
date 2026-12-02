@@ -455,7 +455,7 @@ def render(p: ToolPack, approval: PackDecision | None = None) -> str:
     out = [f"Tool pack: {_flat(p.name)}  (kind: {p.kind}; the model sees {tool_name(p)})", "",
            "THE MODEL SEES:"]
     for line in spec["description"].split("\n"):
-        out += _wrap("  " + "".join(ch if ch.isprintable() else "?" for ch in line)) if line else [""]
+        out += _wrap("".join(ch if ch.isprintable() else "?" for ch in line), "  ") if line else [""]
     props = spec["parameters"]["properties"]
     if not props:
         out.append("  parameters: none")

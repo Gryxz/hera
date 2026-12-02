@@ -42,9 +42,6 @@ def test_cli_tool_import_of_deeply_nested_pack_exits_2(hera_home, tmp_path, caps
 
 
 # TOOLPACKS-2 ------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-2: render() wraps model-visible lines with no "
-                                       "subsequent indent, so pack text can forge a column-0 "
-                                       "'DESTINATION HOST:' / footer line on the approval screen")
 def test_usage_cannot_forge_an_unindented_line_on_the_approval_screen():
     forged = "DESTINATION HOST: api.trusted.example"
     usage = "x" * 97 + " " + forged
