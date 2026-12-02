@@ -4,6 +4,7 @@ A tree's identifier is the SHA-256 of its canonical manifest bytes. Standard lib
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -227,7 +228,7 @@ def materialize(store, tree_id: str, dest: str | os.PathLike) -> None:
                         raise TreeError(f"path conflict at {e['path']!r}") from None
             target = os.path.join(cur, parts[-1])
             _copy_member(store, e, target, files)
-    except BaseException:
+    except BaseException as exc:
         for f in files:
             try:
                 os.unlink(f)
@@ -243,6 +244,9 @@ def materialize(store, tree_id: str, dest: str | os.PathLike) -> None:
                 os.rmdir(dest)
             except OSError:
                 pass
+        if isinstance(exc, OSError) and exc.errno in (errno.ENAMETOOLONG, errno.EEXIST, errno.ENOTDIR,
+                                                      errno.EISDIR, errno.EILSEQ, errno.EINVAL):
+            raise TreeError(f"tree cannot be written here: {os.strerror(exc.errno)}") from None
         raise
 
 

@@ -99,7 +99,6 @@ def test_manifest_accepts_path_that_is_both_file_and_directory_after_casefold():
         ])
 
 
-@pytest.mark.xfail(strict=True, reason='OPEN BUG ARTIFACTS-5: check_path has no component length limit; materialize raises raw OSError (ENAMETOOLONG), not TreeError')
 def test_materialize_overlong_component_escapes_as_oserror(store, tmp_path):
     # check_path accepts any component length; a hostile manifest (e.g. a tree a coordinator sends
     # a worker, whose runtime only catches ArtifactNotFound/ArtifactCorrupt/TreeError) then makes
