@@ -123,3 +123,139 @@ def test_wire_codec_unchanged():
     assert set(P.MESSAGES) == {"probe", "probe/reply", "offer", "offer/reply", "poll", "poll/reply", "result",
                                "result/reply", "release", "release/reply", "blob/has", "blob/has/reply",
                                "blob/put", "blob/put/reply", "blob/get", "blob/get/reply"}
+
+
+# ================================================================ T03: the nine record types
+
+def _h(name: str) -> str:
+    return hashlib.sha256(name.encode("ascii")).hexdigest()
+
+
+def _checkpoint(**kw):
+    base = dict(job=_h("job"), state=_h("state"), momentum=_h("momentum"), predecessor=_h("pred"),
+                bundle=_h("bundle"), eval_report=_h("eval_report"), round=3, lineage=0, steps_total=30,
+                wire_bytes_total=1000, probe_loss_e6=500_000, momentum_reset=False, accepted_slots=(0, 2),
+                rejected_slots=(1,), coordinator_id="coord-a", salt=0)
+    base.update(kw)
+    return R.CheckpointManifest(**base)
+
+
+def _score(i, n):
+    return R.CandidateScore(index=i, probe_loss_e6=1, probe_correct=1, probe_n=2, canary_loss_e6=3,
+                            regress_loss_e6=4, heldout_correct=n // 2, heldout_n=n, heldout_pass=(True,) * n)
+
+
+def _one_of_each():
+    return [
+        R.example_job(),
+        R.RoundSpec(job=_h("job"), base_checkpoint=_h("c"), state=_h("s"), shard=_h("sh"), round=1, slot=0,
+                    attempt=0, steps_h=10, shard_examples=40, salt=0),
+        R.TrainReceipt(job=_h("job"), round_spec=_h("rs"), state=_h("s"), delta=_h("d"), round=1, slot=0,
+                       steps_done=10, examples=40, tokens=1000, loss_first_e6=900_000, loss_last_e6=-5,
+                       wall_ms=1000, peak_mem_mb=100, backend="fake", compute_dtype="fp32",
+                       trainer_version="1.0", yielded=False),
+        R.PreflightReport(base_model=_h("b"), backend="mlx", compute_dtype="bf16", device_ok=True,
+                          mem_total_mb=16000, mem_free_mb=8000, model_load_ms=500, steps_per_ks=1000,
+                          tokens_per_s=900, peak_mem_mb=100, tokenizer_probe=_h("probe")),
+        R.EvalRequest(job=_h("job"), n_candidates=2, sets=("canary", "heldout", "probe"), salt=0),
+        R.EvalReport(job=_h("job"), request=_h("req"), backend="torch-cpu", scores=(_score(0, 3), _score(1, 0))),
+        _checkpoint(),
+        R.HeadAnnouncement(job=_h("job"), checkpoint=_h("c"), round=3, seq=1, coordinator_id="coord-a", salt=0),
+        R.Handover(job=_h("job"), from_checkpoint=_h("a"), adopted_checkpoint=_h("b"), own_eval_report=_h("e"),
+                   verified_rounds=3, lineage=1, recomputed_ok=True, from_coordinator="coord-a",
+                   to_coordinator="coord-b", salt=0),
+    ]
+
+
+def test_every_record_round_trips():
+    recs = _one_of_each()
+    assert {type(r).KIND for r in recs} == set(R.RECORDS) - {"dacp/test"}
+    assert len(recs) == 9
+    for r in recs:
+        assert R.decode(R.encode(r)) == r
+
+
+def test_job_extra_checks():
+    bad = [
+        dict(layer_from=3, layer_to=1),
+        dict(min_steps=11),
+        dict(min_accept=5),
+        dict(spot_num=5, spot_den=4),
+        dict(label_tokens=(1,)),
+        dict(targets=("v_proj", "q_proj")),
+        dict(round_deadline_ms=999),
+    ]
+    for kw in bad:
+        with pytest.raises(P.ProtocolError):
+            R.example_job(**kw)
+    for kw in (dict(min_accept=0), dict(spot_den=0, spot_num=0), dict(label_tokens=(2, 2)), dict(targets=()),
+               dict(targets=("q_proj", "q_proj")), dict(steps_h=0, min_steps=0), dict(batch=0),
+               dict(rounds_max=0), dict(round_deadline_ms=86_400_001)):
+        with pytest.raises(P.ProtocolError):
+            R.example_job(**kw)
+    R.example_job(round_deadline_ms=1000)
+    R.example_job(round_deadline_ms=86_400_000)
+
+
+def test_example_job_matches_the_ticket():
+    j = R.example_job()
+    assert j.base_model == _h("base_model") and j.seed == "0" * 62 + "01" and j.slots == 4
+    assert len(R.encode(j)) < 4096
+
+
+def test_checkpoint_genesis_rules():
+    genesis = dict(round=0, predecessor=None, bundle=None, eval_report=None, accepted_slots=(),
+                   rejected_slots=(), momentum_reset=False)
+    _checkpoint(**genesis)
+    for kw in (dict(genesis, predecessor=_h("p")), dict(genesis, bundle=_h("b")),
+               dict(genesis, accepted_slots=(0,)), dict(genesis, momentum_reset=True),
+               dict(bundle=None), dict(eval_report=None), dict(predecessor=None),
+               dict(accepted_slots=(0, 1), rejected_slots=(1,)), dict(accepted_slots=()),
+               dict(accepted_slots=(2, 0)), dict(accepted_slots=(0, 0)),
+               dict(heldout_correct=1), dict(heldout_n=1), dict(heldout_correct=3, heldout_n=2)):
+        with pytest.raises(P.ProtocolError):
+            _checkpoint(**kw)
+    _checkpoint(heldout_correct=2, heldout_n=2)
+
+
+def test_receipt_and_eval_report_checks():
+    r = _one_of_each()
+    with pytest.raises(P.ProtocolError):
+        replace(r[2], steps_done=-1)
+    with pytest.raises(P.ProtocolError):
+        R.EvalReport(job=_h("j"), request=_h("r"), backend="fake", scores=(_score(1, 1),))
+    with pytest.raises(P.ProtocolError):
+        R.EvalReport(job=_h("j"), request=_h("r"), backend="fake",
+                     scores=(replace(_score(0, 2), heldout_pass=(True,)),))
+
+
+def test_no_field_can_hold_free_text():
+    allowed = {"int", "bool", "enum", "tuple", "artifact_hash", "sha256", "nonce", "uuid", "worker_id", "version"}
+    import dataclasses
+    seen = 0
+    for cls in [*R.RECORDS.values(), R.CandidateScore]:
+        for f in dataclasses.fields(cls):
+            kind = f.metadata["kind"]
+            assert kind.name in allowed, (cls.__name__, f.name)
+            if kind.name == "tuple" and isinstance(kind.item, type):
+                for g in dataclasses.fields(kind.item):
+                    assert g.metadata["kind"].name in allowed
+            seen += 1
+    assert seen > 100
+
+
+def test_artifact_refs_of_checkpoint():
+    c = _checkpoint()
+    assert R.artifact_refs(c) == (c.job, c.state, c.momentum, c.predecessor, c.bundle, c.eval_report)
+    assert R.artifact_refs(_checkpoint(round=0, predecessor=None, bundle=None, eval_report=None,
+                                       accepted_slots=(), rejected_slots=())) == (_h("job"), _h("state"),
+                                                                                 _h("momentum"))
+
+
+def test_caps():
+    big = R.EvalReport(job=_h("j"), request=_h("r"), backend="fake", scores=tuple(_score(i, 4096) for i in range(9)))
+    with pytest.raises(R.RecordError):
+        R.encode(big)
+    ok = R.EvalReport(job=_h("j"), request=_h("r"), backend="fake", scores=tuple(_score(i, 500) for i in range(9)))
+    assert R.decode(R.encode(ok)) == ok
+    assert R.CAPS["dacp/job"] == 16384 and R.CAPS["dacp/eval-report"] == 65536
