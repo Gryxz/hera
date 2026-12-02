@@ -816,6 +816,7 @@ class RoundDriver:
                    "wire_bytes": wire_bytes}
         if heldout:
             metrics["heldout_correct"] = score.heldout_correct
+            metrics["heldout_n"] = score.heldout_n
         for name, value in metrics.items():
             experiment_store.append(self.conn, self.experiment_id, "metric",
                                     {"step": round_.round, "name": name, "value": value})
@@ -1018,7 +1019,7 @@ class RoundDriver:
         if not set(saved_replacements) <= set(rounds.replaced(round_)):
             raise ValueError("a saved spot replacement disagrees with the recovered round")
         feed(rounds.REv.EVAL1_DONE)
-        wire_bytes = _wire_bytes(conn, self.job_id, self.task_id)
+        wire_bytes = dstore.wire_bytes(conn, self.job_id, self.task_id)
         if round_.state is rounds.RoundState.ABANDONED:
             reason = "too_few_accepted"
             self._round_metrics(round_, baseline, wire_bytes, heldout=False)
@@ -1076,9 +1077,7 @@ class RoundDriver:
                 momentum_reset=reset, at=self.wall(), delta_hashes={n: delta_hashes[n] for n in deltas})
             checkpoints.move_head_pin(conn, self.job_id, checkpoint_hash, at=self.wall())
             experiment_store.link(conn, self.experiment_id, "output", "checkpoint", checkpoint_hash)
-            checkpoint_event = {"round": no, "hash": checkpoint_hash}
-            if self._timing is not None:
-                checkpoint_event["steps_total"] = steps_total
+            checkpoint_event = {"round": no, "hash": checkpoint_hash, "steps_total": steps_total}
             experiment_store.append(conn, self.experiment_id, "checkpoint", checkpoint_event)
         else:
             experiment_store.append(conn, self.experiment_id, "note",
@@ -1191,15 +1190,6 @@ def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.L
             completed += 1
 
 
-def _wire_bytes(conn, job_id: str, task_id: str) -> int:
-    sent = conn.execute("SELECT COALESCE(SUM(bytes),0) FROM transmissions WHERE task_id=? AND decision='sent'",
-                        (task_id,)).fetchone()[0]
-    downloaded = conn.execute(
-        "SELECT COALESCE(SUM(s.delta_bytes),0) + COALESCE(SUM(a.size),0) FROM dacp_slots s "
-        "LEFT JOIN artifacts a ON a.hash=s.receipt_hash WHERE s.job_id=?", (job_id,)).fetchone()[0]
-    return sent + downloaded
-
-
 def metrics(conn, job_id: str, *, store=None) -> dict[str, int]:
     job = dstore.get_job(conn, job_id)
     if job is None:
@@ -1241,7 +1231,7 @@ def metrics(conn, job_id: str, *, store=None) -> dict[str, int]:
             steps = checkpoints.load(storage, head_hash).steps_total
     else:
         steps = 0
-    wire = _wire_bytes(conn, job_id, job["task_id"])
+    wire = dstore.wire_bytes(conn, job_id, job["task_id"])
     train_ms = max(1, measured["train_wall_ms"])
     return {**counts, **measured, "steps_total": steps, "wire_bytes_total": wire,
             "bytes_per_step": wire // steps if steps else 0,

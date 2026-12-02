@@ -19,17 +19,19 @@ def add_parser(sub) -> None:
     p.add_argument("--interval", type=float, default=2, metavar="SECONDS",
                    help=f"seconds between frames, {MIN_INTERVAL} to {MAX_INTERVAL} (default 2)")
     p.add_argument("--once", action="store_true", help="print one frame and exit")
+    p.add_argument("--dacp", metavar="JOB", help="show a DACP job first")
     p.add_argument("--plain", action="store_true",
                    help="never clear the screen: each frame is followed by a line of dashes")
 
 
-def collect(conn, generated_at: float) -> dict:
+def collect(conn, generated_at: float, *, dacp_job: str | None = None) -> dict:
     task_id, last_seq = views.latest_task(conn)
     task = views.task_events(conn, task_id, after_seq=max(last_seq - render.EVENTS_SHOWN, 0)) if task_id \
         else views.TaskView("", None, ())
     djobs = views.dacp_jobs(conn)
     return {"generated_at": generated_at, "overview": views.overview(conn), "task": task,
             "jobs": views.jobs(conn, limit=render.JOBS_SHOWN), "workers": views.workers(conn),
+            "dacp_detail": views.dacp_detail(conn, dacp_job) if dacp_job is not None else None,
             "dacp_jobs": djobs,
             "dacp_rounds": views.dacp_rounds(conn, djobs[0].job_id, limit=render.ROUNDS_SHOWN) if djobs else (),
             "experiments": views.experiments(conn)}
@@ -53,9 +55,13 @@ def run(a, *, out=None, sleep=time.sleep, now=time.time, size=shutil.get_termina
                 print(f"error: {e}", file=sys.stderr)
                 return 3
             try:
-                data = collect(conn, now())
+                dacp_job = getattr(a, "dacp", None)
+                data = collect(conn, now(), dacp_job=dacp_job)
             finally:
                 conn.close()
+            if dacp_job is not None and data["dacp_detail"] is None:
+                print("error: unknown DACP job", file=sys.stderr)
+                return 3
             cols, rows = size()
             lines = render.frame(data, width=cols, height=rows)
             if terminal:

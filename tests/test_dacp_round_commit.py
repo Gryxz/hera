@@ -261,7 +261,8 @@ def test_commit_writes_round_metrics_and_ledger_chain(world, monkeypatch):
     assert sum(row["type"] == "checkpoint" for row in events) == 1
     metrics = [json.loads(row["payload_json"]) for row in events if row["type"] == "metric"]
     values = {m["name"]: m["value"] for m in metrics}
-    assert set(values) == {"probe_loss_e6", "accepted", "rejected", "wire_bytes", "heldout_correct"}
+    assert set(values) == {"probe_loss_e6", "accepted", "rejected", "wire_bytes", "heldout_correct", "heldout_n"}
+    assert values["heldout_n"] == checkpoint.heldout_n
     assert values["heldout_correct"] == checkpoint.heldout_correct
     sent = world.conn.execute("SELECT SUM(bytes) FROM transmissions WHERE task_id=? AND decision='sent'",
                               (driver.task_id,)).fetchone()[0]
