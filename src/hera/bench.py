@@ -76,32 +76,46 @@ def _optional(module: str):
 
 def _aggregate(scale: int, clock: Callable[[], float], tmp: str) -> dict[str, int]:
     agg, seeds = _optional("hera.dacp.aggregate"), _optional("hera.dacp.seeds")
-    if agg is None or seeds is None or not hasattr(agg, "aggregate_round") or not hasattr(seeds, "a_values"):
+    if agg is None or seeds is None:
         return dict(SKIPPED)
+    from types import SimpleNamespace
     n = (700_000 * scale) // _UNIT_DIVISOR
-    deltas = [seeds.a_values(i, n) for i in range(3)]           # unverified call shape: see the ledger
+    seed = bytes(32)
+
+    def tensors(label: str) -> dict:
+        return {"w": ((n,), seeds.a_values(seed, label, n, 64))}
+
+    deltas = {slot: tensors(f"bench.delta{slot}") for slot in range(3)}
+    theta, velocity = tensors("bench.theta"), {"w": ((n,), seeds.a_values(seed, "bench.velocity", n, 64))}
+    manifest = SimpleNamespace(aggregator="mean", clip_milli=2000, outer_opt="nesterov",
+                               outer_lr_milli=700, outer_mu_milli=900)
     t0 = clock()
-    agg.aggregate_round(deltas)
+    agg.aggregate_round(theta, velocity, deltas, manifest)
     t1 = clock()
     return {"items": 3 * n, "micros": _micros(t0, t1)}
 
 
 def _scan(scale: int, clock: Callable[[], float], tmp: str) -> dict[str, int]:
     seeds = _optional("hera.dacp.seeds")
-    if seeds is None or not hasattr(seeds, "stream"):
+    if seeds is None:
         return dict(SKIPPED)
     from .dhca import transfer
     from .privacy.scanners import default_scanners
     total = (16 * MIB * scale) // _UNIT_DIVISOR
+    size = min(MIB, total)
+    key = bytes(32)
+    # seeds.stream gives 32 bytes per call: build one block outside the timed part and reuse it for every slice.
+    block = b"".join(seeds.stream(key, b"bench:scan", i) for i in range((size + 31) // 32))[:size]
     keep, scanners = transfer.SCAN_OVERLAP, default_scanners()
     t0 = clock()
     tail, left = b"", total
-    for block in seeds.stream(total, MIB):                       # unverified call shape: see the ledger
-        window = tail + block
+    while left > 0:
+        piece = block[:left] if left < len(block) else block
+        window = tail + piece
         for sc in scanners:
             sc(window)
         tail = window[-keep:]
-        left -= len(block)
+        left -= len(piece)
     t1 = clock()
     return {"bytes": total, "micros": _micros(t0, t1)}
 

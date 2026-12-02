@@ -11,7 +11,7 @@ UX-T04, UX-T05, UX-T06, RS-T01, RS-T02.
 | UX-T04 | done | e701d0b | `ui/html.py`, `hera report --html PATH [--force]` |
 | UX-T05 | skipped | | Depends on DACP T28, which is not in `DACP-LEDGER.md` (the coordinator tickets T21 to T28 are not built) |
 | UX-T06 | skipped | | Needs the owner to choose option D in addition to B; DR-UX1 was approved "as recommended", which is B only |
-| RS-T01 | done | ef14393 | `bench.py`, `hera bench`. `aggregate` and `scan` report `skipped` because `hera.dacp.aggregate` and `hera.dacp.seeds` do not exist yet. The opt-in `hera bench --json` on Mac and PC is for the owner |
+| RS-T01 | done | ef14393 | `bench.py`, `hera bench`. `aggregate` and `scan` now call the real `dacp.aggregate.aggregate_round(theta, velocity, deltas_by_slot, manifest)` and `dacp.seeds.a_values`/`stream` (fixed after the DACP merge, 69ad715). The opt-in `hera bench --json` on Mac and PC is for the owner |
 | RS-T02 | skipped | | Only applies if the owner, after RS-T01's numbers, names one component that clears the bar; none is named |
 
 ## Questions
@@ -37,7 +37,9 @@ UX-T04, UX-T05, UX-T06, RS-T01, RS-T02.
   placed under `<HERA_HOME>/reports/`, as the ticket says. A missing parent folder is an error, not created.
 - UX-T04: the hostile-worker test uses a hostile worker address, because worker ids and labels are constrained by
   the schema and the worker `name` column is not shown.
-- RS-T01: the `aggregate` and `scan` benchmarks call `seeds.a_values`, `aggregate.aggregate_round` and
-  `seeds.stream` with guessed argument shapes (those modules do not exist here). They are guarded by `hasattr` and
-  never run today. Check them against the real signatures when DACP T07 and the seeds module land. The `scan`
-  benchmark could use a stdlib byte generator meanwhile; that is a design choice, so it is left skipped.
+- RS-T01: the `aggregate` and `scan` benchmarks now use the real signatures. `aggregate` builds theta, velocity and
+  3 deltas (one tensor `w` of 700,000 x scale values from `seeds.a_values(seed, name, count, fan_in=64)`) and a
+  `SimpleNamespace` standing in for the job manifest (nesterov 700/900, mean, clip 2000), then times
+  `aggregate_round`. `seeds.stream(key, label, i)` returns 32 bytes, not a stream of blocks, so `scan` builds one 1 MiB
+  block from it before the timer starts and scans it repeatedly with the 64 KiB overlap (so the scanned bytes repeat).
+  Confirm that a repeated block is acceptable. No test needed changing.
