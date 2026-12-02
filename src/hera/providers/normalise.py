@@ -125,21 +125,22 @@ def _strip_think(text: str, tags) -> tuple[str, bool]:
     the opening one was part of the prompt). Unterminated: everything is reasoning."""
     seen = False
     for tag in tags:
-        open_, close = f"<{tag}>", f"</{tag}>"
+        open_re = re.compile(re.escape(f"<{tag}>"), re.IGNORECASE)
+        close_re = re.compile(re.escape(f"</{tag}>"), re.IGNORECASE)
         while True:
             t = text.lstrip()
-            if t[:len(open_)].lower() == open_:
-                end = t.lower().find(close)
+            if open_re.match(t):
+                m = close_re.search(t)
                 seen = True
-                if end < 0:
+                if m is None:
                     return "", True
-                text = t[end + len(close):]
+                text = t[m.end():]
                 continue
             break
-        low = text.lower()
-        if close in low and open_ not in low:
+        closes = list(close_re.finditer(text))
+        if closes and not open_re.search(text):
             seen = True
-            text = text[low.rindex(close) + len(close):]
+            text = text[closes[-1].end():]
     return text.lstrip("\n") if seen else text, seen
 
 

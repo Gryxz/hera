@@ -27,8 +27,6 @@ def test_huge_integer_token_count_is_clamped_not_overflow():
     assert reply.usage.input_tokens == 2 ** 53 and reply.usage_reported
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-2: _strip_think indexes the original text with offsets "
-                                       "from text.lower(); chars like U+0130 grow when lowered, so the answer is cut")
 def test_think_strip_with_length_changing_lowercase_keeps_answer():
     body = _openai_body(content="<think>" + "İ" * 10 + "</think>ANSWER here")
     reply = N.parse_openai(OPENAI_GENERIC, body)
