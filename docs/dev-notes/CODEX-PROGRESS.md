@@ -9,12 +9,12 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | AGENTTOOLS-5 follow-up | Preserved automatic escalation and exercised a real provider-error stop and crash recovery with scripted providers. | 96 passed across continuation, orchestrator, agenttools and network-isolation tests. 62 passed across ladder and authority-isolation tests. |
 | T15 | Worker-owned train configuration, execution, output slots and control files. | 270 passed across T15, worker, runtime, isolation, mirror, dispatch and inference tests; 393 passed, 1 skipped, 2 xfailed and one protocol-pin failure in the earlier consumer batch, resolved and verified in the 270-test run; 12 decide-wiring tests passed. |
 | T20 | Local sandboxed evaluation and recomputation with bounded output collection. | 59 passed across local runner, DACP boundaries, network and authority isolation. |
+| T21 | Added public-input and worker validation, scanned manifest creation, experiment/job registration, and a pinned genesis checkpoint. Widened only `JobManifest.created_ms` to `2**53-1` after owner approval. | 38 passed in test_dacp_job_create.py and test_dacp_records.py; 303 passed across DACP, network-isolation and authority-isolation tests excluding the known sandbox GPU fixture failure. |
 
 ## Skipped / refuted
 
 - DATASET-1 | SKIPPED-UNCLEAR | The approved recipe's old-class-unrecognized branch would replace an unknown repo_policy.class (which existing export tests treat as unlabelled) with a current public class. Its SELECT and UPDATE are separate autocommit statements and can overwrite a concurrent stricter class with a weaker one. Existing xfail reproduction remains unchanged.
 - PROMO-1 | SKIPPED-UNCLEAR | The approved recipe leaves `_rate` counting disputed verdicts in the rates recorded by `rollback_result`. It also leaves human promotion overrides for a disputed HOLD and human rollbacks during an open dispute, though the approved behavior says to block both actions. Existing xfail reproduction remains unchanged.
-- T21 | SKIPPED-UNCLEAR | The record codec caps `JobManifest.created_ms` at `2**40`, which cannot represent the design's required wall-clock milliseconds. A realistic current timestamp fails record construction. Widening the record field is outside the ticket and needs an architect decision.
 
 ## Owner decisions
 
@@ -31,7 +31,6 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - T30 | When a hash-corrupted state causes `verify_chain` to return no head, should B stop instead of continuing, and what fields should the undefined `Result2` contain? The existing whole-chain integrity check is preserved.
 - DATASET-1 | Can the recipe preserve unknown existing classes as blocked and perform the stricter-only repo_policy update atomically? Concurrent writers can both read public, then a sensitive update can commit before a personal update that lowers it. The current recipe does not define these cases, so implementation is skipped until clarified.
 - PROMO-1 | Should the implementation change the recipe to filter disputed verdicts from reported rates and block human promotion overrides and human rollbacks while a dispute is open? The recipe's rollback guard only blocks rule-triggered rollback, and its rate fields still treat disputes as failures.
-- T21 | Should `JobManifest.created_ms` get a wider bound than `COUNT` so current Unix milliseconds fit? Design section 4.2 defines a wall-clock timestamp, but the current `2**40` upper bound rejects it. No code or regression test is retained pending the architect decision.
 
 ## Log
 
@@ -47,7 +46,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - 2026-12-02, AGENTTOOLS-5: reproduced both handover failures before editing the tests. Verified the updated tests on macOS with Python 3.12 and scripted loopback providers.
 - 2026-12-02, DATASET-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits after identifying unknown-class downgrade and a concurrent-update race in the approved recipe.
 - 2026-12-02, PROMO-1: reproduced the strict-xfail test (1 xfailed). Stopped before edits because the approved recipe does not implement the approved rate-reporting and human-override behavior.
-- 2026-12-02, T21: confirmed `created_ms` is an explicit params field before coding. Test-first attempt reproduced the record-bound failure with a realistic millisecond timestamp. Reverted partial tests and implementation pending the record-design decision.
+- 2026-12-02, T21: confirmed `created_ms` is an explicit params field before coding. The first test run reproduced the `COUNT` bound failure. The owner approved widening only that field to `2**53-1`; the job-creation and record tests now pass.
 - 2026-12-02, T15: tests failed before implementation; a separate safe-path regression also failed before the train-only environment fix. Preserved the existing WorkerRuntime protocol and updated the concrete signature test for the three added keyword-only arguments. Live-device check remains pending.
 - 2026-12-02, integration verification: 95 passed across continuation, worker training, local runner, DACP, network and authority boundaries, and both runtime signature checks. The branch diff leaves the privacy modules, sandbox and budget implementation, public WorkerRuntime protocol and isolation tests unchanged.
 
