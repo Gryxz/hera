@@ -248,6 +248,9 @@ _URL_EDGES = [
     "https://localhost:0/", "https://localhost:65536/", "https://worker.example.com:0/",
     "https://worker.example.com:65536/", "https://worker.example.com:-0/",
     "https://worker.example.com:\u00b2/", "https://[::1]:\uff11/",
+    # `port` reads its digits with int(), which refuses more than 4300 of them.
+    "https://api.example.com:" + "0" * (INT_MAX_STR_DIGITS - 3) + "443/v1",
+    "https://api.example.com:" + "0" * (INT_MAX_STR_DIGITS - 2) + "443/v1",
 ]
 
 
