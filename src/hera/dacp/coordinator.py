@@ -5,19 +5,21 @@ import hashlib
 import json
 import math
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from sqlite3 import Row
 from typing import Mapping, Sequence
 
+from hera import compat, paths
 from hera.artifacts import index, manifest as trees
-from hera.artifacts.store import ArtifactCorrupt
+from hera.artifacts.store import ArtifactCorrupt, LocalArtifactStore
 from hera.dacp import aggregate, checkpoints, gate, labels, localrun, records, rounds, seeds, tensorfile, verify
 from hera.dacp import store as dstore
 from hera.dhca import reliability
 from hera.dhca.dispatch import DispatchError, Job, JobOutcome, new_job_id, parse_record
 from hera.dhca.transfer import TransferError, _LINEAGE_LIMIT
-from hera.inference import encode_job_spec, train_spec
+from hera.inference import TRAIN_BACKENDS, encode_job_spec, train_spec
 from hera.types import Label, RepoClass
 from hera.experiments import read as experiment_read
 from hera.experiments import records as experiment_records
@@ -114,16 +116,28 @@ class _Delivery:
     attributed_output: str | None = None
     delta: tensorfile.Tensors | None = None
     steps_done: int = 0
+    wall_ms: int = 0
+
+
+@dataclass
+class _RoundTiming:
+    scan_ms: int = 0
+    verify_ms: int = 0
+
+    def add_scan(self, elapsed: int) -> None:
+        self.scan_ms += elapsed
 
 
 class RoundDriver:
     """Dispatch training and finish rounds with the coordinator's evaluator."""
 
     def __init__(self, conn, store, gateway, dispatcher, job_hash: str, *, clock_ms, wall,
-                 backend_for: Mapping[str, str]):
+                 backend_for: Mapping[str, str], sleep=None):
         self.conn, self.store, self.gateway, self.dispatcher = conn, store, gateway, dispatcher
         self.job_hash, self.clock_ms, self.wall = job_hash, clock_ms, wall
         self.backend_for = dict(backend_for)
+        self.sleep = dispatcher.sleep if sleep is None else sleep
+        self._timing = None
         self.manifest = records.decode(store.get(job_hash), kind="dacp/job")
         self.job_id = self.manifest.job_id
         job = dstore.get_job(conn, self.job_id)
@@ -324,6 +338,85 @@ class RoundDriver:
             (self.task_id, result.job_id, result.epoch)).fetchone()
         return "expired" if expired else "failed"
 
+    def _remember_slot_job(self, job: Job) -> None:
+        # The run lock disappears on a crash. Keep both restart inputs rooted during any offline GC.
+        for h in (job.spec_hash, job.uploads[-1]):
+            index.pin(self.conn, h, f"dacp-lease:{job.job_id}", actor="rule:dacp-lease")
+        detail = json.dumps({"job_id": job.job_id, "spec_hash": job.spec_hash}, sort_keys=True, separators=(",", ":"))
+        self.conn.execute(
+            "INSERT INTO task_events(task_id,seq,at,kind,detail_json) "
+            "SELECT ?,COALESCE(MAX(seq),0)+1,?,'dacp_slot_job',? FROM task_events WHERE task_id=?",
+            (self.task_id, self.wall(), detail, self.task_id))
+
+    def _reload_slot_job(self, round_: rounds.Round, slot: rounds.Slot, lineage: int,
+                         head: records.CheckpointManifest, head_hash: str) -> Job:
+        saved = self.conn.execute(
+            "SELECT round_spec FROM dacp_slots WHERE job_id=? AND lineage=? AND round=? AND slot=? AND attempt=?",
+            (self.job_id, lineage, round_.round, slot.slot, slot.attempt)).fetchone()
+        spec_hash = saved[0]
+        spec = records.decode(self.store.get(spec_hash), kind="dacp/round")
+        m = self.manifest
+        if (spec.job, spec.base_checkpoint, spec.state, spec.round, spec.slot, spec.attempt, spec.steps_h) != (
+                self.job_hash, head_hash, head.state, round_.round, slot.slot, slot.attempt - 1, m.steps_h):
+            raise ValueError("the saved slot does not match the round and checkpoint")
+        bound = self.conn.execute(
+            "SELECT json_extract(detail_json,'$.spec_hash') FROM task_events WHERE task_id=? "
+            "AND kind='dacp_slot_job' AND json_extract(detail_json,'$.job_id')=?",
+            (self.task_id, slot.lease_job_id)).fetchall()
+        owner = self.conn.execute(
+            "SELECT task_id, worker_id FROM job_leases WHERE job_id=?", (slot.lease_job_id,)).fetchone()
+        if owner is not None and (owner["task_id"] != self.task_id or owner["worker_id"] not in (None, slot.worker_id)):
+            raise ValueError("the saved lease does not belong to the slot")
+        files = self._slot_files(spec_hash, spec)
+        tree_hash = self._saved_slot_tree(spec_hash)
+        wall_s = (m.round_deadline_ms + 999) // 1000
+        indexed = []
+        for backend in TRAIN_BACKENDS:
+            raw = encode_job_spec(train_spec(base_model=m.base_model, tree=tree_hash, entry="train",
+                                             backend=backend, wall_s=wall_s))
+            candidate = hashlib.sha256(raw).hexdigest()
+            if (not bound or [row[0] for row in bound] == [candidate]) and index.get(self.conn, candidate) is not None:
+                indexed.append((candidate, raw))
+        if len(indexed) != 1:
+            raise ValueError("the saved lease does not have one matching training specification")
+        dispatch_spec, raw = indexed[0]
+        if self.store.get(dispatch_spec) != raw:
+            raise ValueError("the saved training specification changed")
+        self._check_job_provenance()
+        uploads = tuple(dict.fromkeys((*files.values(), tree_hash)))
+        self._check_outbound((*uploads, dispatch_spec))
+        size = tensorfile.expected_size(tensorfile.layout(self.store.get(spec.state)), 0)
+        job = Job(slot.lease_job_id, self.task_id, dispatch_spec, uploads=uploads,
+                  pin_worker=slot.worker_id, expect_sizes=(size, -4096))
+        if not bound:
+            with dstore._atomic(self.conn):
+                self._remember_slot_job(job)
+        return job
+
+    @contextmanager
+    def _measure_round(self):
+        timing = _RoundTiming()
+        previous = self._timing
+        self._timing = timing
+        try:
+            with labels.measure_scans(self.clock_ms, timing.add_scan):
+                yield timing
+        finally:
+            self._timing = previous
+
+    def _verify_operation(self, operation, *args, **kwargs):
+        timing = self._timing
+        if timing is None:
+            return operation(*args, **kwargs)
+        start = self.clock_ms()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            timing.verify_ms += max(0, self.clock_ms() - start)
+
+    def _add_metric(self, no: int, name: str, value: int) -> None:
+        experiment_store.append(self.conn, self.experiment_id, "metric", {"step": no, "name": name, "value": value})
+
     def run_training(self, round_no: int) -> rounds.Round:
         m = self.manifest
         head_hash = dstore.canonical_head(self.conn, self.job_id)
@@ -332,14 +425,25 @@ class RoundDriver:
         head = checkpoints.load(self.store, head_hash)
         lineage = self.conn.execute("SELECT lineage FROM dacp_checkpoints WHERE checkpoint_hash=?",
                                     (head_hash,)).fetchone()[0]
-        if dstore.load_round(self.conn, self.job_id, lineage, round_no) is not None:
-            raise ValueError("this DACP round already exists")
+        round_ = dstore.load_round(self.conn, self.job_id, lineage, round_no)
+        if round_ is not None:
+            saved_head = self.conn.execute(
+                "SELECT base_checkpoint FROM dacp_rounds WHERE job_id=? AND lineage=? AND round=?",
+                (self.job_id, lineage, round_no)).fetchone()[0]
+            if saved_head != head_hash or round_.state not in (rounds.RoundState.PLANNED,
+                                                               rounds.RoundState.TRAINING):
+                raise ValueError("the saved round cannot resume training from this head")
         participants = set(dstore.get_job(self.conn, self.job_id)["participants"])
         workers = [r[0] for r in self.conn.execute("SELECT worker_id FROM workers WHERE enabled=1 ORDER BY worker_id")
-                   if r[0] in participants and self.preflight(r[0]) is not None]
+                   if r[0] in participants]
+        leased = [s for s in round_.slots if s.state is rounds.SlotState.LEASED] if round_ else []
+        defer_preflight = bool(leased)
+        if not defer_preflight:
+            workers = [w for w in workers if self.preflight(w) is not None]
 
-        round_ = rounds.Round(round_no, rounds.RoundState.PLANNED,
-                              tuple(rounds.Slot(i, rounds.SlotState.OPEN) for i in range(m.slots)))
+        if round_ is None:
+            round_ = rounds.Round(round_no, rounds.RoundState.PLANNED,
+                                  tuple(rounds.Slot(i, rounds.SlotState.OPEN) for i in range(m.slots)))
         active = {}
 
         def save() -> None:
@@ -353,66 +457,78 @@ class RoundDriver:
             round_ = step.round
             return step.actions
 
+        if round_.state is rounds.RoundState.PLANNED:
+            save()
+            feed(rounds.REv.START)
+        else:
+            actions = feed(rounds.REv.RESTART)
+            if actions != ("reload_lease",) * len(leased):
+                raise ValueError("the saved round has inconsistent restart actions")
+            for slot in leased:
+                job = self._reload_slot_job(round_, slot, lineage, head, head_hash)
+                active[slot.slot] = (job, self.dispatcher.start(job))
         save()
-        feed(rounds.REv.START)
-        save()
-        try:
-            while round_.state is rounds.RoundState.TRAINING:
+        while round_.state is rounds.RoundState.TRAINING:
+            if self.clock_ms() >= round_.deadline_ms:
+                feed(rounds.REv.TICK)
+                save()
+                break
+            held = {s.worker_id for s in round_.slots
+                    if s.state in (rounds.SlotState.LEASED, rounds.SlotState.DELIVERED)}
+            # Poll restored leases before any unrelated preflight can consume their fresh deadlines.
+            if defer_preflight and not active:
+                workers = [w for w in workers if w in held or self.preflight(w) is not None]
+                defer_preflight = False
+            for slot in (() if defer_preflight else round_.slots):
+                if slot.state is not rounds.SlotState.OPEN or self.clock_ms() >= round_.deadline_ms:
+                    continue
+                worker = next((w for w in workers if w not in held and w not in slot.excluded), None)
+                if worker is None:
+                    continue
+                job, spec, _ = self.build_slot(round_no, replace(slot, worker_id=worker), slot.attempt,
+                                               head, head_hash)
                 if self.clock_ms() >= round_.deadline_ms:
-                    feed(rounds.REv.TICK)
-                    save()
                     break
-                held = {s.worker_id for s in round_.slots
-                        if s.state in (rounds.SlotState.LEASED, rounds.SlotState.DELIVERED)}
-                for slot in round_.slots:
-                    if slot.state is not rounds.SlotState.OPEN or self.clock_ms() >= round_.deadline_ms:
-                        continue
-                    worker = next((w for w in workers if w not in held and w not in slot.excluded), None)
-                    if worker is None:
-                        continue
-                    job, spec, _ = self.build_slot(round_no, replace(slot, worker_id=worker), slot.attempt,
-                                                   head, head_hash)
-                    if self.clock_ms() >= round_.deadline_ms:
-                        break
-                    actions = feed(rounds.REv.ASSIGN, slot=slot.slot, worker_id=worker, lease_job_id=job.job_id)
+                actions = feed(rounds.REv.ASSIGN, slot=slot.slot, worker_id=worker, lease_job_id=job.job_id)
+                with dstore._atomic(self.conn):
+                    save()
+                    dstore.upsert_slot(self.conn, self.job_id, lineage, round_no, round_.slots[slot.slot],
+                                       round_spec=spec)
+                    self._remember_slot_job(job)
+                if "dispatch" in actions:
+                    active[slot.slot] = (job, self.dispatcher.start(job))
+                held.add(worker)
+
+            next_step = round_.deadline_ms
+            progressed = False
+            for slot_no, (job, run) in sorted(active.items()):
+                if self.clock_ms() >= round_.deadline_ms:
+                    break
+                result = self.dispatcher.advance(run)
+                if self.clock_ms() >= round_.deadline_ms:
+                    break
+                if isinstance(result, int):
+                    next_step = min(next_step, self.clock_ms() + result)
+                    continue
+                del active[slot_no]
+                delivery = self._delivered(result, job.expect_sizes[0])
+                status = "accepted" if delivery else self._failed_lease_status(result)
+                feed(rounds.REv.LEASE_ENDED, slot=slot_no, lease_job_id=job.job_id, status=status)
+                save()
+                if delivery:
+                    feed(rounds.REv.DELIVERED, slot=slot_no)
                     with dstore._atomic(self.conn):
                         save()
-                        dstore.upsert_slot(self.conn, self.job_id, lineage, round_no, round_.slots[slot.slot],
-                                           round_spec=spec)
-                    if "dispatch" in actions:
-                        active[slot.slot] = (job, self.dispatcher.start(job))
-                    held.add(worker)
-
-                next_step = round_.deadline_ms
-                progressed = False
-                for slot_no, (job, run) in sorted(active.items()):
-                    if self.clock_ms() >= round_.deadline_ms:
-                        break
-                    result = self.dispatcher.advance(run)
-                    if self.clock_ms() >= round_.deadline_ms:
-                        break
-                    if isinstance(result, int):
-                        next_step = min(next_step, self.clock_ms() + result)
-                        continue
-                    del active[slot_no]
-                    delivery = self._delivered(result, job.expect_sizes[0])
-                    status = "accepted" if delivery else self._failed_lease_status(result)
-                    feed(rounds.REv.LEASE_ENDED, slot=slot_no, lease_job_id=job.job_id, status=status)
-                    save()
-                    if delivery:
-                        feed(rounds.REv.DELIVERED, slot=slot_no)
-                        with dstore._atomic(self.conn):
-                            save()
-                            dstore.upsert_slot(self.conn, self.job_id, lineage, round_no, round_.slots[slot_no],
-                                               **delivery)
-                    progressed = True
-                if not progressed and round_.state is rounds.RoundState.TRAINING:
-                    wait = next_step - self.clock_ms()
-                    if wait > 0:
-                        self.dispatcher.sleep(wait / 1000)
-        finally:
-            for _, run in active.values():
-                self.dispatcher.censor(run)
+                        dstore.upsert_slot(self.conn, self.job_id, lineage, round_no, round_.slots[slot_no],
+                                           **delivery)
+                progressed = True
+            if not progressed and round_.state is rounds.RoundState.TRAINING:
+                wait = next_step - self.clock_ms()
+                if wait > 0:
+                    self.sleep(wait / 1000)
+        # On a deadline, release leases. An interrupted process leaves them recoverable.
+        for _, run in active.values():
+            self.dispatcher.censor(run)
         return round_
 
     def _accepted_lease(self, slot: rounds.Slot) -> Row | None:
@@ -474,10 +590,19 @@ class RoundDriver:
         if not verdict.ok:
             return _Delivery(verdict, lease, output)
         receipt = records.decode(receipt_bytes, kind="dacp/receipt")
-        return _Delivery(verdict, lease, output, tensorfile.decode(delta_bytes)[0], receipt.steps_done)
+        return _Delivery(verdict, lease, output, tensorfile.decode(delta_bytes)[0],
+                         receipt.steps_done, receipt.wall_ms)
 
     def _fault(self, slot: rounds.Slot, lease: Row | None) -> None:
-        if lease is not None:
+        if lease is None:
+            return
+        exists = self.conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id=? AND kind=? AND json_extract(detail_json,'$.job_id')=? "
+            "AND json_extract(detail_json,'$.epoch')=? AND json_extract(detail_json,'$.worker_id')=? "
+            "AND json_extract(detail_json,'$.outcome')=?",
+            (self.task_id, reliability.OUTCOME_KIND, slot.lease_job_id, lease["epoch"],
+             slot.worker_id, reliability.FAULT)).fetchone()
+        if exists is None:
             reliability.record_outcome(
                 self.conn, task_id=self.task_id, job_id=slot.lease_job_id, epoch=lease["epoch"],
                 worker_id=slot.worker_id, attempt=lease["attempt_no"], outcome=reliability.FAULT, at=self.wall())
@@ -500,10 +625,27 @@ class RoundDriver:
     def _measure_spot(self, *, slot: int, lineage: int, round_no: int, round_spec_hash: str, state_hash: str,
                       worker_delta: tensorfile.Tensors, layout, local_cfg: localrun.LocalConfig,
                       work_root: str) -> tuple[verify.Verdict, str, tensorfile.Tensors] | None:
+        saved = self.conn.execute(
+            "SELECT slot,evaluator_delta,rel_l2_e6,verdict FROM dacp_spot_checks "
+            "WHERE job_id=? AND lineage=? AND round=?", (self.job_id, lineage, round_no)).fetchone()
+        if saved is not None:
+            if saved["slot"] != slot:
+                raise ValueError("the saved spot check does not match the recovered draw")
+            if saved["verdict"] == "unavailable":
+                return None
+            evaluator_hash = saved["evaluator_delta"]
+            raw = self.store.get(evaluator_hash)
+            evaluator_delta, _ = tensorfile.decode(raw)
+            if tensorfile.layout(raw) != layout or not all(math.isfinite(x) for x in tensorfile.flat(evaluator_delta)):
+                raise ValueError("the saved spot delta has an invalid layout or values")
+            verdict, rel_l2_e6 = verify.spot_verdict(worker_delta, evaluator_delta, self.manifest)
+            if (rel_l2_e6, "ok" if verdict.ok else verdict.reason) != (saved["rel_l2_e6"], saved["verdict"]):
+                raise ValueError("the saved spot verdict does not match its measured delta")
+            return verdict, evaluator_hash, evaluator_delta
         try:
             tree_hash = self._saved_slot_tree(round_spec_hash)
-            raw = localrun.recompute_slot(self.conn, self.store, self.gateway, tree_hash, local_cfg,
-                                          work_root=work_root)
+            raw = self._verify_operation(localrun.recompute_slot, self.conn, self.store, self.gateway,
+                                         tree_hash, local_cfg, work_root=work_root)
             evaluator_delta, _ = tensorfile.decode(raw)
             if tensorfile.layout(raw) != layout or not all(math.isfinite(x) for x in tensorfile.flat(evaluator_delta)):
                 raise localrun.LocalRunError("local recomputation did not produce a usable delta")
@@ -517,15 +659,6 @@ class RoundDriver:
         dstore.insert_spot_check(self.conn, self.job_id, lineage, round_no, slot, evaluator_hash, rel_l2_e6,
                                  "ok" if verdict.ok else verdict.reason)
         return verdict, evaluator_hash, evaluator_delta
-
-    def _wire_bytes(self) -> int:
-        sent = self.conn.execute(
-            "SELECT COALESCE(SUM(bytes),0) FROM transmissions WHERE task_id=? AND decision='sent'",
-            (self.task_id,)).fetchone()[0]
-        downloaded = self.conn.execute(
-            "SELECT COALESCE(SUM(s.delta_bytes),0) + COALESCE(SUM(a.size),0) FROM dacp_slots s "
-            "LEFT JOIN artifacts a ON a.hash=s.receipt_hash WHERE s.job_id=?", (self.job_id,)).fetchone()[0]
-        return sent + downloaded
 
     def _round_metrics(self, round_: rounds.Round, score: records.CandidateScore, wire_bytes: int,
                        *, heldout: bool) -> None:
@@ -543,6 +676,50 @@ class RoundDriver:
         with dstore._atomic(self.conn), tempfile.TemporaryDirectory(prefix="hera-dacp-eval-round-") as work_root:
             return self._finish_round(round_, local_cfg, work_root=work_root)
 
+    def _replay_delivery_slots(self, round_: rounds.Round, lineage: int) -> rounds.Round:
+        slots = []
+        for slot in round_.slots:
+            if slot.state in (rounds.SlotState.OPEN, rounds.SlotState.LEASED):
+                raise ValueError("a screening round still has unfinished training")
+            if slot.state is rounds.SlotState.DROPPED:
+                slots.append(slot)
+                continue
+            delivery = self.conn.execute(
+                "SELECT attempt, worker_id, lease_job_id FROM dacp_slots WHERE job_id=? AND lineage=? AND "
+                "round=? AND slot=? AND attempt<=? AND worker_id<>'local' AND delta_hash IS NOT NULL "
+                "AND receipt_hash IS NOT NULL ORDER BY attempt DESC LIMIT 1",
+                (self.job_id, lineage, round_.round, slot.slot, slot.attempt)).fetchone()
+            if delivery is None:
+                raise ValueError("a screened slot has no stored delivery")
+            slots.append(replace(slot, state=rounds.SlotState.DELIVERED, reason="",
+                                 attempt=delivery["attempt"], worker_id=delivery["worker_id"],
+                                 lease_job_id=delivery["lease_job_id"]))
+        return replace(round_, state=rounds.RoundState.SCREENING, slots=tuple(slots))
+
+    def _unpin_round_inputs(self, lineage: int, round_no: int) -> None:
+        leases = self.conn.execute(
+            "SELECT DISTINCT lease_job_id FROM dacp_slots WHERE job_id=? AND lineage=? AND round=? "
+            "AND lease_job_id IS NOT NULL", (self.job_id, lineage, round_no))
+        for lease in leases:
+            name = f"dacp-lease:{lease[0]}"
+            for (h,) in self.conn.execute("SELECT hash FROM artifact_pins WHERE name=?", (name,)).fetchall():
+                index.unpin(self.conn, h, name)
+
+    def _finish_timing(self, round_: rounds.Round, lineage: int, deliveries: Mapping[int, _Delivery],
+                       replacement: Mapping[int, tensorfile.Tensors]) -> None:
+        timing = self._timing
+        if timing is None:
+            return
+        elapsed = self.conn.execute(
+            "SELECT started_at, ended_at FROM dacp_rounds WHERE job_id=? AND lineage=? AND round=?",
+            (self.job_id, lineage, round_.round)).fetchone()
+        round_ms = max(0, round((elapsed["ended_at"] - elapsed["started_at"]) * 1000))
+        receipt_times = [deliveries[n].wall_ms for n in rounds.accepted(round_) if n not in replacement]
+        self._add_metric(round_.round, "train_wall_ms", sum(receipt_times))
+        self._add_metric(round_.round, "idle_ms", sum(round_ms - ms for ms in receipt_times))
+        self._add_metric(round_.round, "verify_wall_ms", timing.verify_ms)
+        self._add_metric(round_.round, "scan_wall_ms", timing.scan_ms)
+
     def _finish_round(self, round_: rounds.Round, local_cfg: localrun.LocalConfig, *, work_root: str) -> rounds.Round:
         conn, m = self.conn, self.manifest
         head_hash = dstore.canonical_head(conn, self.job_id)
@@ -554,10 +731,17 @@ class RoundDriver:
             "SELECT base_checkpoint FROM dacp_rounds WHERE job_id=? AND lineage=? AND round=?",
             (self.job_id, lineage, round_.round)).fetchone()
         loaded = dstore.load_round(conn, self.job_id, lineage, round_.round)
-        if (round_.state is not rounds.RoundState.SCREENING or stored is None or stored[0] != head_hash
-                or loaded.state != round_.state or loaded.slots != round_.slots):
-            raise ValueError("the round is not the current persisted screening round")
+        if (round_.state not in (rounds.RoundState.SCREENING, rounds.RoundState.AGGREGATED)
+                or stored is None or stored[0] != head_hash or loaded.state != round_.state
+                or loaded.slots != round_.slots):
+            raise ValueError("the round does not match the persisted screening or aggregate stage")
         no = round_.round
+        saved_replacements = rounds.replaced(round_)
+        replaying = round_.state is rounds.RoundState.AGGREGATED or any(
+            s.state in (rounds.SlotState.SCREENED, rounds.SlotState.ACCEPTED, rounds.SlotState.REJECTED)
+            for s in round_.slots)
+        if replaying:
+            round_ = self._replay_delivery_slots(round_, lineage)
 
         def feed(kind, **kwargs):
             nonlocal round_
@@ -566,8 +750,8 @@ class RoundDriver:
                                  min_accept=m.min_accept, enforce=m.enforce).round
 
         def evaluate(candidates, sets):
-            return localrun.evaluate(conn, self.store, self.gateway, self.job_hash, m,
-                                     candidates, sets, local_cfg, work_root=work_root)
+            return self._verify_operation(localrun.evaluate, conn, self.store, self.gateway, self.job_hash, m,
+                                          candidates, sets, local_cfg, work_root=work_root)
 
         theta_bytes = self.store.get(head.state)
         theta, _ = tensorfile.decode(theta_bytes)
@@ -590,11 +774,18 @@ class RoundDriver:
             at = self.wall()
             finished = lease["accepted_at"] if lease is not None else at
             started = lease["granted_at"] if lease is not None else None
-            experiment_records.add_contribution(
-                conn, self.experiment_id, worker_id=slot.worker_id, role="train-shard",
-                input_hash=row["round_spec"], output_hash=delivery.attributed_output,
-                lease_id=slot.lease_job_id if lease is not None else None,
-                started=started if started is not None else finished, finished=finished)
+            lease_id = slot.lease_job_id if lease is not None else None
+            recorded = conn.execute(
+                "SELECT worker_id, output_hash, lease_id FROM worker_contributions "
+                "WHERE experiment_id=? AND role='train-shard' AND input_hash=?",
+                (self.experiment_id, row["round_spec"])).fetchall() if replaying else []
+            if not recorded:
+                experiment_records.add_contribution(
+                    conn, self.experiment_id, worker_id=slot.worker_id, role="train-shard",
+                    input_hash=row["round_spec"], output_hash=delivery.attributed_output,
+                    lease_id=lease_id, started=started if started is not None else finished, finished=finished)
+            elif [tuple(r) for r in recorded] != [(slot.worker_id, delivery.attributed_output, lease_id)]:
+                raise ValueError("saved contribution disagrees with the recovered delivery")
             verdict = delivery.verdict
             status = "ok" if verdict.ok else "reject"
             feed(rounds.REv.SCREEN, slot=slot.slot, status=status, reason=verdict.reason)
@@ -649,8 +840,10 @@ class RoundDriver:
                     elif not spot_verdict.ok:
                         dstore.upsert_slot(conn, self.job_id, lineage, no, round_.slots[drawn], would_reject=True)
 
+        if not set(saved_replacements) <= set(rounds.replaced(round_)):
+            raise ValueError("a saved spot replacement disagrees with the recovered round")
         feed(rounds.REv.EVAL1_DONE)
-        wire_bytes = self._wire_bytes()
+        wire_bytes = _wire_bytes(conn, self.job_id, self.task_id)
         if round_.state is rounds.RoundState.ABANDONED:
             reason = "too_few_accepted"
             self._round_metrics(round_, baseline, wire_bytes, heldout=False)
@@ -658,6 +851,8 @@ class RoundDriver:
                                     {"round": no, "event": "abandoned", "reason": reason})
             dstore.upsert_round(conn, self.job_id, lineage, round_, base_checkpoint=head_hash,
                                 at=self.wall(), reason=reason, eval1_report=eval1)
+            self._unpin_round_inputs(lineage, no)
+            self._finish_timing(round_, lineage, deliveries, replacement)
             return round_
 
         earlier = conn.execute(
@@ -693,22 +888,186 @@ class RoundDriver:
         feed(rounds.REv.GATE, status="ok" if verdict.ok else "reject", reason=verdict.reason)
         self._round_metrics(round_, new_score, wire_bytes, heldout=measure_heldout)
         if round_.state is rounds.RoundState.COMMITTED:
+            steps_total = head.steps_total + sum(m.steps_h if n in replacement else deliveries[n].steps_done
+                                                 for n in deltas)
             checkpoint_hash = checkpoints.commit(
                 conn, self.store, self.gateway, job=m, predecessor_hash=head_hash, theta=new_state,
                 velocity=new_velocity, deltas_by_slot=deltas,
                 rejected_slots=[s.slot for s in round_.slots if s.state is rounds.SlotState.REJECTED],
                 eval_report_hash=eval2, probe_loss_e6=new_score.probe_loss_e6,
                 heldout=(new_score.heldout_correct, new_score.heldout_n) if measure_heldout else None,
-                steps_total=head.steps_total + sum(m.steps_h if n in replacement else deliveries[n].steps_done
-                                                   for n in deltas),
+                steps_total=steps_total,
                 wire_bytes_total=wire_bytes, lineage=lineage, coordinator_id=m.coordinator_id,
                 momentum_reset=reset, at=self.wall(), delta_hashes={n: delta_hashes[n] for n in deltas})
             checkpoints.move_head_pin(conn, self.job_id, checkpoint_hash, at=self.wall())
             experiment_store.link(conn, self.experiment_id, "output", "checkpoint", checkpoint_hash)
-            experiment_store.append(conn, self.experiment_id, "checkpoint", {"round": no, "hash": checkpoint_hash})
+            checkpoint_event = {"round": no, "hash": checkpoint_hash}
+            if self._timing is not None:
+                checkpoint_event["steps_total"] = steps_total
+            experiment_store.append(conn, self.experiment_id, "checkpoint", checkpoint_event)
         else:
             experiment_store.append(conn, self.experiment_id, "note",
                                     {"round": no, "event": "rolled_back", "reason": verdict.reason})
         dstore.upsert_round(conn, self.job_id, lineage, round_, base_checkpoint=head_hash, at=self.wall(),
                            reason=verdict.reason, eval1_report=eval1, eval2_report=eval2)
+        self._unpin_round_inputs(lineage, no)
+        self._finish_timing(round_, lineage, deliveries, replacement)
         return round_
+
+
+def try_run_lock() -> compat.FileLock:
+    lock_file = paths.hera_home() / "dacp" / "run.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    return compat.try_lock_exclusive(lock_file)
+
+
+_TERMINAL_ROUNDS = ("COMMITTED", "ROLLED_BACK", "ABANDONED")
+
+
+def _finish_job(driver: RoundDriver, head: records.CheckpointManifest, cfg: localrun.LocalConfig) -> None:
+    conn, m = driver.conn, driver.manifest
+    # A frozenset is useful for validating the list, but result flags are positional.
+    heldout = experiment_read.heldout_tasks(driver.store, m.heldout_list)
+    ordered = json.loads(driver.store.get(m.heldout_list))["tasks"]
+    if len(heldout) != len(ordered):
+        raise ValueError("the held-out task list contains duplicate items")
+    with dstore._atomic(conn), driver._measure_round() as timing:
+        with tempfile.TemporaryDirectory(prefix="hera-dacp-final-") as work_root:
+            _, report = driver._verify_operation(
+                localrun.evaluate, conn, driver.store, driver.gateway, driver.job_hash, m,
+                [head.state, m.genesis_state], ("heldout",), cfg, work_root=work_root)
+        latest, genesis = report.scores
+        decision = gate.final_gate(latest.heldout_pass, genesis.heldout_pass, ordered, m.heldout_list)
+        driver._add_metric(m.rounds_max, "verify_wall_ms", timing.verify_ms)
+        driver._add_metric(m.rounds_max, "scan_wall_ms", timing.scan_ms)
+        experiment_store.link(conn, driver.experiment_id, "output", "adapter", head.state)
+        experiment_store.append(conn, driver.experiment_id, "note", {"final_gate": decision.to_dict()})
+        experiment_store.append(conn, driver.experiment_id, "finished")
+        dstore.set_job_status(conn, driver.job_id, "finished")
+
+
+def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.LocalConfig, *,
+            max_rounds: int | None = None, clock_ms, wall, sleep,
+            backend_for: Mapping[str, str] | None = None) -> str:
+    """Run or resume a DACP job while excluding garbage collection of in-flight artifacts."""
+    if max_rounds is not None and (type(max_rounds) is not int or max_rounds < 0):
+        raise ValueError("max_rounds must be a nonnegative integer")
+    with try_run_lock():
+        job = dstore.get_job(conn, job_id)
+        if job is None:
+            raise ValueError("unknown DACP job")
+        if job["status"] in ("finished", "stalled", "stopped"):
+            return job["status"]
+        backends = dict.fromkeys(job["participants"], local_cfg.backend)
+        if backend_for is not None:
+            backends.update(backend_for)
+        driver = RoundDriver(conn, store, gateway, dispatcher, job["manifest_hash"],
+                             clock_ms=clock_ms, wall=wall, backend_for=backends, sleep=sleep)
+        with dstore._atomic(conn):
+            if conn.execute(
+                    "SELECT 1 FROM experiment_events WHERE experiment_id=? AND type='started'",
+                    (driver.experiment_id,)).fetchone() is None:
+                experiment_store.append(conn, driver.experiment_id, "started", {"job": driver.job_hash})
+            dstore.set_job_status(conn, job_id, "running")
+
+        completed = 0
+        while True:
+            head_hash = dstore.canonical_head(conn, job_id)
+            if head_hash is None:
+                raise ValueError("the job has no verified checkpoint")
+            head = checkpoints.load(store, head_hash)
+            history = conn.execute(
+                "SELECT round, state FROM dacp_rounds WHERE job_id=? AND lineage=? ORDER BY round DESC",
+                (job_id, head.lineage)).fetchall()
+            pending = [r["round"] for r in history if r["state"] not in _TERMINAL_ROUNDS]
+            if len(pending) > 1 or (pending and pending[0] != history[0]["round"]):
+                raise ValueError("the lineage has inconsistent unfinished rounds")
+            recent = [r["state"] for r in history if r["state"] in _TERMINAL_ROUNDS][:3]
+            if len(recent) == 3 and all(state != "COMMITTED" for state in recent):
+                dstore.set_job_status(conn, job_id, "stalled")
+                return "stalled"
+            no = pending[0] if pending else 1 + max(head.round, history[0]["round"] if history else 0)
+            if no > driver.manifest.rounds_max:
+                if pending:
+                    raise ValueError("the unfinished round is past the job's round limit")
+                _finish_job(driver, head, local_cfg)
+                return "finished"
+            if max_rounds is not None and completed >= max_rounds:
+                return "running"
+
+            round_ = dstore.load_round(conn, job_id, head.lineage, no) if pending else None
+            if round_ is None or round_.state in (rounds.RoundState.PLANNED, rounds.RoundState.TRAINING):
+                with driver._measure_round() as timing:
+                    try:
+                        round_ = driver.run_training(no)
+                    finally:
+                        if timing.scan_ms:
+                            driver._add_metric(no, "scan_wall_ms", timing.scan_ms)
+            else:
+                restart = rounds.RoundEvent(rounds.REv.RESTART, clock_ms())
+                round_ = rounds.step(round_, restart, deadline_ms=driver.manifest.round_deadline_ms,
+                                     min_accept=driver.manifest.min_accept,
+                                     enforce=driver.manifest.enforce).round
+            if round_.state not in (rounds.RoundState.SCREENING, rounds.RoundState.AGGREGATED):
+                raise ValueError("training did not reach a finishable round")
+            with driver._measure_round():
+                round_ = driver.finish_round(round_, local_cfg)
+            completed += 1
+
+
+def _wire_bytes(conn, job_id: str, task_id: str) -> int:
+    sent = conn.execute("SELECT COALESCE(SUM(bytes),0) FROM transmissions WHERE task_id=? AND decision='sent'",
+                        (task_id,)).fetchone()[0]
+    downloaded = conn.execute(
+        "SELECT COALESCE(SUM(s.delta_bytes),0) + COALESCE(SUM(a.size),0) FROM dacp_slots s "
+        "LEFT JOIN artifacts a ON a.hash=s.receipt_hash WHERE s.job_id=?", (job_id,)).fetchone()[0]
+    return sent + downloaded
+
+
+def metrics(conn, job_id: str, *, store=None) -> dict[str, int]:
+    job = dstore.get_job(conn, job_id)
+    if job is None:
+        raise ValueError("unknown DACP job")
+    counts = {f"rounds_{state.lower()}": 0 for state in _TERMINAL_ROUNDS}
+    counts.update({f"slots_{state}": 0 for state in ("accepted", "rejected", "dropped")})
+    for state, count in conn.execute("SELECT state,COUNT(*) FROM dacp_rounds WHERE job_id=? GROUP BY state",
+                                     (job_id,)):
+        if state in _TERMINAL_ROUNDS:
+            counts[f"rounds_{state.lower()}"] = count
+    for state, count in conn.execute(
+            "SELECT s.state,COUNT(*) FROM dacp_slots s JOIN dacp_rounds r ON r.job_id=s.job_id "
+            "AND r.lineage=s.lineage AND r.round=s.round "
+            "WHERE s.job_id=? AND r.state IN ('COMMITTED','ROLLED_BACK','ABANDONED') "
+            "AND s.attempt=(SELECT MAX(t.attempt) FROM dacp_slots t WHERE t.job_id=s.job_id "
+            "AND t.lineage=s.lineage AND t.round=s.round AND t.slot=s.slot) GROUP BY s.state", (job_id,)):
+        if state in ("ACCEPTED", "REJECTED", "DROPPED"):
+            counts[f"slots_{state.lower()}"] = count
+    measured = dict.fromkeys(("train_wall_ms", "verify_wall_ms", "scan_wall_ms", "idle_ms"), 0)
+    for row in experiment_store.events(conn, job["experiment_id"]):
+        if row["type"] != "metric":
+            continue
+        metric = json.loads(row["payload_json"])
+        if metric["name"] in measured:
+            measured[metric["name"]] += int(metric["value"])
+    head_hash = dstore.canonical_head(conn, job_id)
+    checkpoint = conn.execute(
+        "SELECT json_extract(payload_json,'$.steps_total') FROM experiment_events "
+        "WHERE experiment_id=? AND type='checkpoint' AND json_extract(payload_json,'$.hash')=?",
+        (job["experiment_id"], head_hash)).fetchone()
+    if checkpoint is not None and checkpoint[0] is not None:
+        steps = checkpoint[0]
+    elif head_hash is not None:
+        ordinal = conn.execute("SELECT round FROM dacp_checkpoints WHERE checkpoint_hash=?", (head_hash,)).fetchone()[0]
+        # An older or imported checkpoint can lack the event's summary field.
+        steps = 0
+        if ordinal:
+            storage = store if store is not None else LocalArtifactStore()
+            steps = checkpoints.load(storage, head_hash).steps_total
+    else:
+        steps = 0
+    wire = _wire_bytes(conn, job_id, job["task_id"])
+    train_ms = max(1, measured["train_wall_ms"])
+    return {**counts, **measured, "steps_total": steps, "wire_bytes_total": wire,
+            "bytes_per_step": wire // steps if steps else 0,
+            "scan_share_milli": 1000 * measured["scan_wall_ms"] // train_ms,
+            "verify_share_milli": 1000 * measured["verify_wall_ms"] // train_ms}

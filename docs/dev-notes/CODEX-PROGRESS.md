@@ -13,6 +13,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T22 | Dispatches capped, pinned training to preflighted workers. Persists attempts, excludes base model objects and worker-origin inputs, and releases leases at the round deadline. | 15 targeted passed. DACP, network and authority isolation: 329 passed, 1 skipped and the documented macOS CUDA mock failure reproduced. |
 | T23 | Screens, evaluates and gates delivered updates. Records lease-bound contributions without changing artifact ownership. Commits a verified checkpoint and updates the pin atomically. | 16 workflow tests passed. DACP, experiment ledger, reliability, network and authority isolation: 444 passed, 1 skipped and 1 deselected for the known macOS CUDA mock failure. |
 | T24 | Added local spot checks, replacement and calibration handling, and a v16 migration for unavailable measurements. | 40 focused tests passed. 563 passed, 1 skipped, 1 deselected across DACP, migrations and isolation. |
+| T25 | Restartable job loop; exact lease and candidate recovery; shared run/GC lock; final held-out gate and integer metrics. | 21 focused run and artifact CLI tests passed. Broader DACP, dispatch, experiment and isolation suite: 530 passed, 1 skipped, 1 deselected (known macOS CUDA mock). |
 
 ## Skipped / refuted
 
@@ -73,4 +74,8 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   Implemented lease-bound attribution and the screening, gating and commit steps. The 16 final workflow tests
   pass, including shared local-origin data, mismatched leases and receipts, and retry after failed evaluation.
 
-Next: T25.
+- T25: red workflow checks established the missing run loop, GC exclusion and scoped scan measurement.
+  A separate grace-zero GC plan then showed that restarting workers' original tree and spec would be
+  collectable after a crash. Assignment now retains both and terminal rounds release the temporary pins.
+
+Next: T26.
