@@ -101,7 +101,7 @@ def _base64_decoded(text: str) -> list[str]:
         except (binascii.Error, ValueError):
             continue
         if _printable_ratio(raw) >= 0.8:
-            out.append(raw.decode("ascii", errors="replace"))
+            out.append(raw.decode("utf-8", errors="replace"))
     return out
 
 
