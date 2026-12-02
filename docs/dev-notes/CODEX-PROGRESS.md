@@ -16,7 +16,10 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T25 | Restartable job loop; exact lease and candidate recovery; shared run/GC lock; final held-out gate and integer metrics. | 21 focused run and artifact CLI tests passed. Broader DACP, dispatch, experiment and isolation suite: 530 passed, 1 skipped, 1 deselected (known macOS CUDA mock). |
 | T26 | Replicates public scanned checkpoint objects to blob-only mirrors after durable round commits, catches up missed checkpoints, and writes per-mirror results to the experiment ledger. Worker-origin aliases fail closed without affecting the round. | 8 mirror integration tests passed; 162 passed across mirror, round, network, authority-isolation and tier-2 checks. |
 | T27 | Imports verified mirror chains through local recomputation and evaluation, retains a locally generated and validated Handover, and resumes with the importer's identity and lineage. | 153 passed across nine takeover cases, DACP workflow and boundary tests, and network and authority isolation. |
+| T28 | Added the `hera dacp` CLI for the supported coordinator workflow, with safe configuration, explicit local backend selection, and path-free errors. | 12 CLI/getting-started tests passed. |
 | T30 | Simulated checkpoint verification, poisoned-tail walkback, and continuation by an independent coordinator. | 81 passed across simulation, checkpoints, DACP boundaries, network and authority isolation. |
+| T32 | Builds deterministic training/evaluation datasets and held-out ID artifacts through the local sandbox. | Final relevant runs: 114 passed and 45 passed. |
+| T36 | Documents the supported DACP workflow and its current limits; adds the three design findings to OPEN-BUGS. | `tests/test_docs_paths.py`: 3 passed; all 11 source/test paths named in `docs/DACP.md` exist. |
 
 ## Skipped / refuted
 
@@ -98,4 +101,6 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 
 - 2026-12-02, T32: six dataset CLI tests failed at the missing command before production edits. A separate red regression caught draft tokenizer input that could skip the existing worker job-manifest requirement. Only the local sandbox runner supplies the explicit dataset-build flag. Final relevant runs passed 114 and 45 tests, with 149 passing in the earlier broader DACP run. The fake trainer used the sandbox seam without a live device check.
 
-Next: T36. T31 remains open under Questions.
+- 2026-12-02, T36: added the DACP user guide, documented the current T32 command and JSON result keys, listed actual record and verification layers, and marked backends/hardware and skipped tickets as unverified. Added DACP-F1 to F3 to OPEN-BUGS, each marked no test yet. `tests/test_docs_paths.py` passed; all source and test paths named in `docs/DACP.md` were checked to exist.
+
+Next: UX-T05. Live-device checks T14b, T33, T34 and T35 remain pending opt-in; T31 remains SKIPPED-UNCLEAR under Questions.
