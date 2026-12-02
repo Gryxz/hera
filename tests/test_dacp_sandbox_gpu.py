@@ -78,6 +78,8 @@ def test_ld_library_path_is_set_only_with_wsl_cuda(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sandbox.subprocess, "Popen", popen)
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/bwrap")
+    # On macOS the process-count limit runs `ps` through subprocess first; keep the spy on the sandboxed launch only.
+    monkeypatch.setattr(sandbox, "_count_user_procs", lambda: 0)
     for gpu in ("wsl-cuda", None):
         with pytest.raises(OSError):
             sandbox.run([sys.executable, "-c", "pass"], cwd=tmp_path, gpu=gpu, mechanism="bwrap")

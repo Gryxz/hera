@@ -1,0 +1,70 @@
+# Work queue (long-pass loop)
+
+`scripts/agent-loop.sh` works through this list, one unchecked item per iteration and from the top down. It follows
+[AGENT-LOOP.md](AGENT-LOOP.md).
+
+Item markers:
+- `[ ]` open
+- `[x]` done (add the commit hash)
+- `[?]` blocked (add the reason, and the question under "Questions" below)
+- `[-]` refuted or not needed (add why)
+
+Lines starting with `HW` need real hardware or the owner. The loop skips them unless it is told it is on that machine
+(see AGENT-LOOP.md).
+
+## A. Fix what is red
+- [ ] A1 `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
+  provider after a provider error. Read `docs/AGENT.md`.
+  - If it specifies escalation, update the tests.
+  - If it specifies stopping with PROVIDER_ERROR, change the fix.
+  - If it is silent, mark this `[?]` and ask the owner, because it touches paid escalation.
+- [ ] A2 Any other failure in the latest full-suite run. See "Mac suite" in HANDOVER-ALEX.md. Fix each one, unless it
+  is environmental, for example a run as root or a proxy variable set.
+
+## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
+- [ ] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+- [ ] B2 PROMO-1: leave open disputes out of the rollback rate, and block promotion and rollback while one is open.
+- [ ] B3 `python -m hera.cli` dies with NameError, because the `__main__` guard sits mid-file. Move it to the end and
+  add a test.
+
+## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
+- [ ] C01 T21 Job creation. First confirm the `created_ms` question in DACP-LEDGER.md. If it is unanswered, mark this
+  `[?]`.
+- [ ] C02 T15 Worker: run `train` jobs
+- [ ] C03 T20 Local sandboxed runs on the coordinator
+- [ ] C04 T22 Round driver, part 1
+- [ ] C05 T23 Round driver, part 2
+- [ ] C06 T24 Spot-check recompute
+- [ ] C07 T25 Run loop, restart, lock, metrics
+- [ ] C08 T26 Replicate to mirrors
+- [ ] C09 T27 Import and takeover
+- [ ] C10 T28 `hera dacp` commands
+- [ ] C11 UX-T05 DACP page in the HTML report (needs T28)
+- [ ] C12 T30 Simulated coordinator takeover
+- [ ] C13 T31 Capability additions and the worker's yield monitor
+- [ ] C14 T32 Dataset preparation
+- [ ] C15 T36 Documentation
+- [ ] C16 T33 MLX backend: code and fake-backed tests only; the live checks are HW4.
+- [ ] C17 T34 PyTorch CUDA backend: code and fake-backed tests only; the live checks are HW4.
+
+## D. Second bug-hunt pass (after C, or whenever C is blocked)
+For each area below, look for new bugs.
+- Record each real one as a strict-xfail test (`OPEN BUG <AREA>-<n>`) plus a row in OPEN-BUGS.md, then fix it in a
+  later item.
+- Use the same refute-first rule as the original hunt.
+- [ ] D1 scanners
+- [ ] D2 providers
+- [ ] D3 toolpacks
+- [ ] D4 artifacts
+- [ ] D5 cli
+- [ ] D6 the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
+- [ ] D7 the new `src/hera/ui/` code and `hera bench`
+
+## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
+- [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
+- [ ] HW2 Mac: SANDBOX-3 (run as a normal user), SANDBOX-4 (APFS) and TOOLPACKS-3
+- [ ] HW3 Mac: T14b, the two Seatbelt lines for Metal. Only after HW1 is fixed.
+- [ ] HW4 Mac and WSL2: Metal inside `sandbox-exec`, CUDA inside bwrap, `hera bench --json` on both, the T33 and T34
+  live checks, then T35 calibration.
+
+## Questions (for the owner)
