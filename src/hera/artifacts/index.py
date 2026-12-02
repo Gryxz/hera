@@ -48,6 +48,18 @@ REFERENCING_TABLES: tuple[tuple[str, str], ...] = (
     ("tool_packs", "hash"),
     ("decision_log", "context_artifact"),
     ("job_results", "output_manifest_hash"),
+    ("dacp_jobs", "manifest_hash"),
+    ("dacp_rounds", "base_checkpoint"),
+    ("dacp_rounds", "eval1_report"),
+    ("dacp_rounds", "eval2_report"),
+    ("dacp_slots", "round_spec"),
+    ("dacp_slots", "delta_hash"),
+    ("dacp_slots", "receipt_hash"),
+    ("dacp_checkpoints", "checkpoint_hash"),
+    ("dacp_checkpoints", "state_hash"),
+    ("dacp_checkpoints", "momentum_hash"),
+    ("dacp_checkpoints", "bundle_hash"),
+    ("dacp_spot_checks", "evaluator_delta"),
 )
 
 

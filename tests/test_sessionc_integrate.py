@@ -177,7 +177,7 @@ def test_a_v13_store_keeps_its_chain_through_the_v14_rebuild(tmp_path, objects):
                     "VALUES(?,1,'decision',?,?,?)", (e, "x" * 5000, "0" * 64, "0" * 64))
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert _events(c) == before
     assert ledger.verify(c) == (True, None)
     names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE tbl_name='experiment_events'")}
