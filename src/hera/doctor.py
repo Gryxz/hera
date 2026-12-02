@@ -213,6 +213,11 @@ def check_proxy() -> Check:
         return Check("proxy", WARN, f"{PROXY_ENV} is set but is not an http:// or https:// URL, so HERA ignores "
                      "it and remote providers connect directly",
                      f"write it as a URL, for example `export {PROXY_ENV}=http://host:port`")
+    if proxy and scheme == "https":
+        return Check("proxy", WARN, f"{PROXY_ENV} is an https:// proxy URL, which HERA does not support: "
+                     "remote providers will not be reached",
+                     f"write the proxy as http://host:port (the connection to the provider inside it is "
+                     f"still encrypted), for example `export {PROXY_ENV}=http://host:port`")
     if proxy:
         return Check("proxy", OK, f"{PROXY_ENV} is set: remote https providers go through that proxy; "
                      "local models never do")
