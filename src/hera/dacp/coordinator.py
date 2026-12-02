@@ -96,6 +96,107 @@ def _workers(conn, participants: Sequence[str], mirrors: Sequence[str]) -> None:
         raise ValueError(f"participant or mirror is not a registered worker: {', '.join(sorted(missing))}")
 
 
+def _dataset_rows(path: Path) -> list[dict]:
+    rows = []
+    seen = set()
+    with path.open(encoding="utf-8") as source:
+        for line in source:
+            row = json.loads(line)
+            if (type(row) is not dict or set(row) != {"id", "text", "label"}
+                    or type(row["id"]) is not int or not 0 <= row["id"] < 2**32
+                    or row["id"] in seen or type(row["text"]) is not str or type(row["label"]) is not str):
+                raise ValueError("invalid or duplicate dataset row")
+            seen.add(row["id"])
+            rows.append(row)
+    return rows
+
+
+def build_dataset(conn, store, *, source: Path, template: Path, classes: Path, model: str, backend: str,
+                  heldout_n: int, probe_n: int, canary_n: int, regress_source: Path, regress_n: int,
+                  seed: bytes, declared_public_by: str) -> dict:
+    """Prepare dataset artifacts with the tokenizer confined to the local trainer sandbox."""
+    if backend not in TRAIN_BACKENDS or not seed:
+        raise ValueError("invalid dataset backend or seed")
+    names = classes.read_text(encoding="utf-8").splitlines()
+    prompt = template.read_text(encoding="utf-8")
+    if (not 2 <= len(names) <= 64 or any(not name.strip() for name in names) or len(set(names)) != len(names)
+            or prompt.count("{text}") != 1):
+        raise ValueError("invalid label list or template")
+    class_ids = {name: i for i, name in enumerate(names)}
+    main, regress = _dataset_rows(source), _dataset_rows(regress_source)
+    if (min(heldout_n, probe_n, canary_n, regress_n) < 0
+            or heldout_n + probe_n + canary_n > len(main) or regress_n > len(regress)):
+        raise ValueError("invalid dataset split counts")
+    if any(row["label"] not in class_ids for row in main):
+        raise ValueError("unknown class in dataset")
+    order = seeds.order(seed, 0, len(main))
+    probe_end = heldout_n + probe_n
+    canary_end = probe_end + canary_n
+    split = {
+        "heldout": [main[i] for i in order[:heldout_n]],
+        "probe": [main[i] for i in order[heldout_n:probe_end]],
+        "canary": [main[i] for i in order[probe_end:canary_end]],
+        "train": [main[i] for i in order[canary_end:]],
+        "regress": [regress[i] for i in seeds.order(seed, 1, len(regress))[:regress_n]],
+    }
+    request = {}
+    for name, rows in split.items():
+        request[name] = []
+        for row in sorted(rows, key=lambda row: row["id"]):
+            label = 0 if name == "regress" else class_ids[row["label"]]
+            if name == "canary":
+                label = (label + 1) % len(names)
+            request[name].append({"id": row["id"], "set": name, "label": label,
+                                  "text": prompt.replace("{text}", row["text"])})
+    request["labels"] = [{"id": i, "set": "labels", "label": i, "text": name}
+                         for i, name in enumerate(names)]
+
+    labels.require_public(conn, [model])
+    labels.require_public(conn, [entry["sha256"] for entry in trees.load_tree(store, model)])
+    with tempfile.TemporaryDirectory(prefix="hera-dacp-data-") as work:
+        directory = Path(work)
+        inputs = directory / "inputs"
+        inputs.mkdir()
+        with (inputs / "texts.jsonl").open("w", encoding="utf-8") as texts:
+            for rows in request.values():
+                for row in rows:
+                    texts.write(json.dumps(row) + "\n")
+        objects = LocalArtifactStore(directory / "objects")
+        tree = objects.put_tree(inputs)
+        model_dir = directory / "model"
+        store.materialize(model, model_dir)
+        cfg = localrun.LocalConfig(backend, None, str(model_dir))
+        result = localrun.run_entry(objects, "tokenize", tree, cfg, work_root=directory, dataset_build=True)
+
+    expected_files = {"out/tokens.tok", "out/label-tokens.json"}
+    if result["exit"] != 0 or result["timed_out"] or set(result["files"]) != expected_files:
+        raise localrun.LocalRunError("dataset tokenization failed")
+    tokens, _ = tensorfile.decode_tokens(result["files"]["out/tokens.tok"])
+    label_ids = json.loads(result["files"]["out/label-tokens.json"])
+    if (type(label_ids) is not list or len(label_ids) != len(names)
+            or any(type(token) is not int or not 0 <= token < 2**32 for token in label_ids)
+            or len(set(label_ids)) != len(label_ids)):
+        raise localrun.LocalRunError("invalid or duplicate label token IDs")
+    if set(tokens) != {name for name in split if request[name]}:
+        raise localrun.LocalRunError("tokenized dataset sets differ from the request")
+    for name in split:
+        if [(ex.id, ex.label) for ex in tokens.get(name, ())] != [
+                (row["id"], row["label"]) for row in request[name]]:
+            raise localrun.LocalRunError("tokenized dataset IDs or labels differ from the request")
+
+    train_data = tensorfile.encode_tokens({"train": tokens.get("train", ())})
+    eval_data = tensorfile.encode_tokens({name: tokens.get(name, ()) for name in split if name != "train"})
+    heldout_data = json.dumps({"format": experiment_read.HELDOUT_FORMAT,
+                              "tasks": sorted(str(ex.id) for ex in tokens.get("heldout", ()))},
+                             sort_keys=True, separators=(",", ":")).encode("ascii")
+    with dstore._atomic(conn):
+        hashes = {}
+        for name, data in (("train_set", train_data), ("eval_sets", eval_data), ("heldout_list", heldout_data)):
+            hashes[name] = store.put(data)
+            labels.record_root(conn, store, hashes[name], kind="dataset", declared_public_by=declared_public_by)
+    return {**hashes, "label_ids": label_ids}
+
+
 def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_sets: str, heldout_list: str,
                b_layout: Sequence[tuple[str, tuple[int, int]]],
                a_layout: Sequence[tuple[str, tuple[int, int]]], params: Mapping[str, object],

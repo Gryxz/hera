@@ -96,4 +96,6 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   processes from a no-spaces checkout): 5626 passed, 13 skipped, 5 xfailed, 1 existing failure
   (`tests/test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda`), 14:17 wall.
 
-Next: T31, then T32.
+- 2026-12-02, T32: six dataset CLI tests failed at the missing command before production edits. A separate red regression caught draft tokenizer input that could skip the existing worker job-manifest requirement. Only the local sandbox runner supplies the explicit dataset-build flag. Final relevant runs passed 114 and 45 tests, with 149 passing in the earlier broader DACP run. The fake trainer used the sandbox seam without a live device check.
+
+Next: T36. T31 remains open under Questions.

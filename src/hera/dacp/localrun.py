@@ -84,12 +84,14 @@ def _outputs(cwd: str) -> dict[str, bytes]:
     return files
 
 
-def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root) -> dict:
+def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, dataset_build: bool = False) -> dict:
     work = tempfile.mkdtemp(prefix="hera-dacp-", dir=work_root)
     try:
         cwd = os.path.join(work, "cwd")
         store.materialize(tree_id, cwd)
         argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", entry, "--backend", cfg.backend]
+        if dataset_build:
+            argv.append("--dataset-build")
         if cfg.model_dir:
             argv += ["--model-dir", cfg.model_dir]
         limits = sandbox.Limits(wall_s=cfg.wall_s, cpu_s=min(cfg.wall_s * (os.cpu_count() or 1), 2**31 - 1),
