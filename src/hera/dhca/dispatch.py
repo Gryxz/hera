@@ -682,7 +682,7 @@ class Dispatcher:
             configs.append(S.WorkerConfig(LOCAL, "", "", S.LABELS, True))
             records[LOCAL] = self._local_record()
         req = S.JobRequirements(job_id=run.job.job_id, labels=run.labels)
-        snap = S.build_snapshot(req, configs, records, S.in_flight_counts(self.conn), self.versions)
+        snap = S.build_snapshot(req, configs, records, S.in_flight_counts(self.conn, now=self.wall()), self.versions)
         assignment = S.assign(snap)
         run.snapshot_hash = S.record_snapshot(self.conn, snap, self.wall())
         ranked = assignment.ranked

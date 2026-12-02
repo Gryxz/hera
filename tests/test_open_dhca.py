@@ -114,9 +114,6 @@ def test_oversize_second_output_is_refused_before_download(tmp_path, monkeypatch
 
 # ---------------------------------------------------------------- DHCA-3
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-3: an orphaned held lease row (coordinator crashed "
-                                       "mid-job) counts as in-flight forever, so the worker is never "
-                                       "eligible again (at_max_concurrent)")
 def test_orphaned_lease_does_not_block_worker_forever(conn):
     import dataclasses
     from hera.dhca import scheduler as S
