@@ -19,7 +19,9 @@
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
 | T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
-| T21 | SKIPPED | | cannot pass as written: the job manifest can never be scanned clean (question 1 below). T22 onward depends on T21 |
+| T21 | ready, not started | | stopped by the orchestrator (budget) before any code; design read: `coordinator.create_job` needs `created_ms` in params (not derived by the ticket's text); next after T21: T15, T20, T22 to T25 untouched | unblocked by the architect on 2026-12-02 (field renames; answer 1 below) |
+| T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
+| T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
 ## Questions (for the architect; one blocks T21)
 
@@ -120,3 +122,104 @@ Fixed in the review commit (tests first):
    prefix. `recompute` and `verify_chain` use only `store.get` (T30 wants that).
 7. T16: with `mode = "mirror"` the `WorkerConfig` check for non-default settings covers only the serve keys, since the
    worker has no train settings yet (T15).
+
+
+## Architect review 2 (2026-12-02, commits 83bcc43..3e3ba04)
+
+Verdicts. T09a (83e6312) ok. Merge of codex-fixes (36c5ec2) ok: it brings DHCA-1/2/3, SANDBOX-2, ARTIFACTS-1 to 5,
+LOOP-1 and SCANNERS-5; the one change under `privacy/` (`scanners/pii.py`, SCANNERS-5) is the owner's own bug-fix
+loop and makes the card rule stricter, not looser. T17 (9fc129d) fixed (short `train` result). T19 (bb9e3cb) ok.
+T06 (40327bd) ok, vectors match. T07 (6b9f96f) ok. T08 (f03f842) fixed (`spot_verdict` could raise). T11 (b3b2dcf)
+ok, one keyword added. T16 (6fd24e9) ok. T12 (a4c370c) fixed (field names; `steps_h` check). T18 (83d64ff) ok; its
+tests fixed (manifest stored unscanned; the genesis test never reached the `A` check). No ticket broke a README
+rule: `dacp/` is standard library only, opens no connection, never imports `hera.worker`, and `verify.py` and
+`gate.py` import no model code.
+
+Fixed in the review commit (tests first):
+- Records: `tokens_train` -> `train_set`, `label_tokens` -> `label_ids`, `TrainReceipt.tokens` -> `tok_count`,
+  `tokens_per_s` -> `tok_per_s`, `tokenizer_probe` -> `vocab_probe`; `records.CREDENTIAL_WORDS` and
+  `check_field_names`, called by `register`.
+- `records.example_job`: `canary_tol_e6` 1000 -> 50,000 (answer 6).
+- `verify.spot_verdict` fails closed (`REL_L2_MAX_E6`) instead of raising on a layout mismatch, a non-finite value
+  or a float32 overflow.
+- `trainer/core.py`: a `round.json` whose `steps_h` differs from the manifest's is bad input (exit 2).
+- `dispatch._verify`: a `train` result with fewer than three outputs is a mismatch before any download.
+- `labels.put_tensors(..., scan=False)` for files that never leave the coordinator (answer 5).
+- tests/test_dacp_checkpoints.py stores the manifest with `labels.put_record`; the genesis test now builds a whole
+  chain whose manifest names an `A` from another seed. (The file has 13 tests; the "14" in the table is a miscount.)
+
+## Architect answers, review 2 (2026-12-02)
+
+1. **T21 blocker: rename the fields; the scanner is not touched.** The rule `secret:generic_assignment` matches
+   any key that *contains* `password`, `passwd`, `secret`, `token`, `api_key`, `apikey` or `api-key`, followed by a
+   value of 8 or more characters. So not only `tokens_train` + hash was hit: `label_tokens` with real token ids,
+   `tokens` and `tokens_per_s` from 8 digits up, and `tokenizer_probe` + hash would all have been flagged, some of
+   them only on real data. All five are renamed (list above). New rule, design section 4.2: no record field may
+   contain one of those words; `records.register` refuses it; `tests/test_dacp_labels.py` fails if the scanner's
+   word list and ours differ. This keeps the privacy path strictest: nothing in `privacy/` changes, no exemption
+   exists, and a record that trips a scanner is still unsendable. Tree manifests and `train` job specs were
+   checked too (file names such as `out/tokens.tok` and the entry `tokenize` do not match; tested). DACP-F1 (hex
+   hashes against the card and tracking rules) is unchanged and still handled by salts. Never store a record with
+   `record_public` to get around a finding. T21 can proceed.
+2. **T17, three leading slots: the T15 worker always lists them.** For a `train` job the reply is record, stdout,
+   stderr (all three, a repeated hash listed twice), then the output files in the fixed order of design section
+   4.6. `_verify` now also refuses a `train` reply with fewer than three outputs. Chosen over "skip by hash"
+   because the stdout and stderr hashes are only known after the record is downloaded, and the size check must
+   come before any download. `command` jobs are listed as today. T15 step 5, T17 step 5 and T22 are updated.
+   `Job.expect_sizes` refusing 0 and non-integers: confirmed.
+3. **T08:** `round_gate` uses `round_tol_e6` for `probe` and `canary_tol_e6` for `canary`; `probe_tol_e6` belongs
+   to `probe_verdict` only. Exact `Fraction` comparison of the caps and reporting `norm_e6` on a `receipt` failure:
+   confirmed. **T12:** `layout_for(job, state_layout)` confirmed. **T18:** `genesis(..., *, at=None)`,
+   `commit(..., delta_hashes=None)` (the round driver always passes it), `job` = the stored, salted `JobManifest`:
+   confirmed. `verify_chain`: the first round that does not recompute ends the trusted prefix, the evaluator is
+   asked newest first inside it, the count is the prefix length: confirmed and written into design section 6.4.
+   **T16:** the mirror check covering only the serve settings is right for now; T15 step 2 adds the train half and
+   a test for it.
+4. **T14 is split.** T14a = bwrap half (`gpu="wsl-cuda"`, the two binds, `LD_LIBRARY_PATH`), provable here with the
+   argv list; `GPU_MODES = (None, "wsl-cuda")`, so `"metal"` is refused by code until T14b. T14b = the two Seatbelt
+   lines, after SANDBOX-1 is fixed and checked on a Mac. No sandbox rule the owner approved in DR3 changes; DR3
+   point 5 now names T14b (a note was added inside DR3: the owner should see it). T15 and T20 depend on T14a.
+   T29 needs only finished tickets and is pulled to the front. Order: T29, T14a, T21, T15, T20, T30, T22, T23,
+   T24, T25, T26, T27, T28, T31, T32, T36. Waiting on hardware: T14b, the live checks of T33 and T34, T35.
+5. **Scan cost and base weights (orchestrator's question).** The base model never passes the gateway in M1: the
+   owner installs it on each machine with `hera dacp model import`, jobs name it by tree hash, a worker without it
+   refuses. This was already the design (4.6, DR1, DR6); it is now a tested rule in T22. No worker-side download
+   (rule 3) and no raw-binary scan exemption (a `privacy/` policy change needs its own decision record). Per
+   round, only what is sent is scanned (about 14 s per 2.75 MB tensor file at the measured 0.2 MB/s); evaluation
+   candidates are stored unscanned and cannot be sent. `scan_wall_ms` is a new metric (T25, T35). The scanner is
+   the first RS-T02 candidate on these numbers, behind its own decision record and a byte-identical-findings
+   test; M1 does not wait for it. Design section 6.1a.
+6. **Found in review: the example canary tolerance stalled every honest toy run.** With `canary_tol_e6 = 1000`
+   all three honest deltas were rejected as `canary` from round 5 on (26 of 30 rounds abandoned): an honest delta
+   that corrects a momentum overshoot lowers the toy's canary loss by up to 7,897 millionths. T29, and every
+   coordinator test from T23 on, would have gone STUCK. `example_job` now has 50,000, pinned by
+   `test_example_tolerances_fit_the_honest_toy_run`. With it the real code reproduces the T29 expectations
+   (honest: one rollback in round 2, loss 321,816 -> 0; `flip10` rejected in rounds 1, 2, 3, 5, 6; restart rule
+   off: 29 rollbacks); T29's text now carries these numbers, and its `scale10` assertion also allows `canary`.
+   Design risk 7 records the effect as something the real calibration run must look for.
+
+Not decided here, for the owner: nothing blocks. To note: the note added inside DR3 (answer 4), and that a Mac
+worker before T14b can only train with `train_gpu = ""`, which relies on today's open Seatbelt profile
+(SANDBOX-1); nothing measured that way counts for the milestone.
+
+
+## Questions from the T29 batch (2026-12-02)
+
+1. **T29, the spot draw.** The ticket says the spot draw uses a fixed test key (32 bytes of 0x11) and that all
+   scenarios use `example_job` (`spot_num/spot_den = 1/4`). With the keyed draw on in every scenario, `dacp-corrupt`
+   gives: `w3` rejected `probe` in rounds 1, 2, 3, 5, 6 and 26, `spot` in round 12, `canary` in rounds 18 and 30, final
+   loss 1. The ticket's own expected numbers (probe in 1, 2, 3, 5, 6 only, final loss 2) and its assertion "every
+   rejection reason is `probe` or `norm_cap`" are reproduced exactly only WITHOUT any spot draw outside `dacp-lazy`.
+   Implemented: `dacp-lazy` (`enforce_spot_all`) checks every delivered slot every round (the ticket's "spot in all 30"
+   cannot come from a draw that picks one slot of three); other scenarios run no spot check by default; the keyed draw
+   is `simulate(..., spot_draw=True)` and has a test. Which is meant: no spot check outside `dacp-lazy`, or the keyed
+   draw everywhere with the corrupt assertions widened? Nothing was tuned.
+2. **T29, `dacp-mixed` needs a per-round fault, but `SimTrainWorker` has one `fault`.** Implemented without changing
+   the dataclass: the cycling worker is four `SimTrainWorker("w3", fault, fault_rounds=...)` entries with the same
+   `worker_id` and disjoint `fault_rounds`; a worker takes the entry whose `fault_rounds` holds the round (empty =
+   every round), honest if none; the first entry's `profile` counts. Confirm, or give the field you want.
+3. T29 `Result` also has `losses_e6_initial` (the test text uses that name) and `spots` (round, worker, evaluator's
+   norm_e6, rel_l2_e6, ok), which the lazy-worker assertion needs.
+4. T29 timing: a lease starts at the round start (or at the re-assignment), the worker delivers at `end - 1`, TICK at
+   `end`; a worker that falls asleep in `(lease start, end)` loses the lease at that time (`expired`) and the slot is
+   re-offered to any awake worker holding no slot and not excluded (none, with 3 workers and 3 slots).

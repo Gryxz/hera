@@ -23,19 +23,21 @@ A_LAYOUT = (("l0.q_proj.a", (2, 4)), ("l0.v_proj.a", (2, 4)))
 
 
 class World:
-    def __init__(self, conn, tmp_path):
+    def __init__(self, conn, tmp_path, *, a_seed=SEED, job_id=None):
         self.conn = conn
         self.store = LocalArtifactStore(tmp_path / "store")
         self.gw = Gateway(conn, LabelStore(conn), GrantStore(conn), {}, scanners=default_scanners(),
                           blocking=BLOCKING, resolver=lambda h, p: ["10.0.0.5"], clock=lambda: 1000.0)
-        a = L.put_tensors(conn, self.store, self.gw, seeds.make_a(bytes.fromhex(SEED), A_LAYOUT), kind="config",
+        a = L.put_tensors(conn, self.store, self.gw, seeds.make_a(bytes.fromhex(a_seed), A_LAYOUT), kind="config",
                           parents=[])
         zero = L.put_tensors(conn, self.store, self.gw, tensorfile.zeros_like(B_LAYOUT), kind="checkpoint",
                              parents=[])
-        self.job = dataclasses.replace(records.example_job(), seed=SEED, a_file=a, genesis_state=zero, n_tensors=2,
-                                       n_params=16, slots=4, min_accept=1)
-        # the job manifest is stored without a scan: its field `tokens_train` trips the secret scanner (ledger)
-        self.job_hash = L.record_public(conn, self.store, records.encode(self.job), kind="config", parents=[])
+        job = dataclasses.replace(records.example_job(), seed=SEED, a_file=a, genesis_state=zero, n_tensors=2,
+                                  n_params=16, slots=4, min_accept=1)
+        if job_id:
+            job = dataclasses.replace(job, job_id=job_id)
+        # stored as T21 stores it: salted, scanned and clean (`self.job` is the salted record)
+        self.job_hash, self.job = L.put_record(conn, self.store, self.gw, job, kind="config", parents=[])
         self.genesis = CK.genesis(conn, self.store, self.gw, self.job_hash, self.job, B_LAYOUT, at=1.0)
         self.n = 0
 
@@ -177,12 +179,16 @@ def test_verify_chain_stops_at_a_round_that_does_not_recompute(w):
     assert CK.verify_chain(w.store, w.put_rec(forged), w.job, evaluate=None) == (h1, 1)
 
 
-def test_genesis_must_be_zero_and_a_must_match_the_seed(w, conn):
+def test_genesis_must_be_zero_and_a_must_match_the_seed(w, conn, tmp_path):
     h1 = w.round(w.genesis)
-    # A built from another seed
-    other_a = L.put_tensors(conn, w.store, w.gw, seeds.make_a(b"\x07" * 32, A_LAYOUT), kind="config", parents=[])
-    assert CK.verify_chain(w.store, h1, dataclasses.replace(w.job, a_file=other_a), evaluate=None) == (None, 0)
+    assert CK.verify_chain(w.store, h1, w.job, evaluate=None) == (h1, 1)
+    # a manifest that is not the chain's own is refused (step 2)
     assert CK.verify_chain(w.store, h1, dataclasses.replace(w.job, seed="0" * 62 + "02"), evaluate=None) == (None, 0)
+    # a whole, self-consistent chain whose manifest names an A built from another seed (step 3)
+    w2 = World(conn, tmp_path, a_seed="07" * 32, job_id="123e4567-e89b-42d3-a456-426614174001")
+    h2 = w2.round(w2.genesis)
+    assert CK.recompute(w2.store, w2.job, CK.load(w2.store, w2.genesis), CK.load(w2.store, h2))
+    assert CK.verify_chain(w2.store, h2, w2.job, evaluate=None) == (None, 0)
     # a genesis whose state is not zero
     theta = tensorfile.zeros_like(B_LAYOUT)
     theta["l0.q_proj.b"][1][3] = 1.0
@@ -190,7 +196,7 @@ def test_genesis_must_be_zero_and_a_must_match_the_seed(w, conn):
     g = dataclasses.replace(CK.load(w.store, w.genesis), state=nz, momentum=nz)
     job2 = dataclasses.replace(w.job, genesis_state=nz)
     chain_job = records.record_hash(job2)
-    L.record_public(conn, w.store, records.encode(job2), kind="config", parents=[])
+    assert L.put_record(conn, w.store, w.gw, job2, kind="config", parents=[])[0] == chain_job
     g = dataclasses.replace(g, job=chain_job)
     assert CK.verify_chain(w.store, w.put_rec(g), job2, evaluate=None) == (None, 0)
 
