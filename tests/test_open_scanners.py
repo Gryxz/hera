@@ -21,7 +21,6 @@ def test_base64_layer_strips_zero_width_like_plain_text():
     assert "secret:aws_access_key (decoded)" in scan_secrets(base64.b64encode(hidden))
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-3: percent-decoding maps each byte to a Latin-1 char instead of UTF-8, so %E2%80%8B is not a stripped zero-width char")
 def test_percent_encoded_utf8_zero_width_inside_secret():
     assert "secret:aws_access_key (decoded)" in scan_secrets(b"k=AKIA%E2%80%8BIOSFODNN7EXAMPLQ")
 
