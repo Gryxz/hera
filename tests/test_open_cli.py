@@ -20,7 +20,6 @@ def test_report_since_out_of_range_date_is_a_clean_error(hera_home, capsys):
     assert rc == 2
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-2: hera jobs list --limit accepts any int; sqlite OverflowError tracebacks")
 def test_jobs_list_huge_limit_is_a_clean_error(hera_home, capsys):
     db.connect(paths.db_path()).close()
     # argparse accepts any int; sqlite raises OverflowError binding it
