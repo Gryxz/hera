@@ -9,7 +9,7 @@ UX-T04, UX-T05, UX-T06, RS-T01, RS-T02.
 | UX-T02 | done | 4ba144e | `ui/views.py`; golden output of the five commands is byte-identical; `tests/ui_fixtures.py` is shared by the UI tests |
 | UX-T03 | done | 7e19512 | `ui/render.py`, `ui/watch.py`, `hera watch`. The opt-in live-device check (one minute beside `hera run`, in a named terminal) is for the owner and was not run |
 | UX-T04 | done | e701d0b | `ui/html.py`, `hera report --html PATH [--force]` |
-| UX-T05 | skipped | | Depends on DACP T28, which is not in `DACP-LEDGER.md` (the coordinator tickets T21 to T28 are not built) |
+| UX-T05 | blocked | | Depends on DACP T28. T28 is blocked by the coordinator dependency chain from T21. |
 | UX-T06 | skipped | | Needs the owner to choose option D in addition to B; DR-UX1 was approved "as recommended", which is B only |
 | RS-T01 | done | ef14393 | `bench.py`, `hera bench`. `aggregate` and `scan` now call the real `dacp.aggregate.aggregate_round(theta, velocity, deltas_by_slot, manifest)` and `dacp.seeds.a_values`/`stream` (fixed after the DACP merge, 69ad715). The opt-in `hera bench --json` on Mac and PC is for the owner |
 | RS-T02 | skipped | | Only applies if the owner, after RS-T01's numbers, names one component that clears the bar; none is named |
