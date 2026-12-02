@@ -806,7 +806,9 @@ class _Answer(BaseHTTPRequestHandler):
         if self.server.silent:
             threading.Event().wait(2)
             return
-        self.send_response(200)
+        self.send_response(self.server.status)
+        if 300 <= self.server.status < 400:
+            self.send_header("Location", "http://127.0.0.1:9/elsewhere")
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
@@ -818,7 +820,7 @@ class _Answer(BaseHTTPRequestHandler):
 @pytest.fixture
 def model_server():
     srv = HTTPServer(("127.0.0.1", 0), _Answer)
-    srv.silent = False
+    srv.silent, srv.status = False, 200
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()
@@ -882,12 +884,22 @@ def test_the_real_binary_says_hello(tmp_path):
         client.close()
 
 
-def test_the_real_binary_carries_a_loopback_model_send(conn, model_server):
+@pytest.mark.parametrize("scenario", ["success", "redirect", "connect refused", "timeout"])
+def test_the_real_binary_matches_the_python_transport_on_a_model_send(model_server, scenario):
+    """A loopback model send through the real child gives Python's SendResult and row (section
+    4.6); a 3xx is an ordinary response whose Location nobody follows (D-REDIRECT)."""
     client = native.Client([real_binary()], allow_test_binary=True)
+    port = closed_port() if scenario == "connect refused" else model_server.server_address[1]
+    model_server.silent = scenario == "timeout"
+    model_server.status = 302 if scenario == "redirect" else 200
+    dests = {"prov": model_dest(f"http://127.0.0.1:{port}/v1/chat", timeout_s=0.3)}
+    py_conn, rust_conn = db.connect(":memory:"), db.connect(":memory:")
     try:
-        url = f"http://127.0.0.1:{model_server.server_address[1]}/v1/chat"
-        r = send_model(native_gateway(conn, client, {"prov": model_dest(url)}))
-        assert (r.sent, r.status, r.body) == (True, 200, b"ok")
+        py = send_model(gateway(py_conn, dests))
+        rust = send_model(native_gateway(rust_conn, client, dests))
+        assert rust == py and rows(rust_conn) == rows(py_conn)
         assert not any(s in line for s in SECRETS for line in client.stderr_tail())
     finally:
         client.close()
+    if scenario == "redirect":
+        assert (rust.sent, rust.status, rust.body) == (True, 302, b"ok")
