@@ -12,9 +12,16 @@
 | T13 | done | 39648dc | `train` workload in `inference/__init__.py`; 6 tests in test_dacp_jobspec.py |
 | T09a | done | 83e6312 | restart deadline for TRAINING, `EVAL1_DONE` guard, spot replacement as ACCEPTED attempt+1 `local`, `replaced()`; store needed no change; rounds/store tests updated and added |
 | T17 | done, with questions | 9fc129d | `Job.pin_worker`/`expect_sizes`; `start`/`advance`/`censor`; `train` accepted and pin-required; size match before download; 17 tests in test_dacp_dispatch_hooks.py |
-| T06, T07, T08, T11, T12 | not in this batch | | T06 to T08 and T11 are BLOCKED-ON a design record; T12 is BLOCKED-ON DR2 |
+| T06 | done | 40327bd | `dacp/seeds.py`; 9 tests; all reference vectors match |
+| T07 | done | 6b9f96f | `dacp/aggregate.py`; 9 tests; `test_bytes_are_stable` pins SHA-256 `c7bc6789...989b` (computed once here, to be confirmed equal on macOS CI) |
+| T08 | done, with a question | f03f842 | `dacp/verify.py`, `dacp/gate.py`; 10 tests in test_dacp_verify.py |
+| T11 | done, with a question | b3b2dcf | `dacp/labels.py`; 8 tests. See the scanner question below. |
+| T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
+| T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
+| T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
+| T21 | SKIPPED | | cannot pass as written: the job manifest can never be scanned clean (question 1 below). T22 onward depends on T21 |
 
-## Questions (for the architect; none blocked a ticket)
+## Questions (for the architect; one blocks T21)
 
 - T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED?
 - T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm.
@@ -84,3 +91,32 @@ Fixed in the review commit (tests first):
 
 
 - T19 example fix (orchestrator, 2026-12-02): the first `settings` example `(8, 8000, 3000, 500) -> 8` broke the design's own 80% rule (budget 6400 < 6500 needed); the example is now `(8, 8200, 3000, 500) -> 8` (budget 6560). Rule unchanged. Q2 (RUN at 180 s from the first eligible sample) and Q3 (strict `>` load, `<` memory floor) match the ticket text as written.
+
+
+## Questions from the T06 to T21 batch (2026-12-02)
+
+1. **BLOCKS T21 (and T11's use on a job manifest): `secret:generic_assignment` flags every real job manifest.** The
+   default secret scanner (`privacy/scanners/secrets.py`, `_ASSIGN`) reads the key `tokens_train` as "token..." and the
+   64-hex hash after it as a literal secret value. Only a hash made of one repeated character is let through, so
+   salting (`records.encode_clean`, 4096 tries) cannot help: the key name is the cause, not the salt.
+   `labels.put_record(job_manifest)` therefore always ends in `Unsendable`, and T21's `test_manifest_is_scanned_and_clean`
+   (index row scanned, no findings) cannot pass. Options: rename the field (for example `train_tokens`; a record-format
+   change, T03 and the design's 4.2 table), or change the scanner (forbidden by the ticket: "change anything in
+   `privacy/`"). `tests/test_dacp_checkpoints.py` stores the manifest with `record_public` (no scan) to get on. The other
+   records (checkpoint, head, round, receipt, eval) have no such key and scan clean.
+2. T08 `round_gate`: the design says "`canary` as above". I used `canary_tol_e6` for the canary reason (and
+   `round_tol_e6` for `probe`). If the round gate should use another tolerance for the canary, say so.
+3. T08 `screen`: the cap checks compare exactly (`Fraction`) against `value_cap_e6 / 10^6` and `norm_cap_e6 / 10^6`; the
+   reported `norm_e6` is `round(norm * 1e6)`. A receipt failure still reports `norm_e6`.
+4. T12 `layout_for(job)`: the ticket gives it one argument but says it checks the state's layout, which only
+   `state.hdt` holds. Implemented as `layout_for(job, state_layout)`; it returns the layout or raises.
+5. T18 signatures. (a) `genesis` has no `at` but `insert_checkpoint` needs one: added keyword `at=None`, falling back to
+   `gateway.clock()`. (b) The ticket says the bundle's parents include "each delta's `artifact:<hash>` label id, passed
+   in", but `commit` has no parameter for them: added optional `delta_hashes` (slot to delta hash). (c) `job` in
+   `commit` is the `JobManifest` record (the manifest hash is its `record_hash`). (d) In `genesis`/`commit`, `store` is
+   the artifact store and `insert_checkpoint` is `dacp.store.insert_checkpoint(conn, ...)`.
+6. T18 `verify_chain`: a round whose recompute fails ends the usable prefix (later rounds are not trusted); `evaluate`
+   is then asked newest first within that prefix, genesis included. The returned count is the number of rounds in that
+   prefix. `recompute` and `verify_chain` use only `store.get` (T30 wants that).
+7. T16: with `mode = "mirror"` the `WorkerConfig` check for non-default settings covers only the serve keys, since the
+   worker has no train settings yet (T15).

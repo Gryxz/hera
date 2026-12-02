@@ -47,6 +47,9 @@ forwards only the chat-completions subset to the model server on 127.0.0.1 throu
 exclusive (DHCA-v2 section 6): a `serve` worker refuses every `offer` (`wrong_mode`) and answers no
 other job or blob request (409); a `jobs` worker has no chat route (404) and takes no serve settings.
 
+Mirror mode (DACP): with `mode = "mirror"` the worker stores and serves blobs (`probe`, `blob/*`) and refuses
+every `offer` (`wrong_mode`); it never starts a job thread and takes no serve settings.
+
 Not here yet: the signed job token (SEC.2), cancelling a running job and cleaning up outputs
 orphaned by a late fence (a later sandbox unit)."""
 from __future__ import annotations
@@ -178,8 +181,8 @@ class WorkerConfig:
                 raise ValueError(f"{name} must be a path")
         if type(self.allow_unsandboxed) is not bool:
             raise ValueError("allow_unsandboxed must be a boolean")
-        if self.mode not in ("jobs", "serve"):
-            raise ValueError('mode must be "jobs" or "serve" (one per worker in v1)')
+        if self.mode not in ("jobs", "serve", "mirror"):
+            raise ValueError('mode must be "jobs", "serve" or "mirror" (one per worker in v1)')
         if self.mode == "serve":
             serve_settings(self)                          # raises on a bad serve setting
             if self.path == SV.SERVE_PATH:
@@ -187,7 +190,7 @@ class WorkerConfig:
         elif (self.serve_port, self.serve_model, self.serve_model_path, self.models_lock,
               self.serve_timeout_s, self.serve_max_tokens) != (0, "", "", "", SV.DEFAULT_FORWARD_TIMEOUT_S,
                                                                SV.DEFAULT_MAX_TOKENS):
-            raise ValueError('serve settings need mode = "serve"; jobs and serve are exclusive per worker')
+            raise ValueError('serve settings need mode = "serve"; jobs, serve and mirror are exclusive per worker')
 
 
 def serve_settings(cfg: WorkerConfig) -> SV.ServeSettings:
@@ -343,8 +346,8 @@ class WorkerService:
                  probe: Callable[[], P.ProbeReply], mode: str = "jobs") -> None:
         if runtime.lease is not slot:
             raise ValueError("the runtime must run under the service's lease slot")
-        if mode not in ("jobs", "serve"):
-            raise ValueError('mode must be "jobs" or "serve"')
+        if mode not in ("jobs", "serve", "mirror"):
+            raise ValueError('mode must be "jobs", "serve" or "mirror"')
         self.mode = mode
         self.worker_id = worker_id
         self.store = store
@@ -425,6 +428,8 @@ class WorkerService:
     def _on_offer(self, msg: P.OfferRequest, _data: bytes):
         def reply(status: str, reason: str = "none") -> P.OfferReply:
             return P.OfferReply(job_id=msg.job_id, epoch=msg.epoch, status=status, reason=reason)
+        if self.mode == "mirror":
+            return reply("refused", "wrong_mode"), b""    # a mirror stores blobs and runs nothing
         if msg.worker_id != self.worker_id:
             return reply("refused", "unsupported"), b""
         if self.mode != "jobs":
@@ -460,6 +465,7 @@ class WorkerService:
             return reply("refused", "stale_epoch"), b""
 
     def _run_job(self, token, argv, tree, limits) -> None:
+        assert self.mode == "jobs", "only a jobs worker runs a job"
         try:
             result = self.runtime.run(argv, cwd_artifact=tree, limits=limits)
         except Exception:                                # never leave the slot RUNNING
