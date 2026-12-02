@@ -185,13 +185,25 @@ def _scrub(value):
     return value
 
 
+def _public_url(url: str) -> str:
+    """``url`` without userinfo, query or fragment (they can carry credentials)."""
+    from urllib.parse import urlsplit, urlunsplit      # parsing only (allowed by the isolation test)
+    try:
+        u = urlsplit(url)
+        host = u.netloc.rpartition("@")[2]
+        return urlunsplit((u.scheme, host, u.path, "", ""))
+    except ValueError:
+        return ""
+
+
 def snapshot_dict(cfg: Config) -> dict:
     """The effective configuration as plain data. It is built from the parsed ``Config`` only: it
     never reads the environment, leaves out ``key_env`` (the name of a variable) and header values,
-    and drops any field named like a key, secret or token."""
+    and drops any field named like a key, secret or token. Provider URLs are stored without
+    userinfo, query or fragment."""
     providers = {}
     for name, p in sorted(cfg.providers.items()):
-        providers[name] = {"kind": p.kind, "url": p.url, "model": p.model, "tier": p.tier,
+        providers[name] = {"kind": p.kind, "url": _public_url(p.url), "model": p.model, "tier": p.tier,
                            "local": p.local, "send_store_false": p.send_store_false,
                            "dialect": p.dialect, "timeout_s": p.timeout_s,
                            "extra_header_names": sorted(h for h in p.extra_headers if not _secret_like(h))}

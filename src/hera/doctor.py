@@ -656,7 +656,7 @@ def check_local_model(info: compat.PlatformInfo) -> Check:
         if own:
             name, p = own[0]
             return Check("local_model", OK, f"provider {name} uses a local server you start yourself "
-                         f"({p.url}); no [local_model] host needed")
+                         f"({config._public_url(p.url)}); no [local_model] host needed")
         # Worth a look on Apple Silicon, where the local MLX model is part of the plan; elsewhere just a note.
         return Check("local_model", WARN if info.is_apple_silicon else OK, optional,
                      how if info.is_apple_silicon else None)
