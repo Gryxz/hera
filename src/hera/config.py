@@ -143,9 +143,16 @@ def _provider_spec(name: str, raw) -> ProviderSpec:
         timeout_s = float(timeout_s)
     return ProviderSpec(name=name, kind=kind, url=raw.get("url", ""), model=raw.get("model", ""),
                         key_env=raw.get("key_env", ""), tier=raw.get("tier", "default"),
-                        extra_headers=dict(headers), local=bool(raw.get("local", False)),
-                        send_store_false=bool(raw.get("send_store_false", False)), dialect=dialect,
+                        extra_headers=dict(headers), local=_flag(name, raw, "local"),
+                        send_store_false=_flag(name, raw, "send_store_false"), dialect=dialect,
                         timeout_s=timeout_s)
+
+
+def _flag(name: str, raw: dict, key: str) -> bool:
+    v = raw.get(key, False)
+    if not isinstance(v, bool):
+        raise ValueError(f"providers.{name}: {key} must be true or false (no quotes)")
+    return v
 
 
 def load(path: Path) -> Config:
