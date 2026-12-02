@@ -2190,7 +2190,14 @@ def _tool(a) -> int:
     try:
         if a.tlcmd == "import":
             try:
-                h = tps.import_pack(conn, P.load_pack(a.file))
+                pack = P.load_pack(a.file)
+                if pack.command is not None:
+                    from .toolpacks.runtime import readable_path_problem
+                    for n, rp in enumerate(pack.command.readable_paths):
+                        why = readable_path_problem(rp)
+                        if why is not None:
+                            raise ValueError(f"command.readable_paths[{n}]: {why}")
+                h = tps.import_pack(conn, pack)
                 print(f"hash: {h}")
                 print(_tool_screen(conn, tps, P, h))
             except (ValueError, OSError, tps.PackCorrupt) as exc:
@@ -2214,6 +2221,13 @@ def _tool(a) -> int:
             if a.tlcmd == "approve":
                 if a.leave not in ("yes", "no"):
                     raise ValueError("--may-leave-machine: say yes or no (there is no default)")
+                from .toolpacks.runtime import readable_path_problem
+                stored_pack = tps.get_pack(conn, h)
+                if stored_pack.command is not None:
+                    for n, rp in enumerate(stored_pack.command.readable_paths):
+                        why = readable_path_problem(rp)
+                        if why is not None:
+                            raise ValueError(f"command.readable_paths[{n}]: {why}")
                 tps.decide(conn, h, P.APPROVED, by, may_leave_machine=a.leave == "yes")
             else:
                 if not a.note:
