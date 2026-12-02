@@ -326,9 +326,10 @@ class BaseProvider:
                 # hidden reasoning is not in the text, so when it was seen assume the whole limit.
                 # Tool-call arguments are output too, and sizes use the same 3 bytes per token as
                 # the pre-call estimate, so a large tool call is never billed as almost free
-                generated = len(reply.text)
+                generated = len(reply.text.encode("utf-8", "replace"))
                 if reply.tool_calls:
-                    generated += len(json.dumps(list(reply.tool_calls), ensure_ascii=False, default=str))
+                    generated += len(json.dumps(list(reply.tool_calls), ensure_ascii=False,
+                                                default=str).encode("utf-8", "replace"))
                 out = max_tokens if reply.reasoning_seen else min(max_tokens, max(1, math.ceil(generated / 3)))
                 reply.usage = Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=out)
                 purpose = f"{purpose}:estimated"

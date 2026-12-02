@@ -94,9 +94,6 @@ class _FakeGateway:
                                body=self.body, reason="")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-6: the no-usage output estimate divides CHARACTERS by 3 "
-                                       "(not UTF-8 bytes as the comment and pre-call estimate do), under-billing "
-                                       "non-ASCII replies 3x")
 def test_unreported_usage_estimate_counts_utf8_bytes():
     from hera.providers.openai_compat import OpenAICompatProvider
     text = "漢" * 300                       # 900 UTF-8 bytes
