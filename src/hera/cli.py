@@ -2677,8 +2677,8 @@ def _jobs_parser(sub) -> None:
 
 def _jobs(a) -> int:
     import json
-    if a.limit < 1:
-        print("error: --limit must be at least 1", file=sys.stderr)
+    if not 1 <= a.limit <= 100_000:
+        print("error: --limit must be between 1 and 100000", file=sys.stderr)
         return 2
     conn = _open_db()
     if conn is None:
