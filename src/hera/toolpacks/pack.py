@@ -92,9 +92,20 @@ def _name(v) -> str:
     return v
 
 
+# Unicode Default_Ignorable_Code_Point (plus U+2800): drawn as nothing, yet some pass str.isprintable()
+_INVISIBLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+              (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800),
+              (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8),
+              (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+
+
+def _has_invisible(text: str) -> bool:
+    return any(lo <= ord(ch) <= hi for ch in text for lo, hi in _INVISIBLE)
+
+
 def _description(v) -> str:
     _text(v, "description", MAX_DESCRIPTION)
-    if not v.isprintable():
+    if not v.isprintable() or _has_invisible(v):
         raise ValueError("description: must be one line of printable text")
     return v
 
@@ -102,7 +113,7 @@ def _description(v) -> str:
 def _usage(v) -> str:
     _text(v, "usage", MAX_USAGE)
     for line in v.split("\n"):
-        if not line.isprintable():
+        if not line.isprintable() or _has_invisible(line):
             raise ValueError("usage: printable lines only (no tabs, carriage returns or control characters)")
     return v
 
@@ -439,7 +450,7 @@ class PackDecision:
 
 def _flat(text) -> str:
     flat = " ".join(str(text if text is not None else "").split())
-    return "".join(ch if ch.isprintable() else "?" for ch in flat)
+    return "".join(ch if ch.isprintable() and not _has_invisible(ch) else "?" for ch in flat)
 
 
 def _wrap(text: str, prefix: str = "") -> list[str]:
@@ -455,7 +466,7 @@ def render(p: ToolPack, approval: PackDecision | None = None) -> str:
     out = [f"Tool pack: {_flat(p.name)}  (kind: {p.kind}; the model sees {tool_name(p)})", "",
            "THE MODEL SEES:"]
     for line in spec["description"].split("\n"):
-        out += _wrap("".join(ch if ch.isprintable() else "?" for ch in line), "  ") if line else [""]
+        out += _wrap("".join(ch if ch.isprintable() and not _has_invisible(ch) else "?" for ch in line), "  ") if line else [""]
     props = spec["parameters"]["properties"]
     if not props:
         out.append("  parameters: none")
