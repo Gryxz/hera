@@ -143,7 +143,12 @@ def _no_constant(_text):
 
 
 def _is_number(v) -> bool:
-    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:                 # a JSON int too large for a float
+        return False
 
 
 def _text(v, what: str) -> str:

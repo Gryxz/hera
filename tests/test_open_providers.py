@@ -21,16 +21,12 @@ def _openai_body(content="hi", usage=None, finish="stop"):
     return json.dumps(obj, ensure_ascii=False).encode("utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-1: _num calls math.isfinite on a huge JSON int -> "
-                                       "OverflowError escapes parse_openai/parse_anthropic instead of clamping to 2**53")
 def test_huge_integer_token_count_is_clamped_not_overflow():
     body = _openai_body(usage={"prompt_tokens": 10 ** 400, "completion_tokens": 5})
     reply = N.parse_openai(OPENAI_GENERIC, body)
     assert reply.usage.input_tokens == 2 ** 53 and reply.usage_reported
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-2: _strip_think indexes the original text with offsets "
-                                       "from text.lower(); chars like U+0130 grow when lowered, so the answer is cut")
 def test_think_strip_with_length_changing_lowercase_keeps_answer():
     body = _openai_body(content="<think>" + "İ" * 10 + "</think>ANSWER here")
     reply = N.parse_openai(OPENAI_GENERIC, body)
@@ -44,9 +40,6 @@ def _grok():
     return p
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-3: GrokProvider._parse int()s raw usage fields; a "
-                                       "non-numeric reasoning_tokens raises ValueError, the reply is lost and the "
-                                       "paid call is recorded as free ('unparsed', zero usage)")
 def test_grok_parse_tolerates_malformed_reasoning_tokens():
     body = _openai_body(usage={"prompt_tokens": 10, "completion_tokens": 5,
                                "completion_tokens_details": {"reasoning_tokens": "lots"}})
@@ -54,8 +47,6 @@ def test_grok_parse_tolerates_malformed_reasoning_tokens():
     assert reply.text == "hi"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-4: make_tool_call catches only ValueError from json.loads; "
-                                       "deeply nested arguments raise RecursionError out of normalise_calls")
 def test_deeply_nested_tool_arguments_become_invalid_call():
     reply = ModelReply(text="", tool_calls=(
         {"id": "a", "function": {"name": "x", "arguments": "[" * 100000}},
@@ -64,8 +55,6 @@ def test_deeply_nested_tool_arguments_become_invalid_call():
     assert [c.name for c in calls] == ["__invalid__", "ok"]
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-5: make_tool_call's dedupe appends '_' without a length "
-                                       "bound, producing a >64-char id that _validate later rejects")
 def test_renumbered_tool_call_id_stays_valid():
     base = "call_60"
     raws = [{"id": base + "_" * k, "function": {"name": "x", "arguments": "{}"}} for k in range(58)]
@@ -101,9 +90,6 @@ class _FakeGateway:
                                body=self.body, reason="")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-6: the no-usage output estimate divides CHARACTERS by 3 "
-                                       "(not UTF-8 bytes as the comment and pre-call estimate do), under-billing "
-                                       "non-ASCII replies 3x")
 def test_unreported_usage_estimate_counts_utf8_bytes():
     from hera.providers.openai_compat import OpenAICompatProvider
     text = "漢" * 300                       # 900 UTF-8 bytes

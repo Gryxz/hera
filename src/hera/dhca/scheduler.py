@@ -57,7 +57,7 @@ from fractions import Fraction
 from typing import Any
 
 from . import policies
-from .leases import Lease, LeaseError, State
+from .leases import Lease, LeaseConfig, LeaseError, State
 from .protocol import PROTOCOL_VERSION
 
 SNAPSHOT_VERSION = 1
@@ -110,7 +110,7 @@ REQUIRED_FIELDS: dict[str, Any] = {
     "backends": _is_list(lambda b: b in BACKENDS),
     "gpus": _is_list(_is_gpu),
     "runtimes": _is_list(_is_runtime),
-    "mode": lambda v: v in ("jobs", "serve"),
+    "mode": lambda v: v in ("jobs", "serve", "mirror"),
 }
 OPTIONAL_FIELDS: dict[str, Any] = {
     "max_concurrent": lambda v: _is_int(v, 1),
@@ -551,12 +551,25 @@ def load_worker_configs(conn: sqlite3.Connection) -> tuple[WorkerConfig, ...]:
                                        "enabled FROM workers ORDER BY worker_id"))
 
 
-def in_flight_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """The coordinator's own in-flight assignments per worker (held leases), from SQLite."""
+# No live dispatcher holds a lease longer than max_lease_total plus the ack and collect windows.
+ORPHAN_AFTER_S = (LeaseConfig().max_lease_total_ms + 2 * LeaseConfig().ttl_ms) / 1000
+
+
+def in_flight_counts(conn: sqlite3.Connection, *, now: float | None = None,
+                     orphan_after_s: float = ORPHAN_AFTER_S) -> dict[str, int]:
+    """The coordinator's own in-flight assignments per worker (held leases), from SQLite.
+
+    With `now` (wall-clock seconds): a held row granted more than `orphan_after_s` ago is not counted.
+    Such a row was left behind by a coordinator that stopped mid-job. The row itself is never changed."""
     marks = ",".join("?" * len(_HELD))
+    args: list = [s.value for s in _HELD]
+    extra = ""
+    if now is not None:
+        extra = " AND granted_at >= ?"
+        args.append(now - orphan_after_s)
     return {r[0]: r[1] for r in conn.execute(
-        f"SELECT worker_id, count(*) FROM job_leases WHERE state IN ({marks}) GROUP BY worker_id ORDER BY worker_id",
-        tuple(s.value for s in _HELD))}
+        f"SELECT worker_id, count(*) FROM job_leases WHERE state IN ({marks}){extra} "
+        "GROUP BY worker_id ORDER BY worker_id", args)}
 
 
 def save_lease(conn: sqlite3.Connection, lease: Lease, *, task_id: str, at: float,

@@ -71,7 +71,11 @@ def _verify_snapshot(conn: sqlite3.Connection) -> tuple[bool, int | None]:
         if row["seq"] != last_seq + 1:
             return False, last_seq + 1
         rec = {f: row[f] for f in _FIELDS}
-        if row["prev_hash"] != prev or row["this_hash"] != _digest(prev, rec):
+        try:
+            digest = _digest(prev, rec)
+        except (TypeError, ValueError):               # a value json cannot encode (a BLOB): not ours
+            return False, row["seq"]
+        if row["prev_hash"] != prev or row["this_hash"] != digest:
             return False, row["seq"]
         prev = row["this_hash"]
         last_seq = row["seq"]

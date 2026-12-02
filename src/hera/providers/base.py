@@ -108,8 +108,10 @@ def make_tool_call(index: int, call_id, name, arguments, seen: set[str]) -> Tool
     a ToolCall named "__invalid__" whose arguments hold the raw text (capped)."""
     cid = call_id if isinstance(call_id, str) and _ID_OK.fullmatch(call_id) and call_id not in seen \
         else f"call_{index}"
-    while cid in seen:
-        cid += "_"
+    n = 0
+    while cid in seen:                                   # bounded: the id never grows past 64 characters
+        n += 1
+        cid = f"call_{index}_{n}"
     seen.add(cid)
     if not (isinstance(name, str) and _ID_OK.fullmatch(name)) or name == INVALID_TOOL:
         raw = arguments if isinstance(arguments, str) else json.dumps(arguments, default=str)
@@ -120,7 +122,7 @@ def make_tool_call(index: int, call_id, name, arguments, seen: set[str]) -> Tool
         else:
             try:
                 parsed = scrub_surrogates(json.loads(arguments))
-            except ValueError:
+            except (ValueError, RecursionError):
                 return ToolCall(cid, INVALID_TOOL, {"raw": scrub_surrogates(arguments[:_RAW_CAP])})
     else:
         parsed = scrub_surrogates(arguments)
@@ -326,9 +328,10 @@ class BaseProvider:
                 # hidden reasoning is not in the text, so when it was seen assume the whole limit.
                 # Tool-call arguments are output too, and sizes use the same 3 bytes per token as
                 # the pre-call estimate, so a large tool call is never billed as almost free
-                generated = len(reply.text)
+                generated = len(reply.text.encode("utf-8", "replace"))
                 if reply.tool_calls:
-                    generated += len(json.dumps(list(reply.tool_calls), ensure_ascii=False, default=str))
+                    generated += len(json.dumps(list(reply.tool_calls), ensure_ascii=False,
+                                                default=str).encode("utf-8", "replace"))
                 out = max_tokens if reply.reasoning_seen else min(max_tokens, max(1, math.ceil(generated / 3)))
                 reply.usage = Usage(input_tokens=math.ceil(len(body) / 3), output_tokens=out)
                 purpose = f"{purpose}:estimated"

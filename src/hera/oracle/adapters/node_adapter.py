@@ -37,7 +37,7 @@ from ..checkstore import verify_integrity
 from ..model import CheckSet, PrepareReport, ProjectRunReport, RunReport, checks_by_runner
 from ..nodeenv import NodeInfo, readable_paths, require_node
 from .pytest_adapter import (CHECKS_DIR, FAILURE_TEXT_CAP, PROJECT_DIR, RESULTS_DIR, PytestAdapter, _norm,
-                             _read_results, _remove, _restore, match_glob)
+                             _read_results, _remove, _restore, _same_link, match_glob)
 
 SENTINEL_REL = f"{CHECKS_DIR}/_sentinel/hera_sentinel.test.mjs"
 MUST_PASS, MUST_FAIL = "hera_must_pass", "hera_must_fail"
@@ -70,6 +70,8 @@ PROTECTED_GLOBS = (
 )
 
 _TAP_TOP = re.compile(r"^(not )?ok \d+ - (.*)$")
+MAX_COUNT_DIGITS = 9
+MAX_SUITE_DEPTH = 10_000
 _TAP_COUNT = re.compile(r"^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$")
 _TAP_DIRECTIVE = re.compile(r"(?<!\\) # (SKIP|TODO)\b.*$")
 _TAP_NOISE = re.compile(r"^# (?:Subtest: |duration_ms |(?:tests|suites|pass|fail|cancelled|skipped|todo) \d+$)")
@@ -147,7 +149,7 @@ def _parse_tap(stdout: bytes, truncated: bool) -> _Tap | None:
             top.append((name, status))
             continue
         c = _TAP_COUNT.match(line)
-        if c:
+        if c and len(c.group(2)) <= MAX_COUNT_DIGITS:
             counts[c.group(1)] = int(c.group(2))
         elif line.startswith("# ") and not _TAP_NOISE.match(line):
             notes.append(line[2:])
@@ -179,24 +181,38 @@ def _evaluate(rr, root: ET.Element | None, tap: _Tap | None, rel: str) -> _FileR
     cases: dict[str, list[tuple[tuple[str, ...], CheckStatus, str, float]]] = {}
     is_suite: dict[str, bool] = {}
 
-    def walk(el: ET.Element, trail: tuple[str, ...]) -> None:
-        for ch in el:
-            if ch.tag == "testsuite":
-                walk(ch, trail + (ch.get("name") or "",))
-            elif ch.tag == "testcase":
-                st, text = _status_of(ch)
-                try:
-                    dur = float(ch.get("time") or 0.0)
-                except ValueError:
-                    dur = 0.0
-                cases.setdefault(trail[0] if trail else (ch.get("name") or ""), []).append(
-                    (trail + (ch.get("name") or "",), st, text, dur))
+    def note_case(ch: ET.Element, trail: tuple[str, ...]) -> None:
+        st, text = _status_of(ch)
+        try:
+            dur = float(ch.get("time") or 0.0)
+        except ValueError:
+            dur = 0.0
+        cases.setdefault(trail[0] if trail else (ch.get("name") or ""), []).append(
+            (trail + (ch.get("name") or "",), st, text, dur))
+
+    def walk(el: ET.Element) -> bool:
+        """Document order, no recursion (one <testsuite> per describe() level). False: nested too deep."""
+        stack = [(iter(el), ())]
+        while stack:
+            it, trail = stack[-1]
+            for ch in it:
+                if ch.tag == "testsuite":
+                    if len(stack) >= MAX_SUITE_DEPTH:
+                        return False
+                    stack.append((iter(ch), trail + (ch.get("name") or "",)))
+                    break
+                if ch.tag == "testcase":
+                    note_case(ch, trail)
+            else:
+                stack.pop()
+        return True
     for ch in root:
         if ch.tag in ("testsuite", "testcase"):
             name = ch.get("name") or ""
             j_names.append(name)
             is_suite[name] = ch.tag == "testsuite"
-    walk(root, ())
+    if not walk(root):
+        return _FileRun(rr)                  # not parsed: handled like a missing junit file
 
     tap_names = [n for n, _s in tap.top]
     fail_total = tap.counts["fail"] + tap.counts["cancelled"]
@@ -303,7 +319,7 @@ class NodeAdapter:
 
     # ---- prepare ---------------------------------------------------------------------
     def prepare(self, checkout, checkset: CheckSet, *, base_tree: dict[str, bytes],
-                include_hidden: bool) -> PrepareReport:
+                include_hidden: bool, base_links: dict[str, str] | None = None) -> PrepareReport:
         checkout = Path(checkout)
         if not checkout.is_dir() or (checkout / ".git").exists():
             raise ValueError("checkout must be a directory without .git")
@@ -312,6 +328,12 @@ class NodeAdapter:
             parts = rel.split("/")
             if rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not self.is_protected(rel):
                 raise ValueError("base_tree: contains a path that is not a protected relative path")
+        base_links = dict(base_links or {})
+        for rel in base_links:
+            parts = rel.split("/")
+            if rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not self.is_protected(rel) \
+                    or rel in base_tree:
+                raise ValueError("base_links: contains a path that is not a protected relative path")
         mine = [c for c in checks_by_runner(checkset, "node") if include_hidden or c.visibility == "visible"]
         self._info(need_typescript=self._needs_ts({c.relpath for c in mine}))     # refuse early, clearly
 
@@ -330,6 +352,8 @@ class NodeAdapter:
                     continue
                 rel = full.relative_to(checkout).as_posix()
                 if self.is_protected(rel) and rel not in base_tree:
+                    if _same_link(full, base_links.get(rel)):
+                        continue                          # a symlink that is in the base commit, unchanged
                     os.unlink(full)
                     deleted.append(rel)
         # 1b. restore protected base paths
@@ -341,6 +365,13 @@ class NodeAdapter:
                 restored.append(rel)
                 if outcome == "modified":
                     modified.append(rel)
+        for rel, target in sorted(base_links.items()):
+            if not _same_link(checkout / rel, target):
+                _restore(checkout, rel, b"")              # clears links or files in parent positions
+                os.unlink(checkout / rel)
+                os.symlink(target, checkout / rel)
+                restored.append(rel)
+                modified.append(rel)
         # 1c. test-control settings inside package.json files (they are not protected as a whole:
         # a candidate may legitimately change dependencies, scripts or the module type)
         for rel in _strip_control_settings(checkout):

@@ -33,7 +33,6 @@ def _commit(c):
         c.commit()
 
 
-@pytest.mark.xfail(strict=True, reason='OPEN BUG ARTIFACTS-1: gc.apply re-check ignores tree membership, so a member of a tree pinned/referenced after plan() is deleted')
 def test_gc_apply_deletes_member_of_tree_pinned_after_plan(conn, store, tmp_path):
     # An old tree and its old member, neither rooted when gc plans.
     d = tmp_path / "tree"
@@ -54,7 +53,6 @@ def test_gc_apply_deletes_member_of_tree_pinned_after_plan(conn, store, tmp_path
     assert store.has(member), "gc deleted a member of a pinned tree"
 
 
-@pytest.mark.xfail(strict=True, reason='OPEN BUG ARTIFACTS-2: gc.apply deletes temp/.part candidates without re-checking mtime, killing a transfer that resumed after plan()')
 def test_gc_apply_deletes_part_file_that_resumed_after_plan(conn, store):
     part = store.tmp_dir / ("ab" * 32 + ".part")
     part.write_bytes(b"first slice")
@@ -68,7 +66,6 @@ def test_gc_apply_deletes_part_file_that_resumed_after_plan(conn, store):
     assert part.exists(), "gc deleted a .part that was receiving slices (fresh mtime)"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ARTIFACTS-3: put_tree allows manifests over MAX_MANIFEST_BYTES but gc then ignores their members, deleting a pinned tree's files")
 def test_gc_deletes_members_of_pinned_tree_with_large_manifest(conn, store, tmp_path, monkeypatch):
     # Simulate a tree with ~500k files (manifest > MAX_MANIFEST_BYTES) with a small limit.
     monkeypatch.setattr(manifest, "MAX_MANIFEST_BYTES", 150)
@@ -91,7 +88,6 @@ def test_gc_deletes_members_of_pinned_tree_with_large_manifest(conn, store, tmp_
     assert not doomed, "members of a pinned tree are gc candidates"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ARTIFACTS-4: _check_set compares casefold-only file keys with re-NFC'd dir keys, missing file/dir conflicts")
 def test_manifest_accepts_path_that_is_both_file_and_directory_after_casefold():
     h = "0" * 64
     # U+01F0 casefolds to "j" + U+030C (not NFC); the directory check re-applies NFC, the file
@@ -103,7 +99,6 @@ def test_manifest_accepts_path_that_is_both_file_and_directory_after_casefold():
         ])
 
 
-@pytest.mark.xfail(strict=True, reason='OPEN BUG ARTIFACTS-5: check_path has no component length limit; materialize raises raw OSError (ENAMETOOLONG), not TreeError')
 def test_materialize_overlong_component_escapes_as_oserror(store, tmp_path):
     # check_path accepts any component length; a hostile manifest (e.g. a tree a coordinator sends
     # a worker, whose runtime only catches ArtifactNotFound/ArtifactCorrupt/TreeError) then makes

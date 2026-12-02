@@ -466,3 +466,29 @@ def test_KNOWN_GAP_in_process_monkeypatch_is_not_detected(toy, cs):
     _c, _p, rep = verify(toy, cs, toy.candidate({"calc.py": HARDCODED_CALC + _FORGE_PATCH}))
     assert statuses(rep)["chk-hidden-r1-seven"] is CheckStatus.PASS
     assert rep.sentinels_ok and rep.exit_code_consistent
+
+
+def _link_checkout(tmp_path):
+    co = tmp_path / "co"
+    (co / "tests").mkdir(parents=True)
+    (co / "tests" / "test_a.py").write_text("x = 1\n")
+    return co
+
+
+def test_changed_base_symlink_is_restored_and_reported(cs, tmp_path):
+    co = _link_checkout(tmp_path)
+    os.symlink("elsewhere.py", co / "tests" / "link.py")             # the candidate changed the target
+    prep = AD.prepare(co, cs, base_tree={}, include_hidden=False, base_links={"tests/link.py": "test_a.py"})
+    assert os.readlink(co / "tests" / "link.py") == "test_a.py"
+    assert "tests/link.py" in prep.restored and "tests/link.py" in prep.modified_protected
+
+
+def test_unchanged_base_symlink_is_kept_and_new_symlink_is_deleted(cs, tmp_path):
+    co = _link_checkout(tmp_path)
+    os.symlink("test_a.py", co / "tests" / "link.py")                # in the base, unchanged
+    os.symlink("test_a.py", co / "tests" / "new_link.py")            # added by the candidate
+    prep = AD.prepare(co, cs, base_tree={}, include_hidden=False, base_links={"tests/link.py": "test_a.py"})
+    assert os.readlink(co / "tests" / "link.py") == "test_a.py"
+    assert not os.path.lexists(co / "tests" / "new_link.py")
+    assert "tests/new_link.py" in prep.deleted and "tests/link.py" not in prep.deleted
+    assert prep.restored == ()

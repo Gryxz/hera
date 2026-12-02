@@ -4,7 +4,7 @@ import time
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def _guard_triggers(table: str, keys: tuple[tuple[str, ...], ...], what: str) -> str:
@@ -680,3 +680,108 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
             + _guard_triggers("experiment_events", (("seq",),), "append-only").replace(
                 "'experiment_events is append-only'", "'experiment events are append-only'")
             + "PRAGMA user_version=14;COMMIT;")
+    if version < 15:     # DACP milestone 1 (docs/dev-notes/DACP-MILESTONE-1.md section 6.2); written by hera.dacp.store.
+        # Every hash column names an indexed artifact. A job is immutable except its status and member lists;
+        # a round row is frozen once COMMITTED, ROLLED_BACK or ABANDONED; a checkpoint changes only by
+        # `verified` going 0 -> 1; the spot-check log is append-only; nothing is deleted. dacp_checkpoints.job_id
+        # has no foreign key: an imported chain is stored before the local job row exists.
+        _hex64 = "length({c}) = 64 AND {c} NOT GLOB '*[^0-9a-f]*'"
+        _wid = "length({c}) BETWEEN 1 AND 32 AND {c} NOT GLOB '*[^a-z0-9-]*'"
+        _ref = "REFERENCES artifacts(hash) ON DELETE RESTRICT"
+        _int = "typeof({c}) = 'integer' AND {c} >= 0"
+        _round_states = "'PLANNED','TRAINING','SCREENING','AGGREGATED','COMMITTED','ROLLED_BACK','ABANDONED'"
+        _slot_states = "'OPEN','LEASED','DELIVERED','SCREENED','ACCEPTED','REJECTED','DROPPED'"
+        _frozen = "'COMMITTED','ROLLED_BACK','ABANDONED'"
+        _same = lambda cols: " AND ".join(f"NEW.{c} IS OLD.{c}" for c in cols)  # noqa: E731
+        _ckpt_cols = ("checkpoint_hash", "job_id", "lineage", "round", "predecessor", "state_hash",
+                      "momentum_hash", "bundle_hash", "origin", "created_at")
+        _run_script(conn,
+            "BEGIN;CREATE TABLE IF NOT EXISTS dacp_jobs ("
+            "job_id TEXT PRIMARY KEY CHECK (length(job_id) = 36 AND job_id NOT GLOB '*[^0-9a-f-]*'), "
+            "manifest_hash TEXT NOT NULL CHECK (" + _hex64.format(c="manifest_hash") + ") " + _ref + ", "
+            "experiment_id TEXT NOT NULL REFERENCES experiments(id), "
+            "task_id TEXT NOT NULL CHECK (length(task_id) > 0), "
+            "spot_key TEXT NOT NULL CHECK (" + _hex64.format(c="spot_key") + "), "
+            "participants_json TEXT NOT NULL CHECK (json_valid(participants_json) "
+            "AND json_type(participants_json) = 'array'), "
+            "mirrors_json TEXT NOT NULL CHECK (json_valid(mirrors_json) AND json_type(mirrors_json) = 'array'), "
+            "status TEXT NOT NULL CHECK (status IN ('created','running','stalled','finished','stopped')), "
+            "created_at REAL NOT NULL);"
+            "CREATE TRIGGER IF NOT EXISTS dacp_jobs_identity_immutable BEFORE UPDATE OF job_id, manifest_hash, "
+            "experiment_id, task_id, spot_key, created_at ON dacp_jobs "
+            "BEGIN SELECT RAISE(ABORT, 'a dacp job changes only its status and member lists'); END;"
+            "CREATE TRIGGER IF NOT EXISTS dacp_jobs_no_delete BEFORE DELETE ON dacp_jobs "
+            "BEGIN SELECT RAISE(ABORT, 'dacp_jobs rows are never deleted'); END;"
+            "CREATE TRIGGER IF NOT EXISTS dacp_jobs_no_replace BEFORE INSERT ON dacp_jobs "
+            "WHEN EXISTS (SELECT 1 FROM dacp_jobs WHERE job_id = NEW.job_id) "
+            "BEGIN SELECT RAISE(ABORT, 'dacp_jobs rows are never replaced'); END;"
+            "CREATE TABLE IF NOT EXISTS dacp_rounds ("
+            "job_id TEXT NOT NULL REFERENCES dacp_jobs(job_id) ON DELETE RESTRICT, "
+            "lineage INTEGER NOT NULL CHECK (" + _int.format(c="lineage") + "), "
+            "round INTEGER NOT NULL CHECK (" + _int.format(c="round") + "), "
+            "state TEXT NOT NULL CHECK (state IN (" + _round_states + ")), "
+            "base_checkpoint TEXT NOT NULL CHECK (" + _hex64.format(c="base_checkpoint") + ") " + _ref + ", "
+            "started_at REAL, ended_at REAL, "
+            "eval1_report TEXT CHECK (eval1_report IS NULL OR (" + _hex64.format(c="eval1_report") + ")) " + _ref + ", "
+            "eval2_report TEXT CHECK (eval2_report IS NULL OR (" + _hex64.format(c="eval2_report") + ")) " + _ref + ", "
+            "reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (job_id, lineage, round));"
+            "CREATE TRIGGER IF NOT EXISTS dacp_rounds_terminal_frozen BEFORE UPDATE ON dacp_rounds "
+            "WHEN OLD.state IN (" + _frozen + ") "
+            "BEGIN SELECT RAISE(ABORT, 'a finished dacp round is frozen'); END;"
+            # INSERT OR REPLACE would delete the old row without firing the delete trigger
+            "CREATE TRIGGER IF NOT EXISTS dacp_rounds_terminal_not_replaced BEFORE INSERT ON dacp_rounds "
+            "WHEN EXISTS (SELECT 1 FROM dacp_rounds WHERE job_id = NEW.job_id AND lineage = NEW.lineage "
+            "AND round = NEW.round AND state IN (" + _frozen + ")) "
+            "BEGIN SELECT RAISE(ABORT, 'a finished dacp round is frozen'); END;"
+            "CREATE TRIGGER IF NOT EXISTS dacp_rounds_no_delete BEFORE DELETE ON dacp_rounds "
+            "BEGIN SELECT RAISE(ABORT, 'dacp_rounds rows are never deleted'); END;"
+            "CREATE TABLE IF NOT EXISTS dacp_slots ("
+            "job_id TEXT NOT NULL REFERENCES dacp_jobs(job_id) ON DELETE RESTRICT, "
+            "lineage INTEGER NOT NULL CHECK (" + _int.format(c="lineage") + "), "
+            "round INTEGER NOT NULL CHECK (" + _int.format(c="round") + "), "
+            "slot INTEGER NOT NULL CHECK (" + _int.format(c="slot") + "), "
+            "attempt INTEGER NOT NULL CHECK (" + _int.format(c="attempt") + "), "
+            "worker_id TEXT CHECK (worker_id IS NULL OR worker_id = 'local' OR (" + _wid.format(c="worker_id") + ")), "
+            "lease_job_id TEXT, "
+            "round_spec TEXT CHECK (round_spec IS NULL OR (" + _hex64.format(c="round_spec") + ")) " + _ref + ", "
+            "state TEXT NOT NULL CHECK (state IN (" + _slot_states + ")), "
+            "delta_hash TEXT CHECK (delta_hash IS NULL OR (" + _hex64.format(c="delta_hash") + ")) " + _ref + ", "
+            "receipt_hash TEXT CHECK (receipt_hash IS NULL OR (" + _hex64.format(c="receipt_hash") + ")) " + _ref + ", "
+            "delta_bytes INTEGER, norm_e6 INTEGER, cos_e6 INTEGER, probe_loss_e6 INTEGER, canary_loss_e6 INTEGER, "
+            "verdict TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', "
+            "would_reject INTEGER NOT NULL DEFAULT 0 CHECK (would_reject IN (0, 1)), "
+            "PRIMARY KEY (job_id, lineage, round, slot, attempt));"
+            "CREATE TRIGGER IF NOT EXISTS dacp_slots_no_delete BEFORE DELETE ON dacp_slots "
+            "BEGIN SELECT RAISE(ABORT, 'dacp_slots rows are never deleted'); END;"
+            "CREATE TABLE IF NOT EXISTS dacp_checkpoints ("
+            "checkpoint_hash TEXT PRIMARY KEY CHECK (" + _hex64.format(c="checkpoint_hash") + ") " + _ref + ", "
+            "job_id TEXT NOT NULL CHECK (length(job_id) = 36 AND job_id NOT GLOB '*[^0-9a-f-]*'), "
+            "lineage INTEGER NOT NULL CHECK (" + _int.format(c="lineage") + "), "
+            "round INTEGER NOT NULL CHECK (" + _int.format(c="round") + "), "
+            "predecessor TEXT CHECK (predecessor IS NULL OR (" + _hex64.format(c="predecessor") + ")) " + _ref + ", "
+            "state_hash TEXT NOT NULL CHECK (" + _hex64.format(c="state_hash") + ") " + _ref + ", "
+            "momentum_hash TEXT NOT NULL CHECK (" + _hex64.format(c="momentum_hash") + ") " + _ref + ", "
+            "bundle_hash TEXT CHECK (bundle_hash IS NULL OR (" + _hex64.format(c="bundle_hash") + ")) " + _ref + ", "
+            "verified INTEGER NOT NULL CHECK (verified IN (0, 1)), "
+            "origin TEXT NOT NULL CHECK (origin IN ('own','imported')), "
+            "created_at REAL NOT NULL, UNIQUE (job_id, lineage, round));"
+            "CREATE TRIGGER IF NOT EXISTS dacp_checkpoints_verify_only BEFORE UPDATE ON dacp_checkpoints "
+            "WHEN NOT (OLD.verified = 0 AND NEW.verified = 1 AND " + _same(_ckpt_cols) + ") "
+            "BEGIN SELECT RAISE(ABORT, 'a dacp checkpoint changes only by verified going 0 to 1'); END;"
+            "CREATE TRIGGER IF NOT EXISTS dacp_checkpoints_no_delete BEFORE DELETE ON dacp_checkpoints "
+            "BEGIN SELECT RAISE(ABORT, 'dacp_checkpoints rows are never deleted'); END;"
+            "CREATE TRIGGER IF NOT EXISTS dacp_checkpoints_no_replace BEFORE INSERT ON dacp_checkpoints "
+            "WHEN EXISTS (SELECT 1 FROM dacp_checkpoints WHERE checkpoint_hash = NEW.checkpoint_hash) "
+            "OR EXISTS (SELECT 1 FROM dacp_checkpoints WHERE job_id = NEW.job_id AND lineage = NEW.lineage "
+            "AND round = NEW.round) "
+            "BEGIN SELECT RAISE(ABORT, 'dacp_checkpoints rows are never replaced'); END;"
+            "CREATE TABLE IF NOT EXISTS dacp_spot_checks ("
+            "job_id TEXT NOT NULL REFERENCES dacp_jobs(job_id) ON DELETE RESTRICT, "
+            "lineage INTEGER NOT NULL CHECK (" + _int.format(c="lineage") + "), "
+            "round INTEGER NOT NULL CHECK (" + _int.format(c="round") + "), "
+            "slot INTEGER NOT NULL CHECK (" + _int.format(c="slot") + "), "
+            "evaluator_delta TEXT NOT NULL CHECK (" + _hex64.format(c="evaluator_delta") + ") " + _ref + ", "
+            "rel_l2_e6 INTEGER NOT NULL, verdict TEXT NOT NULL, "
+            "PRIMARY KEY (job_id, lineage, round));"
+            + _guard_triggers("dacp_spot_checks", (("job_id", "lineage", "round"),), "append-only")
+            + "PRAGMA user_version=15;COMMIT;")

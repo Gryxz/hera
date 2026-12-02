@@ -99,7 +99,7 @@ def test_v4_store_migrates_to_v5_and_gets_task_events(tmp_path):
     assert not raw.execute("SELECT name FROM sqlite_master WHERE name='task_events'").fetchall()
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION    # connect() migrates all the way up
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION    # connect() migrates all the way up
     assert [r[1] for r in c.execute("PRAGMA table_info(task_events)")] == [
         "task_id", "seq", "at", "kind", "detail_json"]
     assert c.execute("SELECT text FROM requirements WHERE id='t:R-1'").fetchone()[0] == "x"     # data kept
@@ -128,7 +128,7 @@ def test_v5_store_migrates_to_v6_and_gets_summaries_and_the_checkset_column(tmp_
     assert "summary_hash" not in [r[1] for r in raw.execute("PRAGMA table_info(checksets)")]
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert [r[1] for r in c.execute("PRAGMA table_info(summaries)")] == ["hash", "task_id", "summary_json", "created_at"]
     assert [r[1] for r in c.execute("PRAGMA table_info(summary_decisions)")] == [
         "id", "summary_hash", "decision", "decider", "note", "may_leave_machine", "decided_at"]
@@ -180,6 +180,13 @@ _V6_ROWS = {
     "summary_decisions": "INSERT INTO summary_decisions(summary_hash,decision,decider,may_leave_machine,decided_at)"
                          " VALUES('s','approved','human:a',0,1)",
 }
+
+
+# v15 objects (DACP); every v15 trigger lives on a v15 table, so dropping the tables drops them (children first)
+_DROP_V15 = ("DROP TABLE dacp_spot_checks; DROP TABLE dacp_slots; DROP TABLE dacp_rounds; "
+             "DROP TABLE dacp_checkpoints; DROP TABLE dacp_jobs; ")
+
+_V15_TABLES = {"dacp_jobs", "dacp_rounds", "dacp_slots", "dacp_checkpoints", "dacp_spot_checks"}
 
 
 # v12 objects (DHCA worker leases); every v12 trigger lives on a v12 table, so dropping the tables drops them
@@ -240,7 +247,7 @@ def test_v6_store_with_rows_everywhere_migrates_to_v7_intact(tmp_path):
     c = db.connect(p)
     # step back to a genuine v6 store: drop the v7 tables (their indexes and triggers go with them)
     # and the v8 objects (the mirror triggers live on labels, so they are dropped by name)
-    c.executescript(_DROP_V12 + _DROP_V11 + _DROP_V10 + _DROP_V9 + _DROP_V8 + "DROP TABLE teacher_reviews; DROP TABLE trajectories; PRAGMA user_version=6;")
+    c.executescript(_DROP_V15 + _DROP_V12 + _DROP_V11 + _DROP_V10 + _DROP_V9 + _DROP_V8 + "DROP TABLE teacher_reviews; DROP TABLE trajectories; PRAGMA user_version=6;")
     c.close()
     raw = sqlite3.connect(p)
     assert set(_V6_ROWS) == _tables(raw)                       # every v6 table gets a row
@@ -251,9 +258,9 @@ def test_v6_store_with_rows_everywhere_migrates_to_v7_intact(tmp_path):
     assert all(len(rows) == 1 for rows in before.values())
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {t: _dump(c, t) for t in _V6_ROWS} == before            # all old rows intact
-    assert _tables(c) == set(_V6_ROWS) | {"trajectories", "teacher_reviews"} | _V8_TABLES | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
+    assert _tables(c) == set(_V6_ROWS) | {"trajectories", "teacher_reviews"} | _V8_TABLES | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES | _V15_TABLES
     assert [r[1] for r in c.execute("PRAGMA table_info(trajectories)")] == [
         "id", "attempt_id", "task_id", "receipt_id", "repo_class", "steps_json", "steps_sha256", "created_at"]
     assert [r[1] for r in c.execute("PRAGMA table_info(teacher_reviews)")] == [
@@ -271,7 +278,7 @@ def test_fresh_store_is_created_at_v7(tmp_path):
     p = tmp_path / "fresh.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {"trajectories", "teacher_reviews"} <= _tables(raw)
     raw.close()
 
@@ -280,7 +287,7 @@ def test_v7_store_with_rows_everywhere_migrates_to_v8_intact(tmp_path):
     import sqlite3
     p = tmp_path / "v7.sqlite"
     c = db.connect(p)
-    c.executescript(_DROP_V12 + _DROP_V11 + _DROP_V10 + _DROP_V9 + _DROP_V8 + "PRAGMA user_version=7;")       # step back to a genuine v7 store
+    c.executescript(_DROP_V15 + _DROP_V12 + _DROP_V11 + _DROP_V10 + _DROP_V9 + _DROP_V8 + "PRAGMA user_version=7;")       # step back to a genuine v7 store
     c.close()
     raw = sqlite3.connect(p)
     assert set(_V7_ROWS) == _tables(raw)                       # every v7 table gets a row
@@ -292,9 +299,9 @@ def test_v7_store_with_rows_everywhere_migrates_to_v8_intact(tmp_path):
     assert all(len(rows) == 1 for rows in before.values())
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {t: _dump(c, t) for t in _V7_ROWS} == before            # all old rows intact
-    assert _tables(c) == set(_V7_ROWS) | _V8_TABLES | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
+    assert _tables(c) == set(_V7_ROWS) | _V8_TABLES | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES | _V15_TABLES
     assert [r[1] for r in c.execute("PRAGMA table_info(artifacts)")] == [
         "hash", "kind", "size", "created", "label", "origin", "scanned_at"]
     triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
@@ -311,7 +318,7 @@ def test_fresh_store_is_created_at_v8(tmp_path):
     p = tmp_path / "fresh8.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert _V8_TABLES <= _tables(raw)
     raw.close()
 
@@ -331,7 +338,7 @@ def test_v8_store_with_rows_everywhere_migrates_to_v9_intact(tmp_path):
     p = tmp_path / "v8.sqlite"
     c = db.connect(p)
     # step back to a genuine v8 store, without the v9 receipts column either
-    c.executescript(_DROP_V12 + _DROP_V11 + _DROP_V10 + _DROP_V9 + "ALTER TABLE receipts DROP COLUMN subject_hash; PRAGMA user_version=8;")
+    c.executescript(_DROP_V15 + _DROP_V12 + _DROP_V11 + _DROP_V10 + _DROP_V9 + "ALTER TABLE receipts DROP COLUMN subject_hash; PRAGMA user_version=8;")
     c.close()
     raw = sqlite3.connect(p)
     assert set(_V8_ROWS) == _tables(raw)                       # every v8 table gets a row
@@ -344,11 +351,11 @@ def test_v8_store_with_rows_everywhere_migrates_to_v9_intact(tmp_path):
     assert all(len(rows) == 1 for rows in before.values())
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     after = {t: sorted(tuple(r) for r in c.execute(f"SELECT {','.join(cols[t])} FROM {t}")) for t in _V8_ROWS}
     assert after == before                                         # all old rows intact
     assert c.execute("SELECT subject_hash FROM receipts").fetchone()[0] is None
-    assert _tables(c) == set(_V8_ROWS) | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
+    assert _tables(c) == set(_V8_ROWS) | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES | _V15_TABLES
     triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
     assert {"experiments_no_update", "experiments_no_delete", "experiments_promotable_has_heldout",
             "experiment_events_no_update", "experiment_events_no_delete",
@@ -365,7 +372,7 @@ def test_fresh_store_is_created_at_v9(tmp_path):
     p = tmp_path / "fresh9.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert _V9_TABLES <= _tables(raw)
     assert "subject_hash" in [r[1] for r in raw.execute("PRAGMA table_info(receipts)")]
     raw.close()
@@ -396,7 +403,7 @@ def test_v9_store_with_rows_everywhere_migrates_to_v10_intact(tmp_path):
     import sqlite3
     p = tmp_path / "v9.sqlite"
     c = db.connect(p)
-    c.executescript(_DROP_V12 + _DROP_V11 + _DROP_V10 + "PRAGMA user_version=9;")             # step back to a genuine v9 store
+    c.executescript(_DROP_V15 + _DROP_V12 + _DROP_V11 + _DROP_V10 + "PRAGMA user_version=9;")             # step back to a genuine v9 store
     c.close()
     raw = sqlite3.connect(p)
     raw.execute("PRAGMA foreign_keys=ON")
@@ -410,9 +417,9 @@ def test_v9_store_with_rows_everywhere_migrates_to_v10_intact(tmp_path):
     assert all(before[t] for t in tables)                             # every v9 table has a row
     raw.close()
     c = db.connect(p)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert {t: _dump(c, t) for t in tables} == before                 # all old rows unchanged
-    assert _tables(c) == set(_V8_ROWS) | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES
+    assert _tables(c) == set(_V8_ROWS) | _V9_TABLES | _V10_TABLES | _V11_TABLES | _V12_TABLES | _V15_TABLES
     assert all(c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0 for t in _V10_TABLES)
     triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
     assert {f"{t}_{g}" for t in _V10_TABLES for g in ("no_update", "no_delete", "no_replace")} <= triggers
@@ -429,7 +436,7 @@ def test_fresh_store_is_created_at_v10(tmp_path):
     p = tmp_path / "fresh10.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert _V10_TABLES <= _tables(raw)
     raw.close()
 
@@ -440,7 +447,7 @@ def test_a_store_newer_than_v10_is_refused(tmp_path):
     p = tmp_path / "v11.sqlite"
     db.connect(p).close()
     raw = sqlite3.connect(p)
-    raw.execute("PRAGMA user_version=15")
+    raw.execute("PRAGMA user_version=16")
     raw.close()
-    with pytest.raises(RuntimeError, match="schema 15"):
+    with pytest.raises(RuntimeError, match="schema 16"):
         db.connect(p)

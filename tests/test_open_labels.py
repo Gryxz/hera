@@ -11,8 +11,6 @@ def _write(tmp_path, text):
     return p
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-1: a duplicate [[repo]] id silently "
-                   "overrides an earlier stricter class (sensitive -> public)")
 def test_duplicate_repo_id_does_not_downgrade_class(tmp_path):
     repo = tmp_path / "r"
     repo.mkdir()
@@ -25,8 +23,6 @@ def test_duplicate_repo_id_does_not_downgrade_class(tmp_path):
     assert pol.repo_class("r") is RepoClass.SENSITIVE
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-2: a relative repo path in policy.toml "
-                   "is resolved against the process cwd, so the classified folder moves with cwd")
 def test_relative_repo_path_does_not_depend_on_cwd(tmp_path, monkeypatch):
     policy_dir = tmp_path / "policy"
     policy_dir.mkdir()
@@ -43,8 +39,6 @@ def test_relative_repo_path_does_not_depend_on_cwd(tmp_path, monkeypatch):
     assert pol.repo_for_path(elsewhere / "code" / "f.py") is None
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG LABELS-4: translog.verify crashes with TypeError "
-                   "on a tampered row holding a BLOB instead of reporting the chain broken")
 def test_verify_reports_blob_tamper_instead_of_crashing(conn):
     translog.append(conn, destination="d", purpose="p", decision="sent", payload=b"x", at=1.0)
     for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' "

@@ -139,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--since", help="only attempts started on or after this date (YYYY-MM-DD, local time)")
     rp.add_argument("--task", help="only this task")
     rp.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
+    rp.add_argument("--html", metavar="PATH",
+                    help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
+                         "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path")
+    rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
     pr = sub.add_parser("providers", help="list configured model providers or test one")
     psub = pr.add_subparsers(dest="pcmd", required=True)
     psub.add_parser("list", help="name, kind, tier, host and whether the key variable is set")
@@ -178,6 +182,10 @@ def main(argv: list[str] | None = None) -> int:
     _jobs_parser(sub)
     _sim_parser(sub)
     _model_parser(sub)
+    from .ui import watch as ui_watch
+    ui_watch.add_parser(sub)
+    from . import bench as bench_mod
+    bench_mod.add_parser(sub)
     from . import setup_wizard
     setup_wizard.add_parser(sub)
     a = ap.parse_args(argv)
@@ -186,6 +194,10 @@ def main(argv: list[str] | None = None) -> int:
         return doctor.run(as_json=a.json, report=a.report)
     if a.cmd == "setup":
         return setup_wizard.run(a)
+    if a.cmd == "watch":
+        return ui_watch.run(a)
+    if a.cmd == "bench":
+        return bench_mod.main(a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
             or (a.cmd == "checks" and not a.skip_validation)) and compat.is_native_windows():
         print(f"error: SandboxUnavailable: {compat.WSL2_MESSAGE}", file=sys.stderr)    # before any model call
@@ -243,15 +255,13 @@ def main(argv: list[str] | None = None) -> int:
         if not paths.db_path().exists():
             print("not initialised; run `hera init`", file=sys.stderr)
             return 1
+        from .ui import views
         conn = db.connect(paths.db_path())
-        calls, usd = conn.execute("SELECT COUNT(*), COALESCE(SUM(usd),0) FROM model_calls").fetchone()
-        sent = conn.execute("SELECT COUNT(*) FROM transmissions WHERE decision='sent'").fetchone()[0]
-        blocked = conn.execute("SELECT COUNT(*) FROM transmissions WHERE decision='blocked'").fetchone()[0]
-        ok, bad = translog.verify(conn)
-        print(f"model calls: {calls}  spend: ${usd:.4f}")
-        print(f"transmissions: {sent} sent, {blocked} blocked")
-        print("transmission log chain: " + ("intact" if ok else f"BROKEN at seq {bad}"))
-        return 0 if ok else 2
+        ov = views.overview(conn)
+        print(f"model calls: {ov.model_calls}  spend: ${ov.spend_usd:.4f}")
+        print(f"transmissions: {ov.sent} sent, {ov.blocked} blocked")
+        print("transmission log chain: " + ("intact" if ov.chain_ok else f"BROKEN at seq {ov.chain_bad_seq}"))
+        return 0 if ov.chain_ok else 2
     return 1
 
 
@@ -296,7 +306,11 @@ def _providers(a) -> int:
     conn = db.connect(paths.db_path())
     host = None
     try:
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         labels = LabelStore(conn)
         gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
                           blocking=BLOCKING)
@@ -421,7 +435,11 @@ def _probe(a) -> int:
     conn = db.connect(paths.db_path())
     host = None
     try:
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         labels = LabelStore(conn)
         gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
                           blocking=BLOCKING)
@@ -649,7 +667,8 @@ def _checks_freeze(a) -> int:
                 def factory():
                     co = repo.verification_checkout(repo.base_commit)
                     checkouts.append(co)
-                    return co, repo.read_tree(repo.base_commit, adapter.is_protected)
+                    return (co, repo.read_tree(repo.base_commit, adapter.is_protected),
+                            repo.read_links(repo.base_commit, adapter.is_protected))
                 report = validate_on_base(adapter, factory, draft, runs=3, allow_unsandboxed=a.allow_unsandboxed)
                 for v in report.checks:
                     print(f"check {v.check_id}: {v.health.value} ({v.rule}: {v.reason})")
@@ -1188,15 +1207,56 @@ def _dispute_resolve(a) -> int:
     return 0
 
 
+def _report_html(a) -> int:
+    import os
+    import time
+    from pathlib import Path
+    from .ui import html as ui_html
+    from .ui import readonly
+    target = Path(a.html)
+    if target.name == a.html:                     # a bare file name: under <HERA_HOME>/reports/
+        target = paths.hera_home() / "reports" / a.html
+        target.parent.mkdir(parents=True, exist_ok=True)
+    elif not target.parent.is_dir():
+        print(f"error: the folder {target.parent} does not exist", file=sys.stderr)
+        return 2
+    if target.exists() and not a.force:
+        print(f"error: {target} exists; give --force to overwrite it", file=sys.stderr)
+        return 2
+    try:
+        conn = readonly.open_readonly()
+    except FileNotFoundError:
+        print("not initialised; run `hera init`", file=sys.stderr)
+        return 2
+    except readonly.SchemaMismatch as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        data = ui_html.collect_all(conn)
+    finally:
+        conn.close()
+    doc = ui_html.render(data, generated_at=time.time())
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(doc.encode("utf-8"))
+    if os.name == "posix":
+        os.chmod(target, 0o600)                   # an overwritten file keeps its old mode otherwise
+    print(target.resolve())
+    return 0
+
+
 def _report(a) -> int:
     import json
     import time
     from . import report
+    if a.html:
+        return _report_html(a)
     since = None
     if a.since:
         try:
             since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
-        except ValueError:
+        except (ValueError, OverflowError):
             print("error: --since must be a date like 2026-11-01", file=sys.stderr)
             return 2
     conn = _open_db()
@@ -1310,18 +1370,20 @@ def _task_judge(a) -> int:
 
 
 def _task_status(a) -> int:
-    from .agent.orchestrator import load_events
+    import json
+    from .ui import views
     conn = _open_db()
     if conn is None:
         return 2
     try:
-        row = conn.execute("SELECT status FROM tasks WHERE id=?", (a.id,)).fetchone()
-        events = load_events(conn, a.id)
+        tv = views.task_events(conn, a.id, limit=None)
+        events = [{"seq": e.seq, "at": e.at, "kind": e.kind, "detail": json.loads(e.detail_json or "{}")}
+                  for e in tv.events]
         summary_line = _task_summary_line(conn, a.id)
         health_line = _task_health_line(conn, a.id)
     finally:
         conn.close()
-    if row is None and not events:
+    if tv.status is None and not events:
         print(f"error: no such task: {a.id}", file=sys.stderr)
         return 2
     print(summary_line)
@@ -1329,7 +1391,7 @@ def _task_status(a) -> int:
         print(health_line)
     for ev in events:
         print(f"[{ev['seq']}] {format_event(ev)}")
-    print(f"status: {row['status'] if row else 'unknown'}")
+    print(f"status: {tv.status if tv.status is not None else 'unknown'}")
     return 0
 
 
@@ -1573,13 +1635,21 @@ def _artifact(a) -> int:
                 print(f"{h} {state}")
             return 1 if bad else 0
         if a.acmd == "gc":
-            p = agc.plan(conn, store)
+            try:
+                p = agc.plan(conn, store)
+            except agc.GcError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
             verb = "removing" if a.apply else "would remove"
             for c in p.candidates:
                 print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
             print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
             if a.apply:
-                removed, skipped = agc.apply(conn, p)
+                try:
+                    removed, skipped = agc.apply(conn, p)
+                except agc.GcError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
                 for c, why in skipped:
                     print(f"skipped {c.ident}: {why}")
                 print(f"removed {len(removed)}, skipped {len(skipped)}")
@@ -1899,15 +1969,10 @@ def _exp(a) -> int:
                     print(f"{mark} #{d['id']} {d['action']} {d['experiment_id']} previous={d['previous_id'] or '-'} "
                           f"by {d['actor']} overridden={d['overridden']}")
                 return 0
-            sql, args = "SELECT id, kind, target, created FROM experiments", ()
-            if a.kind is not None:
-                sql, args = sql + " WHERE kind=?", (a.kind,)
-            incumbents = {r[0] for r in conn.execute(
-                "SELECT d.experiment_id FROM decisions d WHERE d.id = (SELECT MAX(id) FROM decisions "
-                "WHERE target = d.target)")}
-            for r in conn.execute(sql + " ORDER BY created DESC, id", args).fetchall():
-                print(f"{'*' if r[0] in incumbents else ' '} {r[0]} {r[1]} {r[2] or '-'} "
-                      f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(r[3]))} {_exp_status(xstore, conn, r[0])}")
+            from .ui import views
+            for r in views.experiments(conn, kind=a.kind):
+                print(f"{'*' if r.incumbent else ' '} {r.id} {r.kind} {r.target or '-'} "
+                      f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(r.created))} {r.status}")
             return 0
         if a.ecmd == "show":
             row = xstore.get(conn, a.id)
@@ -2173,7 +2238,14 @@ def _tool(a) -> int:
     try:
         if a.tlcmd == "import":
             try:
-                h = tps.import_pack(conn, P.load_pack(a.file))
+                pack = P.load_pack(a.file)
+                if pack.command is not None:
+                    from .toolpacks.runtime import readable_path_problem
+                    for n, rp in enumerate(pack.command.readable_paths):
+                        why = readable_path_problem(rp)
+                        if why is not None:
+                            raise ValueError(f"command.readable_paths[{n}]: {why}")
+                h = tps.import_pack(conn, pack)
                 print(f"hash: {h}")
                 print(_tool_screen(conn, tps, P, h))
             except (ValueError, OSError, tps.PackCorrupt) as exc:
@@ -2197,6 +2269,13 @@ def _tool(a) -> int:
             if a.tlcmd == "approve":
                 if a.leave not in ("yes", "no"):
                     raise ValueError("--may-leave-machine: say yes or no (there is no default)")
+                from .toolpacks.runtime import readable_path_problem
+                stored_pack = tps.get_pack(conn, h)
+                if stored_pack.command is not None:
+                    for n, rp in enumerate(stored_pack.command.readable_paths):
+                        why = readable_path_problem(rp)
+                        if why is not None:
+                            raise ValueError(f"command.readable_paths[{n}]: {why}")
                 tps.decide(conn, h, P.APPROVED, by, may_leave_machine=a.leave == "yes")
             else:
                 if not a.note:
@@ -2216,7 +2295,7 @@ def _tool(a) -> int:
 # labels and enabled flag are trust fields, set by a person here and never taken from a probe reply.
 _WORKER_ID_RE = r"[a-z0-9-]{1,32}"
 _WORKER_LABELS = ("public", "personal", "proprietary")
-_FP_SHOWN = 12               # characters of a fingerprint ever printed
+_FP_SHOWN = 12               # characters of a fingerprint ever printed (ui/views.py shows the same)
 _WORKER_SEAMS: dict = {}     # tests only: Gateway(resolver=..., worker_connector=...) for `worker probe`
 
 
@@ -2341,11 +2420,10 @@ def _worker_add(a) -> int:
 
 
 def _worker_rows(conn) -> list[dict]:
-    from .dhca import scheduler
-    busy = scheduler.in_flight_counts(conn)
-    return [{"worker_id": c.worker_id, "url": c.endpoint_url, "fingerprint_prefix": c.cert_fingerprint[:_FP_SHOWN],
-             "labels": list(c.allowed_labels), "enabled": c.enabled, "jobs_running": busy.get(c.worker_id, 0)}
-            for c in scheduler.load_worker_configs(conn)]
+    from .ui import views
+    return [{"worker_id": w.worker_id, "url": w.url, "fingerprint_prefix": w.fingerprint_prefix,
+             "labels": list(w.labels), "enabled": w.enabled, "jobs_running": w.jobs_running}
+            for w in views.workers(conn)]
 
 
 def _worker_list(a) -> int:
@@ -2604,7 +2682,11 @@ def _pair(a) -> int:
         label = Label(PAIR_ID_PREFIX + digest, RepoClass.PUBLIC, digest, (), (PAIR_ORIGIN,))
         store = LabelStore(conn)
         store.put(label)
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         dest = Destination(wid, line.url, worker=WorkerEndpoint(fingerprint=line.fingerprint, client_cert=cert,
                                                                client_key=key, timeout_s=a.timeout))
         gateway = Gateway(conn, store, GrantStore(conn), {wid: dest}, scanners=default_scanners(policy),
@@ -2656,19 +2738,16 @@ def _jobs_parser(sub) -> None:
 
 def _jobs(a) -> int:
     import json
-    if a.limit < 1:
-        print("error: --limit must be at least 1", file=sys.stderr)
+    if not 1 <= a.limit <= 100_000:
+        print("error: --limit must be between 1 and 100000", file=sys.stderr)
         return 2
+    import dataclasses
+    from .ui import views
     conn = _open_db()
     if conn is None:
         return 1
     try:
-        q = "SELECT job_id, task_id, worker_id, state, attempt_no, epoch, granted_at FROM job_leases"
-        args: tuple = ()
-        if a.task:
-            q, args = q + " WHERE task_id=?", (a.task,)
-        rows = [dict(zip(("job_id", "task_id", "worker_id", "state", "attempt", "epoch", "granted_at"), r))
-                for r in conn.execute(q + " ORDER BY granted_at DESC, job_id LIMIT ?", (*args, a.limit))]
+        rows = [dataclasses.asdict(j) for j in views.jobs(conn, a.task, a.limit)]
     finally:
         conn.close()
     if a.json:

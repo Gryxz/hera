@@ -27,7 +27,7 @@ _FORMATS: tuple[tuple[str, re.Pattern], ...] = tuple((n, re.compile(p)) for n, p
 ))
 
 _ASSIGN = re.compile(
-    r"""(?i)(?:password|passwd|secret|token|api[_-]?key)[\w-]*["']?\s*[:=]\s*["']?([^\s"']{8,})""")
+    r"""(?i)(?<![\w-])(?=[\w-]*?(?:password|passwd|secret|token|api[_-]?key))[\w-]++["']?\s*[:=]\s*["']?([^\s"']{8,})""")
 _PLACEHOLDER_PREFIXES = ("your_", "your-", "xxx", "<", "${", "{{", "changeme", "example")
 _ACCESSORS = ("self.", "os.environ", "process.env", "os.getenv", "getenv", "config.", "settings.")
 _DOTTED_IDENT = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+$")
@@ -40,9 +40,7 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 ENTROPY_MIN_BITS = 4.0
 
 _B64_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
-_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
 _UESC = re.compile(r"\\u([0-9A-Fa-f]{4})")
-_XESC = re.compile(r"\\x([0-9A-Fa-f]{2})")
 
 
 def shannon_entropy(s: str) -> float:
@@ -91,22 +89,36 @@ def _base64_decoded(text: str) -> list[str]:
     out = []
     for m in _B64_TOKEN.finditer(text):
         tok = m.group(0)
-        if len(tok) % 4:
+        body = tok.rstrip("=")
+        if len(body) % 4 == 1:                 # never valid base64
             continue
+        tok = body + "=" * (-len(body) % 4)    # put the padding back
         try:
             raw = (base64.urlsafe_b64decode(tok) if ("-" in tok or "_" in tok)
                    else base64.b64decode(tok, validate=True))
         except (binascii.Error, ValueError):
             continue
         if _printable_ratio(raw) >= 0.8:
-            out.append(raw.decode("ascii", errors="replace"))
+            out.append(raw.decode("utf-8", errors="replace"))
     return out
 
 
+_PCT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_XESC_RUN = re.compile(r"(?:\\x[0-9A-Fa-f]{2})+")
+
+
+def _bytes_text(raw: bytes) -> str:
+    """UTF-8 when the bytes are UTF-8, else one character per byte (what was done before)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
 def _unescaped(text: str) -> str:
-    text = _PCT.sub(lambda m: chr(int(m.group(1), 16)), text)
+    text = _PCT_RUN.sub(lambda m: _bytes_text(bytes.fromhex(m.group(0).replace("%", ""))), text)
     text = _UESC.sub(lambda m: chr(int(m.group(1), 16)), text)
-    return _XESC.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return _XESC_RUN.sub(lambda m: _bytes_text(bytes.fromhex(m.group(0).replace("\\x", ""))), text)
 
 
 def scan_secrets(data: bytes) -> list[str]:

@@ -15,7 +15,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping
 
-WORKLOADS = ("command", "chat", "score", "embed")
+WORKLOADS = ("command", "chat", "score", "embed", "train")
+TRAIN_ENTRIES = ("train", "eval", "preflight", "tokenize")     # DACP milestone 1: what a `train` job runs
+TRAIN_BACKENDS = ("mlx", "torch", "fake")
 SPEC_VERSION, MAX_SPEC_BYTES, DETERMINISM = 2, 65_536, ("exact", "seeded", "nondeterministic")
 REFUSALS = ("bad_spec", "unknown_workload", "no_adapter", "not_permitted", "model_unavailable",
             "requirement_unmet", "unhealthy", "not_supported", "unlabelled_input", "input_missing",
@@ -34,7 +36,8 @@ _REQUIRES = {"adapter": str, "runtime": str, "accel": str, "min_mem_bytes": int,
 _LIMITS = {"command": {"wall_s", "cpu_s", "memory_mb", "max_output_bytes"},
            "chat": {"max_tokens", "wall_s", "max_output_bytes"},
            "score": set(),
-           "embed": {"wall_s", "max_output_bytes"}}
+           "embed": {"wall_s", "max_output_bytes"},
+           "train": {"wall_s", "max_output_bytes"}}
 _ROLES = ("system", "user", "assistant")
 _INT_MAX = 2 ** 63 - 1
 
@@ -190,6 +193,17 @@ def _check_params(workload: str, params: dict, inputs: list, determinism: str) -
     elif workload == "embed":
         if params:
             raise _bad("params: embed takes none")
+    elif workload == "train":
+        if set(params) != {"entry", "backend"}:
+            raise _bad("params: train takes exactly entry and backend")
+        if params["entry"] not in TRAIN_ENTRIES or not isinstance(params["entry"], str):
+            raise _bad("params.entry must be one of " + "|".join(TRAIN_ENTRIES))
+        if params["backend"] not in TRAIN_BACKENDS or not isinstance(params["backend"], str):
+            raise _bad("params.backend must be one of " + "|".join(TRAIN_BACKENDS))
+        if len(inputs) != 1:
+            raise _bad("train takes exactly one input (the input tree)")
+        if determinism != "nondeterministic":
+            raise _bad("train must be nondeterministic")
     if determinism == "seeded" and "seed" not in params:
         raise _bad("seeded needs params.seed")
 
@@ -216,6 +230,9 @@ def _validate(obj) -> None:
     if workload == "command":
         if model_ref is not None:
             raise _bad("command takes model_ref null")
+    elif workload == "train" and not (isinstance(model_ref, str) and model_ref.startswith("sha256:")
+                                      and _HEX64.fullmatch(model_ref[7:])):
+        raise _bad("train needs model_ref sha256:<64 hex>")
     elif not isinstance(model_ref, str) or not (
             (model_ref.startswith("sha256:") and _HEX64.fullmatch(model_ref[7:]))
             or (model_ref.startswith("provider:") and len(model_ref) > 9
@@ -243,10 +260,19 @@ def _validate(obj) -> None:
         _require_int(limits, key, "limits", lo=1)
     if workload == "chat" and "max_tokens" not in limits:
         raise _bad("chat needs limits.max_tokens")
+    if workload == "train" and "wall_s" not in limits:
+        raise _bad("train needs limits.wall_s")
     params = obj["params"]
     if not isinstance(params, dict):
         raise _bad("params must be an object")
     _check_params(workload, params, inputs, determinism)
+
+
+def train_spec(*, base_model: str, tree: str, entry: str, backend: str, wall_s: int) -> JobSpec:
+    """A DACP `train` job: `base_model` is the model tree's 64-hex hash, `tree` the one input tree's hash."""
+    return JobSpec(workload="train", model_ref="sha256:" + base_model, inputs=(tree,),
+                   params={"entry": entry, "backend": backend}, requires={}, limits={"wall_s": wall_s},
+                   determinism="nondeterministic")
 
 
 def _dumps(obj) -> bytes:
@@ -449,7 +475,7 @@ def cached_or_run(cache: ResultCache, cls: str, spec_hash: str, fp: str | None, 
     return output, False
 
 
-__all__ = ["WORKLOADS", "SPEC_VERSION", "MAX_SPEC_BYTES", "DETERMINISM", "REFUSALS", "SCORE_ABSTAIN",
+__all__ = ["WORKLOADS", "TRAIN_ENTRIES", "TRAIN_BACKENDS", "train_spec", "SPEC_VERSION", "MAX_SPEC_BYTES", "DETERMINISM", "REFUSALS", "SCORE_ABSTAIN",
            "CLASSES", "DEFAULT_MAX_OUTPUT_BYTES", "InferenceRefused", "JobSpec", "encode_job_spec",
            "parse_job_spec", "job_spec_hash", "label_parents", "provider_fingerprint", "InferResult",
            "ScoreResult", "ResultCache", "cached_or_run"]

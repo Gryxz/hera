@@ -7,7 +7,7 @@ from typing import Mapping, Sequence
 from ..privacy.labels import LabelStore, label_builtin, label_bytes
 from ..privacy.policy import Policy
 from ..providers.base import Message
-from .tools import is_node_adapter
+from .tools import _shown_name, is_node_adapter
 
 SYSTEM_TEXT = """You are the implementer in a verified coding workflow. You work in your own copy of a repository through tools, and your work is judged by checks you cannot fully see.
 
@@ -81,7 +81,7 @@ def initial_messages(*, task_objective: str, requirements: Sequence,
     parts = ["## Objective", task_objective.strip(), "", "## Requirements"]
     parts += _requirement_lines(requirements) or ["(none listed)"]
     files = sorted(repo_file_list)
-    parts += ["", f"## Repository files ({len(files)})"] + files[:_FILES_MAX]
+    parts += ["", f"## Repository files ({len(files)})"] + [_shown_name(f) for f in files[:_FILES_MAX]]
     if len(files) > _FILES_MAX:
         parts.append(f"[{len(files) - _FILES_MAX} more files not listed; use list_files]")
     parts += ["", "## Visible check files"]
@@ -89,7 +89,7 @@ def initial_messages(*, task_objective: str, requirements: Sequence,
         parts.append("(none)")
     for name in sorted(visible_check_files):
         text = visible_check_files[name].decode("utf-8", "replace")
-        parts += [f"### {name}", text.rstrip("\n"), ""]
+        parts += [f"### {_shown_name(name)}", text.rstrip("\n"), ""]
     for heading, text in extra_sections:
         parts += ["", f"## {heading}", text.strip()]
     user = "\n".join(parts).encode("utf-8")

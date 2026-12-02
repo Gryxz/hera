@@ -113,6 +113,9 @@ DEFAULT_VERSIONS = S.Versions(schema_version=1, protocol_version=P.PROTOCOL_VERS
 COORDINATOR_CERT = "coordinator.crt"
 COORDINATOR_KEY = "coordinator.key"
 RECORD_CAP_BYTES = 64 * 1024
+MAX_RESULT_OBJECT_BYTES = 512 * 2 ** 20      # one output object; equals sandbox.Limits.max_file_mb's default
+MAX_RESULT_TOTAL_BYTES = 2 * 2 ** 30         # everything one result may make this computer download
+MAX_TREE_MANIFEST_BYTES = 64 << 20           # same number as artifacts.manifest.MAX_MANIFEST_BYTES
 FIRST_POLL_MS = 250                         # first poll after an accepted offer; doubles up to the interval
 RECORD_KEYS = frozenset({"exit", "stderr", "stdout", "timed_out", "tree", "truncated"})
 _ORIGIN = "local:dispatch"
@@ -247,6 +250,8 @@ class Job:
     task_id: str
     spec_hash: str
     uploads: tuple[str, ...] = ()
+    pin_worker: str = ""                  # the one worker this job may go to ("" = any); never "local"
+    expect_sizes: tuple[int, ...] = ()    # `train`: sizes of outputs beyond the first three; -N = up to N
 
     def __post_init__(self) -> None:
         P.UUID.check(self.job_id, "job_id")
@@ -254,6 +259,14 @@ class Job:
             raise ValueError("task_id must be a short non-empty string")
         check_id(self.spec_hash)
         object.__setattr__(self, "uploads", tuple(check_id(h) for h in self.uploads))
+        if self.pin_worker:
+            P.WORKER_ID.check(self.pin_worker, "pin_worker")
+            if self.pin_worker == LOCAL:
+                raise ValueError("a job cannot be pinned to the coordinator")
+        sizes = tuple(self.expect_sizes)
+        if any(type(n) is not int or n == 0 for n in sizes):
+            raise ValueError("expect_sizes: non-zero integers only")
+        object.__setattr__(self, "expect_sizes", sizes)
 
 
 @dataclass(frozen=True)
@@ -292,6 +305,7 @@ class _Run:
     last_reason: str = ""
     accepted_record: str | None = None
     censored: set = field(default_factory=set)    # epochs never counted against the worker
+    pick_wait_ms: int = 0                         # set by `_pick` when it wants a look-again pause
 
 
 class _Lost(Exception):
@@ -302,6 +316,23 @@ class _Lost(Exception):
 
 class _Refused(Exception):
     """The gateway or a privacy rule refused the request: nothing was sent."""
+
+
+def _sizes_expected(sizes: Sequence[int], expect: Sequence[int]) -> bool:
+    """Can every size be matched to a distinct entry of `expect`? A positive entry is an exact size, a
+    `-N` entry means any size up to N. Exact entries are used first."""
+    if len(sizes) > len(expect):
+        return False
+    exact = list(n for n in expect if n > 0)
+    rest = []
+    for z in sizes:
+        if z in exact:
+            exact.remove(z)
+        else:
+            rest.append(z)
+    caps = sorted((-n for n in expect if n < 0), reverse=True)
+    rest.sort(reverse=True)
+    return len(rest) <= len(caps) and all(z <= cap for z, cap in zip(rest, caps))
 
 
 def _file_identity(st: os.stat_result) -> str:
@@ -345,6 +376,14 @@ def parse_record(data: bytes) -> dict:
 
 
 # ================================================================ the driver
+
+def _reply_epoch(reply, lease) -> int:
+    """The worker answers `unknown_job` with epoch 0 (it knows no epoch for the job). That reply answers
+    the request just sent for `lease.epoch` on the pinned connection, so it is about the current epoch."""
+    if reply.status == "unknown_job" and reply.epoch == 0:
+        return lease.epoch
+    return reply.epoch
+
 
 class Dispatcher:
     """Runs jobs on workers through `gateway`, recording leases and results in `conn`.
@@ -470,12 +509,24 @@ class Dispatcher:
     def run_job(self, job: Job) -> JobOutcome:
         """Run `job` to a terminal outcome (or BLOCKED). Re-entrant across restarts: an existing lease
         row for `job.job_id` is reloaded and continued."""
+        run = self.start(job)
+        while True:
+            res = self.advance(run)
+            if isinstance(res, JobOutcome):
+                return res
+            self.sleep(res / 1000)
+
+    def start(self, job: Job) -> _Run:
+        """Everything `run_job` does before its loop: read the spec, reload a lease row, and return the
+        run state to pass to `advance`."""
         try:
             spec = parse_job_spec(self.artifacts.get(job.spec_hash))
         except InferenceRefused as e:
             raise DispatchError(f"bad job spec: {e}") from None
-        if spec.workload != "command" or not spec.inputs:
-            raise DispatchError("only command jobs with an input tree are dispatched")
+        if spec.workload not in ("command", "train") or not spec.inputs:
+            raise DispatchError("only command and train jobs with an input tree are dispatched")
+        if spec.workload == "train" and not job.pin_worker:
+            raise DispatchError("a train job must be pinned to a worker")
         labels = tuple(sorted({index.label_of(self.conn, h).value for h in (job.spec_hash, *job.uploads)}))
         run = _Run(job, spec, label_parents(spec, job.spec_hash), labels, Lease(job.job_id))
         if (self._staging_path(job.job_id) / ADOPTING).exists():
@@ -487,6 +538,12 @@ class Dispatcher:
             if back.state not in TERMINAL:
                 run.censored.add(back.epoch)              # this coordinator was down during the lease
                 self._feed(run, Event(Ev.RESTART, self.clock_ms()))
+        return run
+
+    def advance(self, run: _Run) -> JobOutcome | int:
+        """Do all the work that is due now. Returns a `JobOutcome` when the job is terminal or BLOCKED,
+        else the milliseconds the caller may wait before calling again. Never sleeps."""
+        job = run.job
         while True:
             L = run.lease
             if L.state in TERMINAL:
@@ -502,8 +559,9 @@ class Dispatcher:
                 if picked is None:
                     return JobOutcome(job.job_id, "BLOCKED", None, L.epoch,
                                       reason=run.blocked_reason or "no worker took the job")
-                if picked is not False:
-                    self._feed(run, picked)
+                if picked is False:
+                    return run.pick_wait_ms
+                self._feed(run, picked)
                 continue
             if L.worker_id == LOCAL and L.state is State.RUNNING and run.local_result is None:
                 self._feed(run, self._run_local(run))
@@ -518,7 +576,12 @@ class Dispatcher:
             self._feed(run, Event(Ev.TICK, now))
             if run.lease.state is not before.state:
                 continue
-            self.sleep(self._wait_ms(run, now) / 1000)
+            return self._wait_ms(run, now)
+
+    def censor(self, run: _Run) -> None:
+        """End a held lease as BUDGET_CENSORED and release the worker (rule 7): the round driver calls
+        this when a round deadline passes."""
+        self._feed(run, Event(Ev.BUDGET, self.clock_ms()))
 
     # ---------------------------------------------------------------- the machine
     @staticmethod
@@ -671,11 +734,14 @@ class Dispatcher:
             configs.append(S.WorkerConfig(LOCAL, "", "", S.LABELS, True))
             records[LOCAL] = self._local_record()
         req = S.JobRequirements(job_id=run.job.job_id, labels=run.labels)
-        snap = S.build_snapshot(req, configs, records, S.in_flight_counts(self.conn), self.versions)
+        snap = S.build_snapshot(req, configs, records, S.in_flight_counts(self.conn, now=self.wall()), self.versions)
         assignment = S.assign(snap)
         run.snapshot_hash = S.record_snapshot(self.conn, snap, self.wall())
         ranked = assignment.ranked
         run.order = tuple(w for w in ranked if w != LOCAL) + ((LOCAL,) if LOCAL in ranked else ())
+        pin = run.job.pin_worker
+        if pin:                                           # a pinned job has one candidate, never local
+            run.order = (pin,) if pin in ranked else ()
         run.blocked_reason = assignment.blocked_reason
         run.tried = set()
 
@@ -694,6 +760,8 @@ class Dispatcher:
         if run.order is None:
             self._snapshot(run)
             if not run.order:
+                if run.job.pin_worker:
+                    run.blocked_reason = f"pinned worker {run.job.pin_worker} is not eligible"
                 return None
         for wid in run.order:
             if wid in run.tried or wid in run.excluded:
@@ -710,12 +778,15 @@ class Dispatcher:
             run.local_result = None
             nonce = _draw(self.nonce, self.gateway.scanners, self.gateway.blocking)
             return Event(Ev.PICK, now, worker_id=wid, lease_nonce=nonce)
+        if run.job.pin_worker:                            # never wait for, or move away from, the pinned worker
+            run.blocked_reason = run.blocked_reason or f"pinned worker {run.job.pin_worker} did not take the job"
+            return None
         run.rounds += 1
         if run.rounds >= self.max_rounds or all(w in run.excluded for w in run.order):
             run.blocked_reason = run.blocked_reason or "every candidate declined the job"
             return None
         run.order = None                                  # look again after a poll interval
-        self.sleep(self.cfg.poll_interval_ms / 1000)
+        run.pick_wait_ms = self.cfg.poll_interval_ms
         return False
 
     # ---------------------------------------------------------------- requests through the gateway
@@ -802,7 +873,7 @@ class Dispatcher:
             return
         if reply.status == "failed":
             run.last_reason = reply.reason
-        self._feed(run, Event(Ev.POLL_REPLY, self.clock_ms(), status=reply.status, epoch=reply.epoch),
+        self._feed(run, Event(Ev.POLL_REPLY, self.clock_ms(), status=reply.status, epoch=_reply_epoch(reply, L)),
                    polled=True)
 
     def _release(self, run: _Run, lease: Lease) -> None:
@@ -835,7 +906,10 @@ class Dispatcher:
             self._feed(run, Event(Ev.TRANSPORT_ERROR, self.clock_ms(), epoch=L.epoch,
                                   may_have_arrived=getattr(e, "may_have_arrived", False)))
             return
-        self._feed(run, Event(Ev.RESULT_REPLY, self.clock_ms(), status=reply.status, epoch=reply.epoch))
+        if reply.job_id != L.job_id:
+            run.next_fetch_ms = self.clock_ms() + run.poll_gap_ms
+            return
+        self._feed(run, Event(Ev.RESULT_REPLY, self.clock_ms(), status=reply.status, epoch=_reply_epoch(reply, L)))
         if run.lease.state is not State.COLLECTING:
             return
         if reply.status != "ok":
@@ -868,6 +942,16 @@ class Dispatcher:
         for o in reply.outputs:
             if sizes.setdefault(o.hash, o.size) != o.size:
                 return "mismatch"
+        if reply.outputs[0].size > RECORD_CAP_BYTES:          # the output record: capped before any download
+            return "mismatch"
+        if any(o.size < 0 or o.size > MAX_RESULT_OBJECT_BYTES for o in reply.outputs) \
+                or sum(sizes.values()) > MAX_RESULT_TOTAL_BYTES:
+            return "mismatch"
+        if run.spec.workload == "train" and (len(reply.outputs) < 3 or not _sizes_expected(
+                [o.size for o in reply.outputs[3:]], run.job.expect_sizes)):
+            # a train result always lists record, stdout, stderr first (equal hashes are listed twice), so
+            # the outputs after them are sized before any download and can never start one place early
+            return "mismatch"
         allowed = self._allowed(wid, reported=[reply])
         tree = reply.output_manifest_hash
         if tree not in sizes:                             # the record's tree is fetched and verified too
@@ -884,9 +968,11 @@ class Dispatcher:
                 except _Refused:
                     run.censored.add(L.epoch)
                     return "mismatch"
-                if size is None:
+                if size is None or size > MAX_TREE_MANIFEST_BYTES:
                     return "mismatch"
                 sizes[tree] = size
+                if sum(sizes.values()) > MAX_RESULT_TOTAL_BYTES:
+                    return "mismatch"
         staging = self._staging(L.job_id)
         for h, size in sizes.items():
             if self.artifacts.has(h):
@@ -1093,11 +1179,12 @@ def run_visible_checks(dispatcher: Dispatcher, repo, checkset, commit: str, *, r
     conn, store, gw = dispatcher.conn, dispatcher.artifacts, dispatcher.gateway
     adapter = get_adapter(checkset.adapter)
     base_tree = repo.read_tree(repo.base_commit, adapter.is_protected)
+    base_links = repo.read_links(repo.base_commit, adapter.is_protected)
     out: list[WorkerCheck] = []
     co = repo.verification_checkout(commit)
     tmp = Path(tempfile.mkdtemp(prefix="hera-dispatch-"))
     try:
-        adapter.prepare(co, checkset, base_tree=base_tree, include_hidden=False)
+        adapter.prepare(co, checkset, base_tree=base_tree, include_hidden=False, base_links=base_links)
         real = os.path.realpath(co)
         empty = tmp / "no-files"
         empty.mkdir()

@@ -98,7 +98,7 @@ V10_TABLES = ("tool_packs", "tool_pack_decisions", "attempt_tools", "tool_uses")
 
 
 def test_fresh_store_is_v10_with_the_four_tables_and_their_guards(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
     assert [r[1] for r in c.execute("PRAGMA table_info(tool_packs)")] == [
         "hash", "name", "kind", "host", "imported_at"]
     assert [r[1] for r in c.execute("PRAGMA table_info(tool_pack_decisions)")] == [

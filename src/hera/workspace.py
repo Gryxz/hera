@@ -504,6 +504,36 @@ class TaskRepo:
             pos = nl + 1 + size + 1
         return result
 
+    def blob_sizes(self, commit: str, select=None) -> dict[str, int]:
+        """Map path -> size in bytes for the regular files of ``commit``'s tree (no content is read)."""
+        commit = self._require_commit(commit)
+        out = self._g(["ls-tree", "-r", "-l", "-z", "--full-tree", commit]).stdout
+        sizes: dict[str, int] = {}
+        for rec in out.split(b"\0"):
+            if not rec:
+                continue
+            meta, _, rel = rec.partition(b"\t")
+            mode, _typ, _sha, size = meta.decode().split()
+            path = os.fsdecode(rel)
+            if mode in ("100644", "100755") and (select is None or select(path)):
+                sizes[path] = int(size)
+        return sizes
+
+    def read_links(self, commit: str, select=None) -> dict[str, str]:
+        """Map path -> link target for the symlinks (mode 120000) of ``commit``'s tree."""
+        commit = self._require_commit(commit)
+        out = self._g(["ls-tree", "-r", "-z", "--full-tree", commit]).stdout
+        result: dict[str, str] = {}
+        for rec in out.split(b"\0"):
+            if not rec:
+                continue
+            meta, _, rel = rec.partition(b"\t")
+            mode, _typ, sha = meta.decode().split(" ")
+            path = os.fsdecode(rel)
+            if mode == "120000" and (select is None or select(path)):
+                result[path] = os.fsdecode(self._g(["cat-file", "blob", sha]).stdout)
+        return result
+
     def list_files(self, commit: str) -> list[str]:
         """Sorted paths of every file in ``commit``'s tree (plumbing only)."""
         commit = self._require_commit(commit)

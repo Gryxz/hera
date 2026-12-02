@@ -229,19 +229,30 @@ def _ancestors(paths: Sequence[str]) -> list[str]:
 
 
 # ---- Linux: bubblewrap ------------------------------------------------------------------
+# Opt-in GPU access (DACP ticket T14a): one mode, set only by hera.dacp callers from their own config.
+GPU_MODES = (None, "wsl-cuda")
+
+
 def _bwrap_command(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Sequence[str],
-                   deny_read: Sequence[str], argv: Sequence[str]) -> list[str]:
+                   deny_read: Sequence[str], argv: Sequence[str], gpu: str | None = None) -> list[str]:
+    if gpu not in (None, "wsl-cuda"):
+        raise ValueError("unknown gpu mode")
     cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session"]
     system = [d for d in ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
               if os.path.exists(d)]
     for d in system:
         cmd += ["--ro-bind", d, d]
+    if gpu == "wsl-cuda":
+        cmd += ["--ro-bind-try", "/usr/lib/wsl", "/usr/lib/wsl"]
     for f in ("alternatives", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "localtime",
               "passwd", "group"):
         p = os.path.join("/etc", f)
         if os.path.exists(p):
             cmd += ["--ro-bind", p, p]
-    cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    cmd += ["--proc", "/proc", "--dev", "/dev"]
+    if gpu == "wsl-cuda":
+        cmd += ["--dev-bind-try", "/dev/dxg", "/dev/dxg"]
+    cmd += ["--tmpfs", "/tmp"]
     home = _home()
     if home and home not in ("/", "/tmp"):
         cmd += ["--tmpfs", home]
@@ -282,6 +293,21 @@ def _count_user_procs() -> int | None:
         return len(r.stdout.split()) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+_RLIM_MAX = 2 ** 63 - 1
+
+
+def _check_rlimits(limits: Limits) -> None:
+    """In the parent, before fork: a limit setrlimit cannot take is a caller mistake (ValueError)."""
+    if int(limits.cpu_s) + 1 > _RLIM_MAX or int(limits.cpu_s) < 0:
+        raise ValueError("limit cpu_s is out of range")
+    for name, value in (("max_file_mb", limits.max_file_mb), ("memory_mb", limits.memory_mb)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0 \
+                or value * 1024 * 1024 > _RLIM_MAX:
+            raise ValueError(f"limit {name} is out of range")
 
 
 def _make_preexec(limits: Limits):
@@ -499,7 +525,7 @@ def _run_job_hooks() -> None:
 def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Sequence = (),
         writable: Sequence = (), env: Mapping[str, str] | None = None,
         mechanism: str | None = None, allow_unsandboxed: bool = False,
-        deny_read: Sequence = (), stdin_data: bytes | None = None) -> RunResult:
+        deny_read: Sequence = (), stdin_data: bytes | None = None, gpu: str | None = None) -> RunResult:
     """Run ``argv`` in ``cwd`` under the chosen mechanism.
 
     ``cwd`` is the only writable project location (plus a private temp dir exported as
@@ -512,6 +538,9 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
 
     ``stdin_data`` (bytes) is written to the child's standard input, which is then closed;
     by default the child's stdin is /dev/null.
+
+    ``gpu`` is None or "wsl-cuda" (bwrap only; ignored with mechanism "none"): two extra binds and
+    LD_LIBRARY_PATH, see docs/SANDBOX.md.
     """
     if mechanism is None:
         mechanism = detect_mechanism()
@@ -526,6 +555,10 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
         raise SandboxUnavailable("bwrap is not available on this system")
     if resource is None:
         raise SandboxUnavailable("resource limits are not available on this platform")
+    if gpu not in GPU_MODES:
+        raise ValueError("unknown gpu mode")
+    if gpu == "wsl-cuda" and mechanism == "sandbox-exec":
+        raise ValueError("gpu mode wsl-cuda needs bwrap")
     argv = [str(a) for a in argv]
     if not argv or argv[0].startswith("-"):
         raise ValueError("argv must start with a program name")
@@ -554,11 +587,14 @@ def run(argv: Sequence[str], *, cwd, limits: Limits = Limits(), read_only: Seque
                                  marks=marks)
             cmd = [_SANDBOX_EXEC, "-p", prof, *argv]
         elif mechanism == "bwrap":
+            if gpu == "wsl-cuda":
+                child_env.setdefault("LD_LIBRARY_PATH", "/usr/lib/wsl/lib")
             cmd = _bwrap_command(cwd=cwd_p, tmp=tmp, read_only=ro, writable=wr, deny_read=deny,
-                                 argv=argv)
+                                 argv=argv, gpu=gpu)
             cmd[0] = shutil.which("bwrap") or "bwrap"
         else:
             cmd = argv
+        _check_rlimits(limits)
         preexec = _make_preexec(limits)
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, cwd=cwd_p, env=child_env, stdin=(subprocess.DEVNULL if stdin_data is None else subprocess.PIPE),

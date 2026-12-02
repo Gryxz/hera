@@ -212,6 +212,8 @@ def parse_summary(data: bytes) -> RequirementsSummary:
         raw = tomllib.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
         raise ValueError("file: not valid UTF-8") from None
+    except RecursionError:
+        raise ValueError("file: not valid TOML") from None
     except tomllib.TOMLDecodeError as e:
         where = re.search(r"\(at line \d+, column \d+\)", str(e))
         raise ValueError("file: not valid TOML" + (" " + where.group(0) if where else "")) from None
