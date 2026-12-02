@@ -177,7 +177,7 @@ def checkpoints(conn: sqlite3.Connection, job_id: str) -> list[dict]:
 
 
 def insert_spot_check(conn: sqlite3.Connection, job_id: str, lineage: int, round_no: int, slot: int,
-                      evaluator_delta: str, rel_l2_e6: int, verdict: str) -> None:
+                      evaluator_delta: str | None, rel_l2_e6: int | None, verdict: str) -> None:
     conn.execute("INSERT INTO dacp_spot_checks(job_id,lineage,round,slot,evaluator_delta,rel_l2_e6,verdict) "
                  "VALUES(?,?,?,?,?,?,?)", (job_id, lineage, round_no, slot, evaluator_delta, rel_l2_e6, verdict))
 

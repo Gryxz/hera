@@ -38,7 +38,7 @@ def row(c, h):
 
 # -- schema ----------------------------------------------------------------------------------------
 def test_fresh_db_is_v8_with_tables_and_triggers(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 16 == db.SCHEMA_VERSION
     assert [r[1] for r in c.execute("PRAGMA table_info(artifacts)")] == [
         "hash", "kind", "size", "created", "label", "origin", "scanned_at"]
     assert [r[1] for r in c.execute("PRAGMA table_info(artifact_pins)")] == [
@@ -71,7 +71,7 @@ def test_v7_db_with_rows_migrates_to_v8_intact(tmp_path):
     before = {t: sorted(tuple(r) for r in raw.execute(f"SELECT * FROM {t}")) for t in tables}
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == db.SCHEMA_VERSION
     assert {t: sorted(tuple(r) for r in conn.execute(f"SELECT * FROM {t}")) for t in tables} == before
     assert conn.execute("SELECT count(*) FROM artifacts").fetchone()[0] == 0
     assert "scanned_at" in [r[1] for r in conn.execute("PRAGMA table_info(artifacts)")]
@@ -87,7 +87,7 @@ def test_v6_db_migrates_through_v7_to_v8(tmp_path):
                        "DROP TABLE teacher_reviews; DROP TABLE trajectories; PRAGMA user_version=6;")
     conn.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == db.SCHEMA_VERSION
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"trajectories", "teacher_reviews", "artifacts", "artifact_pins"} <= names
     conn.close()

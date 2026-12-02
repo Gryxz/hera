@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import tempfile
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
@@ -255,6 +256,10 @@ class RoundDriver:
                 return h, len(positions)
         raise labels.Unsendable(digest)
 
+    def _slot_files(self, round_spec_hash: str, spec: records.RoundSpec) -> dict[str, str]:
+        return {"job.json": self.job_hash, "round.json": round_spec_hash, "state.hdt": spec.state,
+                "a.hdt": self.manifest.a_file, "shard.tok": spec.shard}
+
     def build_slot(self, round_no: int, slot: rounds.Slot, attempt: int,
                    head: records.CheckpointManifest, head_hash: str) -> tuple[Job, str, str]:
         m = self.manifest
@@ -277,8 +282,7 @@ class RoundDriver:
         for _ in range(64):
             spec_hash, spec = labels.put_record(self.conn, self.store, self.gateway, spec, kind="config",
                                                 parents=parents, start_salt=start_salt)
-            files = {"job.json": self.job_hash, "round.json": spec_hash, "state.hdt": head.state,
-                     "a.hdt": m.a_file, "shard.tok": shard}
+            files = self._slot_files(spec_hash, spec)
             try:
                 tree_hash = self._tree(files)
             except labels.Unsendable as exc:
@@ -478,6 +482,42 @@ class RoundDriver:
                 self.conn, task_id=self.task_id, job_id=slot.lease_job_id, epoch=lease["epoch"],
                 worker_id=slot.worker_id, attempt=lease["attempt_no"], outcome=reliability.FAULT, at=self.wall())
 
+    def _saved_slot_tree(self, round_spec_hash: str) -> str:
+        """Find the original input tree in the local store using the persisted round spec."""
+        spec = records.decode(self.store.get(round_spec_hash), kind="dacp/round")
+        entries = []
+        for path, h in self._slot_files(round_spec_hash, spec).items():
+            row = index.get(self.conn, h)
+            if row is None:
+                raise localrun.LocalRunError("a stored input file is unindexed")
+            entries.append({"path": path, "sha256": h, "size": row["size"]})
+        tree = trees.encode_manifest(entries)
+        tree_hash = hashlib.sha256(tree).hexdigest()
+        if self.store.get(tree_hash) != tree:
+            raise localrun.LocalRunError("the stored input tree does not match its round")
+        return tree_hash
+
+    def _measure_spot(self, *, slot: int, lineage: int, round_no: int, round_spec_hash: str, state_hash: str,
+                      worker_delta: tensorfile.Tensors, layout, local_cfg: localrun.LocalConfig,
+                      work_root: str) -> tuple[verify.Verdict, str, tensorfile.Tensors] | None:
+        try:
+            tree_hash = self._saved_slot_tree(round_spec_hash)
+            raw = localrun.recompute_slot(self.conn, self.store, self.gateway, tree_hash, local_cfg,
+                                          work_root=work_root)
+            evaluator_delta, _ = tensorfile.decode(raw)
+            if tensorfile.layout(raw) != layout or not all(math.isfinite(x) for x in tensorfile.flat(evaluator_delta)):
+                raise localrun.LocalRunError("local recomputation did not produce a usable delta")
+        except (ArtifactCorrupt, KeyError, OSError, ValueError):
+            dstore.insert_spot_check(self.conn, self.job_id, lineage, round_no, slot, None, None, "unavailable")
+            return None
+        evaluator_hash = labels.record_public(
+            self.conn, self.store, raw, kind="checkpoint",
+            parents=[index.label_id(round_spec_hash), index.label_id(state_hash)])
+        verdict, rel_l2_e6 = verify.spot_verdict(worker_delta, evaluator_delta, self.manifest)
+        dstore.insert_spot_check(self.conn, self.job_id, lineage, round_no, slot, evaluator_hash, rel_l2_e6,
+                                 "ok" if verdict.ok else verdict.reason)
+        return verdict, evaluator_hash, evaluator_delta
+
     def _wire_bytes(self) -> int:
         sent = self.conn.execute(
             "SELECT COALESCE(SUM(bytes),0) FROM transmissions WHERE task_id=? AND decision='sent'",
@@ -535,6 +575,7 @@ class RoundDriver:
         expected_size = tensorfile.expected_size(layout, 0)
         deliveries = {}
         delta_hashes = {}
+        round_specs = {}
         for slot in round_.slots:
             if slot.state is not rounds.SlotState.DELIVERED:
                 continue
@@ -544,6 +585,7 @@ class RoundDriver:
             delivery = self._screen_delivery(slot, row, no, head_hash, head.state, layout, expected_size)
             deliveries[slot.slot] = delivery
             delta_hashes[slot.slot] = row["delta_hash"]
+            round_specs[slot.slot] = row["round_spec"]
             lease = delivery.lease
             at = self.wall()
             finished = lease["accepted_at"] if lease is not None else at
@@ -581,6 +623,32 @@ class RoundDriver:
             if not verdict.ok and m.enforce:
                 self._fault(slot, deliveries[slot.slot].lease)
 
+        replacement = {}
+        eligible = rounds.accepted(round_)
+        if m.spot_num > 0 and eligible:
+            spot_key = dstore.get_job(conn, self.job_id)["spot_key"]
+            drawn = seeds.spot_draw(bytes.fromhex(spot_key), self.job_id, no, eligible, m.spot_num, m.spot_den)
+            if drawn is not None:
+                measure = self._measure_spot(slot=drawn, lineage=lineage, round_no=no,
+                                             round_spec_hash=round_specs[drawn], state_hash=head.state,
+                                             worker_delta=deliveries[drawn].delta, layout=layout,
+                                             local_cfg=local_cfg, work_root=work_root)
+                if measure is not None:
+                    spot_verdict, evaluator_hash, evaluator_delta = measure
+                    old_slot = round_.slots[drawn]
+                    feed(rounds.REv.SPOT, slot=drawn, status="ok" if spot_verdict.ok else "reject",
+                         reason=spot_verdict.reason)
+                    if not spot_verdict.ok and m.enforce:
+                        self._fault(old_slot, deliveries[drawn].lease)
+                        rejected = replace(old_slot, state=rounds.SlotState.REJECTED, reason="spot")
+                        dstore.upsert_slot(conn, self.job_id, lineage, no, rejected, verdict="reject")
+                        dstore.upsert_slot(conn, self.job_id, lineage, no, round_.slots[drawn],
+                                           round_spec=round_specs[drawn], delta_hash=evaluator_hash, verdict="ok")
+                        replacement[drawn] = evaluator_delta
+                        delta_hashes[drawn] = evaluator_hash
+                    elif not spot_verdict.ok:
+                        dstore.upsert_slot(conn, self.job_id, lineage, no, round_.slots[drawn], would_reject=True)
+
         feed(rounds.REv.EVAL1_DONE)
         wire_bytes = self._wire_bytes()
         if round_.state is rounds.RoundState.ABANDONED:
@@ -600,6 +668,8 @@ class RoundDriver:
                     else tensorfile.decode(self.store.get(head.momentum))[0])
         accepted = rounds.accepted(round_)
         deltas = {n: deliveries[n].delta for n in accepted}
+        for n in rounds.replaced(round_):
+            deltas[n] = replacement[n]
         new_state, new_velocity, info = aggregate.aggregate_round(theta, velocity, deltas, m)
         for n, cos in zip(accepted, info["cos_e6"], strict=True):
             dstore.upsert_slot(conn, self.job_id, lineage, no, round_.slots[n], cos_e6=cos)
@@ -629,7 +699,8 @@ class RoundDriver:
                 rejected_slots=[s.slot for s in round_.slots if s.state is rounds.SlotState.REJECTED],
                 eval_report_hash=eval2, probe_loss_e6=new_score.probe_loss_e6,
                 heldout=(new_score.heldout_correct, new_score.heldout_n) if measure_heldout else None,
-                steps_total=head.steps_total + sum(deliveries[n].steps_done for n in deltas),
+                steps_total=head.steps_total + sum(m.steps_h if n in replacement else deliveries[n].steps_done
+                                                   for n in deltas),
                 wire_bytes_total=wire_bytes, lineage=lineage, coordinator_id=m.coordinator_id,
                 momentum_reset=reset, at=self.wall(), delta_hashes={n: delta_hashes[n] for n in deltas})
             checkpoints.move_head_pin(conn, self.job_id, checkpoint_hash, at=self.wall())
