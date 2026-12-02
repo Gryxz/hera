@@ -88,7 +88,6 @@ def test_gc_deletes_members_of_pinned_tree_with_large_manifest(conn, store, tmp_
     assert not doomed, "members of a pinned tree are gc candidates"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ARTIFACTS-4: _check_set compares casefold-only file keys with re-NFC'd dir keys, missing file/dir conflicts")
 def test_manifest_accepts_path_that_is_both_file_and_directory_after_casefold():
     h = "0" * 64
     # U+01F0 casefolds to "j" + U+030C (not NFC); the directory check re-applies NFC, the file
