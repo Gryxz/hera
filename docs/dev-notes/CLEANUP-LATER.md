@@ -1,0 +1,19 @@
+# HERA: later (not now)
+
+## Rust? No.
+HERA's time goes to model inference, sandboxed test runs, git and SQLite. Python is not the bottleneck,
+so Rust would add a build toolchain and a second language for almost no speed. Revisit only if profiling a
+real run shows one of these as a hot spot:
+- the privacy scanners (regex plus Unicode normalisation on every outgoing payload);
+- translog.verify, which rehashes the whole chain on every `hera status` (fix: checkpoint the verified head
+  instead of rewriting it in Rust);
+- the sandbox escapee sweep (one pass over every pid per run).
+
+## Cleanup worth doing
+- Test layout: fold tests/test_session{a,b,c}_*.py, test_final_review_*.py, test_cheap_*.py and
+  test_sweep_*.py into the module test files they belong to (named after the code, not the session).
+- cli.py (~2800 lines): split into a cli/ package (run, checks, pair, status, setup).
+- doctor.py (~1000 lines): one module per check group.
+- One shared "case-insensitive same path" helper (workspace, checkstore and toolpacks each have their own).
+- Remove dead flags and comments that cite "bug NN" numbers that only make sense with the local change log.
+- Run ruff and vulture once, and fix what they find.

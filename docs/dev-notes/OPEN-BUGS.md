@@ -50,8 +50,7 @@ Delete the test for anything that isn't real, then fix the rest. The highest-sev
 
 SANDBOX-1's test only runs with `HERA_TEST_REAL_KEYCHAIN=1` set, because it reads the real login keychain.
 
-Workflow script, to re-run with the same args:
-`~/.claude/projects/-Users-isaiahrazon/633afb9c-9f2f-4f3e-b20f-647ac0c5c8a2/workflows/scripts/hera-open-bug-hunt-wf_b7b81b23-d3e.js` (local machine only).
+The workflow script that found these is local to the original machine and isn't in the repo.
 
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
