@@ -30,3 +30,8 @@ def test_handle_surrogate_returns_400():
     status, _ = _forwarder().handle(raw)
     assert status == 400
 
+
+
+def test_is_number_is_false_for_an_int_too_large_for_a_float():
+    assert serve._is_number(10 ** 400) is False
+    assert serve._is_number(1) is True
