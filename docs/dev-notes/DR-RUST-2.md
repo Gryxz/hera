@@ -538,7 +538,7 @@ Blocked on hardware and on R6. Not to be started in this session.
 ## 10. Owner decisions still needed
 
 1. ~~Isa's countersignature on this record.~~ Decided 2026-12-02: Isa approves; A1 confirmed.
-2. When `HERA_GATEWAY` changes from `auto` to `rust` by default, which makes the Rust toolchain or a prebuilt
+2. Decided 2026-12-02 (D-DEFAULT): the default flips to `rust` after R7 passes on both members' machines. Original text: when `HERA_GATEWAY` changes from `auto` to `rust` by default, which makes the Rust toolchain or a prebuilt
    binary a requirement for every member. Proposed: after R7 has passed on both members' machines.
 3. Prebuilt binaries: who signs and notarises the macOS build, and where releases are hosted. Until decided,
    members build from source.
