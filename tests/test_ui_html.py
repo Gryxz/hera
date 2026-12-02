@@ -1,0 +1,159 @@
+"""UX-T04: the static HTML report (invented data; hostile strings must come out escaped)."""
+import os
+import re
+import sqlite3
+import sys
+
+import pytest
+
+from hera import cli, paths
+from hera.ui import html as H
+from hera.ui import readonly, views
+from ui_fixtures import build
+
+HOSTILE_TASK = "<script>alert(1)</script>"
+HOSTILE_URL = 'https://" onmouseover="x'
+FORBIDDEN = ("<script", "javascript:", "onerror", "onload", "http://", "https://")
+CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+
+
+def sample(**over):
+    v = dict(
+        overview=views.Overview(3, 1.5, 2, 1, True, None),
+        task=views.TaskView(HOSTILE_TASK, "passed", (views.TaskEvent(1, 1.0, "<b>kind</b>", "{}"),)),
+        jobs=(views.JobLease("job-1", HOSTILE_TASK, "pc-1", "OFFERED", 1, 1, 6.0),),
+        workers=(views.WorkerRow("pc-1", HOSTILE_URL, "ab" * 6, ("public",), True, 1),),
+        dacp_jobs=(), dacp_rounds=(),
+        experiments=(views.ExperimentRow("exp-1", "group", "<i>t</i>:x", 1.0, True, "created"),))
+    v.update(over)
+    return v
+
+
+def test_hostile_strings_are_escaped():
+    doc = H.render(sample(), generated_at=1_700_000_000.0)
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in doc
+    assert "&quot; onmouseover=&quot;x" in doc and '" onmouseover="' not in doc
+    assert "&lt;b&gt;kind&lt;/b&gt;" in doc and "<b>" not in doc and "<i>" not in doc
+    low = doc.lower()
+    for bad in FORBIDDEN:
+        assert bad not in low, bad
+
+
+def test_control_characters_become_question_marks():
+    doc = H.render(sample(task=views.TaskView("t\x1b[31m\n", None, ())), generated_at=0.0)
+    assert "\x1b" not in doc and "t?[31m?" in doc
+
+
+def test_document_has_csp_and_no_external_reference():
+    doc = H.render(sample(), generated_at=1_700_000_000.0)
+    assert doc.startswith("<!doctype html>") and '<meta charset="utf-8">' in doc and CSP in doc
+    assert doc.count("<style>") == 1
+    low = doc.lower()
+    for bad in ("<script", "<link", "<img", "<iframe", "<object", "<embed", "src=", "url(", "@import"):
+        assert bad not in low, bad
+    for href in re.findall(r'href="([^"]*)"', doc):
+        assert href.startswith("#"), href
+
+
+def test_svg_contains_only_digits_in_points():
+    svg = H.svg_line([(0, 5), (1, -3), (2, 1_000_000)])
+    pts = re.search(r'points="([^"]*)"', svg).group(1)
+    assert re.fullmatch(r"\d+,\d+( \d+,\d+)*", pts)
+    assert svg.startswith("<svg") and "<script" not in svg
+    for xy in pts.split():
+        x, y = map(int, xy.split(","))
+        assert 0 <= x <= 600 and 0 <= y <= 160
+    assert 'points=""' in H.svg_line([])
+    assert re.fullmatch(r"\d+,\d+", re.search(r'points="([^"]*)"', H.svg_line([(4, 4)])).group(1))
+    with pytest.raises(TypeError):
+        H.svg_line([(1, "<x>")])
+    with pytest.raises(TypeError):
+        H.svg_line([(1.5, 2)])
+
+
+def test_dacp_chart_is_drawn_per_job():
+    job = views.DacpJob("j" * 36, "running", "t", 1, (("COMMITTED", 2),))
+    rounds = tuple(views.DacpRound(0, i, "COMMITTED", "", (views.DacpSlot(0, 1, "pc-1", "ACCEPTED", "", 900_000 - i),
+                                                           views.DacpSlot(1, 1, None, "DROPPED", "", None)))
+                   for i in range(3))
+    doc = H.render(sample(dacp_jobs=(job,), dacp_rounds=rounds), generated_at=0.0)
+    assert doc.count("<svg") == 1 and "<polyline" in doc
+    assert "<svg" not in H.render(sample(), generated_at=0.0)
+
+
+def test_rows_are_cut_at_500_with_a_note():
+    many = tuple(views.ExperimentRow(f"exp-{i}", "group", None, 1.0, False, "created") for i in range(520))
+    doc = H.render(sample(experiments=many), generated_at=0.0)
+    assert doc.count("<td>exp-") == 500 and "cut at 500 rows" in doc
+    assert "cut at" not in H.render(sample(), generated_at=0.0)
+
+
+def test_empty_store_renders_a_valid_document(hera_home):
+    assert cli.main(["init"]) == 0
+    conn = readonly.open_readonly()
+    try:
+        data = H.collect_all(conn)
+    finally:
+        conn.close()
+    doc = H.render(data, generated_at=0.0)
+    assert doc.startswith("<!doctype html>") and doc.rstrip().endswith("</html>")
+    assert doc.count("<table") == doc.count("</table>") and doc.count("<section") == doc.count("</section>")
+
+
+@pytest.fixture
+def home(hera_home, monkeypatch):
+    build(monkeypatch, hostile=HOSTILE_TASK)
+    c = sqlite3.connect(paths.db_path())
+    c.execute("INSERT INTO workers(worker_id, name, endpoint_url, cert_fingerprint, allowed_labels_json, enabled, "
+              "added_by, added_at) VALUES ('pc-2', 'n', ?, ?, '[]', 1, 'human:x', 1.0)", (HOSTILE_URL, "cd" * 32))
+    c.commit()
+    c.close()
+    return hera_home
+
+
+def test_cli_writes_a_report_from_a_real_store(home, capsys):
+    capsys.readouterr()
+    assert cli.main(["report", "--html", "r.html"]) == 0
+    out = capsys.readouterr().out.strip()
+    target = home / "reports" / "r.html"
+    assert out == str(target) and os.path.isabs(out) and target.exists()
+    doc = target.read_text(encoding="utf-8")
+    low = doc.lower()
+    assert "&lt;script&gt;" in doc and "pc-2" in doc
+    for bad in FORBIDDEN:
+        assert bad not in low, bad
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_file_mode_is_0600_and_existing_file_needs_force(home, capsys):
+    assert cli.main(["report", "--html", "r.html"]) == 0
+    target = home / "reports" / "r.html"
+    assert target.stat().st_mode & 0o777 == 0o600
+    capsys.readouterr()
+    target.write_text("old")
+    assert cli.main(["report", "--html", "r.html"]) == 2
+    assert target.read_text() == "old" and "--force" in capsys.readouterr().err
+    assert cli.main(["report", "--html", "r.html", "--force"]) == 0
+    assert target.read_text() != "old" and target.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_path_with_a_directory_is_used_as_given(home, tmp_path, capsys):
+    d = tmp_path / "out"
+    d.mkdir()
+    assert cli.main(["report", "--html", str(d / "x.html")]) == 0
+    assert (d / "x.html").exists() and not (home / "reports").exists()
+    assert cli.main(["report", "--html", str(tmp_path / "missing" / "x.html")]) == 2
+
+
+def test_report_text_output_unchanged_without_html(hera_home, capsys):
+    from hera import report
+    assert cli.main(["init"]) == 0
+    capsys.readouterr()
+    assert cli.main(["report"]) == 0
+    assert capsys.readouterr().out == report.render_summary(report.summary([])) + "\n"
+    assert not (hera_home / "reports").exists()
+
+
+def test_html_module_starts_no_server_and_has_no_network_import():
+    src = open(H.__file__, encoding="utf-8").read()
+    assert "http.server" not in src and "socket" not in src and "<script" not in src
