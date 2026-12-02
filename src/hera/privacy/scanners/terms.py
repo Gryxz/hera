@@ -23,12 +23,12 @@ _HOMOGLYPHS = {
     "υ": "u", "χ": "x", "η": "n", "μ": "u",
 }
 _FOLD = {ord(k): v for k, v in {**_HOMOGLYPHS, **_LEET}.items()}
-_SEP_BETWEEN_LETTERS = re.compile(r"(?<=[a-z])[ .\-_]+(?=[a-z])")
+_SEP_BETWEEN_LETTERS = re.compile(r"(?<=[a-z])[\s.\-_]+(?=[a-z])")
 
 
 def normalise(text: str) -> str:
     """Fuzzy form: invisible format characters stripped and NFKC-normalised, case-folded,
-    homoglyphs and leetspeak folded, separators between letters removed."""
+    homoglyphs and leetspeak folded, separators (whitespace, `.`, `-`, `_`) between letters removed."""
     text = to_text(text.encode("utf-8")).casefold().translate(_FOLD)
     prev = None
     while prev != text:                       # "a . b" needs more than one pass

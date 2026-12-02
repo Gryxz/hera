@@ -38,7 +38,6 @@ def test_card_followed_by_expiry_or_cvv(tail):
     assert "pii:payment_card" in scan_pii(f"card 4111 1111 1111 1111 {tail}".encode())
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-6: fuzzy term matching ignores space/./-/_ separators but not newline or tab")
 @pytest.mark.parametrize("sep", ["\n", "\t", "\r\n"])
 def test_fuzzy_term_split_by_line_break_or_tab(sep):
     scan = make_term_scanner([{"term": "projectx", "match": "fuzzy"}])
