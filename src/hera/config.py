@@ -155,12 +155,31 @@ def _flag(name: str, raw: dict, key: str) -> bool:
     return v
 
 
+def _plain(value, where: str) -> None:
+    """Refuse a value the snapshot cannot serialise: only text, finite numbers, true/false, lists, tables."""
+    import math
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _plain(v, f"{where}.{k}")
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _plain(v, where)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{where}: must be a finite number")
+    elif not isinstance(value, (str, int, bool)):
+        raise ValueError(f"{where}: dates and times must be written in quotes")
+
+
 def load(path: Path) -> Config:
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     prices = raw.get("prices", {})
     tiers = {name: TierPrice(**vals) for name, vals in prices.get("tiers", {}).items()}
     if "local" not in tiers:
         tiers["local"] = TierPrice(0.0, 0.0)
+    if not isinstance(prices.get("as_of", ""), str):
+        raise ValueError("prices.as_of: must be text in quotes, for example \"2026-11-14\"")
+    _plain(raw.get("models", {}), "models")
     local_model = raw.get("local_model", {})
     from .modelhost import HostSettings          # the one parser: a bad table fails here, at load time
     HostSettings.from_table(local_model)
