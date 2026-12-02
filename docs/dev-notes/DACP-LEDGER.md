@@ -10,7 +10,7 @@
 | T09 | done, with questions | c7549c7 | `dacp/rounds.py`; 45 tests. Questions below. |
 | T10 | done | b9e06ba | schema v15, `dacp/store.py`, 12 gc roots; 11 tests in test_dacp_store.py |
 | T13 | done | 39648dc | `train` workload in `inference/__init__.py`; 6 tests in test_dacp_jobspec.py |
-| T09a | done | 6188d1e | restart deadline for TRAINING, `EVAL1_DONE` guard, spot replacement as ACCEPTED attempt+1 `local`, `replaced()`; store needed no change; rounds/store tests updated and added |
+| T09a | done | 83e6312 | restart deadline for TRAINING, `EVAL1_DONE` guard, spot replacement as ACCEPTED attempt+1 `local`, `replaced()`; store needed no change; rounds/store tests updated and added |
 | T06, T07, T08, T11, T12 | not in this batch | | T06 to T08 and T11 are BLOCKED-ON a design record; T12 is BLOCKED-ON DR2 |
 
 ## Questions (for the architect; none blocked a ticket)
