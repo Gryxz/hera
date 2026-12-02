@@ -254,7 +254,7 @@ def load_lock(path: Path | None = None) -> dict | None:
         raise ModelRefused(f"{LOCK_NAME}: cannot read it ({type(e).__name__})") from None
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise ModelRefused(f"{LOCK_NAME}: not valid JSON") from None
     return _validate_lock(data)
 

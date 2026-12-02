@@ -380,3 +380,9 @@ def test_reserved_local_name_still_blocked_with_local_destination(conn, sink):
                  {"local": Destination("local", url, local=True)}, timeout=5)
     r = gw.send("local", [Segment("a", b"x")], purpose="p")
     assert not r.sent and r.reason == "local is not a network destination" and sink[1] == []
+
+
+def test_malformed_proxy_setting_is_ignored_not_raised(monkeypatch):
+    from hera.privacy.gateway import remote_proxy_for
+    monkeypatch.setenv("HERA_HTTPS_PROXY", "http://[::1")
+    assert remote_proxy_for(Destination("p", "https://api.example.com/v1")) == {}

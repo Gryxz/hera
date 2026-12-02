@@ -57,6 +57,7 @@ PROTECTED_GLOBS = (
 # pytest 9 adds items such as "2 subtests passed" (built-in ``subtests`` and unittest ``subTest``).
 # Passed subtests have no JUnit record, so they are counted under their own key and never compared.
 _SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ (?:subtests )?[a-z]+(?:, )?)+)\s+in [0-9.]+s(?: \(\d+:\d+:\d+\))?(?: =+)?$")
+MAX_COUNT_DIGITS = 9
 _COUNT = re.compile(r"(\d+) ((?:subtests )?[a-z]+)")
 
 
@@ -134,7 +135,7 @@ class PytestAdapter:
 
     # ---- prepare ---------------------------------------------------------------------
     def prepare(self, checkout, checkset: CheckSet, *, base_tree: dict[str, bytes],
-                include_hidden: bool) -> PrepareReport:
+                include_hidden: bool, base_links: dict[str, str] | None = None) -> PrepareReport:
         checkout = Path(checkout)
         if not checkout.is_dir() or (checkout / ".git").exists():
             raise ValueError("checkout must be a directory without .git")
@@ -143,6 +144,12 @@ class PytestAdapter:
             parts = rel.split("/")
             if rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not self.is_protected(rel):
                 raise ValueError("base_tree: contains a path that is not a protected relative path")
+        base_links = dict(base_links or {})
+        for rel in base_links:
+            parts = rel.split("/")
+            if rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not self.is_protected(rel) \
+                    or rel in base_tree:
+                raise ValueError("base_links: contains a path that is not a protected relative path")
 
         deleted: list[str] = []
         for name in (CHECKS_DIR, RESULTS_DIR):          # 0. oracle-owned names
@@ -160,6 +167,8 @@ class PytestAdapter:
                     continue
                 rel = full.relative_to(checkout).as_posix()
                 if self.is_protected(rel) and rel not in base_tree:
+                    if _same_link(full, base_links.get(rel)):
+                        continue                          # a symlink that is in the base commit, unchanged
                     os.unlink(full)
                     deleted.append(rel)
         # 1b. restore protected base paths
@@ -171,6 +180,13 @@ class PytestAdapter:
                 restored.append(rel)
                 if outcome == "modified":
                     modified.append(rel)
+        for rel, target in sorted(base_links.items()):
+            if not _same_link(checkout / rel, target):
+                _restore(checkout, rel, b"")              # clears links or files in parent positions
+                os.unlink(checkout / rel)
+                os.symlink(target, checkout / rel)
+                restored.append(rel)
+                modified.append(rel)
 
         # 2. frozen checks
         # Only pytest files are copied. Contract files (visible or hidden) are read by the
@@ -290,6 +306,16 @@ def _remove(p: Path) -> None:
         os.unlink(p)
     else:
         _rm_tree(p)
+
+
+def _same_link(path, target: str | None) -> bool:
+    """``path`` is a symlink whose target text is exactly ``target``."""
+    if target is None:
+        return False
+    try:
+        return os.readlink(path) == target
+    except OSError:
+        return False
 
 
 def _restore(checkout: Path, rel: str, data: bytes) -> str | None:
@@ -416,6 +442,8 @@ def _summary_counts(stdout: bytes, truncated: bool) -> dict[str, int] | None:
         if m:
             counts: dict[str, int] = {}
             for n, word in _COUNT.findall(m.group(1)):
+                if len(n) > MAX_COUNT_DIGITS:             # no real run has this many tests: not a summary
+                    return None
                 counts[word] = counts.get(word, 0) + int(n)
             return counts
     return None

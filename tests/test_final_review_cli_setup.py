@@ -61,6 +61,14 @@ def test_proxy_value_the_gateway_ignores_is_a_warning(monkeypatch, value):
     assert c.status == doctor.WARN and "ignores" in c.summary and "http://" in (c.fix or "")
 
 
+def test_https_proxy_url_is_a_warning_and_the_gateway_refuses_it(monkeypatch):
+    monkeypatch.setenv(gateway.PROXY_ENV, "https://proxy.corp.example:3128")
+    c = doctor.check_proxy()
+    assert c.status == doctor.WARN and "https://" in c.summary and "http://" in (c.fix or "")
+    with pytest.raises(gateway.ProxyUnsupported):
+        gateway.remote_proxy_for(gateway.Destination("p", "https://api.example.com/v1"))
+
+
 def test_proxy_url_is_ok(monkeypatch):
     monkeypatch.setenv(gateway.PROXY_ENV, "http://proxy.corp.example:3128")
     assert doctor.check_proxy().status == doctor.OK

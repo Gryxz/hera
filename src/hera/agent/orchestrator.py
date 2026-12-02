@@ -1099,6 +1099,8 @@ class _Run:
         row = self.conn.execute("SELECT objective, repo_id FROM tasks WHERE id=?", (s.task_id,)).fetchone()
         if row["objective"] and row["objective"] != s.objective:
             raise TaskConfigError("this task already exists with a different objective")
+        if row["repo_id"] and row["repo_id"] != s.repo_id:
+            raise TaskConfigError("this task already exists for a different repository")
         if not row["objective"] or not row["repo_id"]:
             self.conn.execute("UPDATE tasks SET objective=?, repo_id=? WHERE id=?",
                               (s.objective, row["repo_id"] or s.repo_id, s.task_id))
@@ -1187,6 +1189,9 @@ class _Run:
         return bool(notes) and notes[-1] == SUMMARY_OVERRIDE
 
     def continue_(self, max_usd: float | None) -> TaskOutcome:
+        if max_usd is not None and (isinstance(max_usd, bool) or not isinstance(max_usd, (int, float))
+                                    or not math.isfinite(max_usd) or max_usd <= 0):
+            raise ContinueRefused("max_usd must be a finite amount above 0")
         s = self.spec
         events = load_events(self.conn, s.task_id)
         if not events:

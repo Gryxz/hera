@@ -81,16 +81,26 @@ class Destination:
 PROXY_ENV = "HERA_HTTPS_PROXY"
 
 
+class ProxyUnsupported(ValueError):
+    """HERA_HTTPS_PROXY names a proxy this gateway cannot speak to safely."""
+
+
 def remote_proxy_for(dest: "Destination") -> dict:
     """The proxy map for one plain-HTTP send. Empty (no proxy) unless HERA_HTTPS_PROXY is set to an
-    http(s) URL and the destination is remote https. Local and loopback destinations never use a
+    an http URL (an https proxy is refused) and the destination is remote https. Local and loopback destinations never use a
     proxy, and ambient HTTPS_PROXY/system settings are ignored on purpose."""
     proxy = os.environ.get(PROXY_ENV, "").strip()
     if not proxy or dest.local or is_loopback_url(dest.url):
         return {}
     if urllib.parse.urlsplit(dest.url).scheme.lower() != "https":
         return {}
-    if urllib.parse.urlsplit(proxy).scheme.lower() not in ("http", "https"):
+    try:
+        proxy_scheme = urllib.parse.urlsplit(proxy).scheme.lower()
+    except ValueError:                      # e.g. an unbalanced IPv6 bracket: ignored, as doctor warns
+        return {}
+    if proxy_scheme == "https":             # urllib would speak cleartext to it: refuse, never downgrade
+        raise ProxyUnsupported("an https:// proxy is not supported; use an http:// proxy URL")
+    if proxy_scheme != "http":
         return {}
     return {"https": proxy}
 
@@ -1109,14 +1119,23 @@ class Gateway:
         # an explicit ProxyHandler replaces the default one, so ambient proxy settings are never
         # used: a proxy would carry a local send, which skipped every label and scanner check, off
         # this machine. Only an explicit HERA_HTTPS_PROXY is honoured, and only for remote https.
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler(remote_proxy_for(dest)), _NoRedirect)
+        try:
+            proxies = remote_proxy_for(dest)
+        except ProxyUnsupported:
+            return SendResult(sent=False, reason="transport error: ProxyUnsupported",
+                              transport_error=True, may_have_arrived=False)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect)
         timeout = dest.timeout_s if dest.timeout_s is not None else self.timeout
         try:
             with opener.open(req, timeout=timeout) as resp:
                 return SendResult(sent=True, status=resp.status, body=resp.read())
         except urllib.error.HTTPError as e:
-            return SendResult(sent=True, status=e.code, body=e.read())
+            try:
+                err_body = e.read()
+            except Exception as e2:                      # the error body was cut short or stalled
+                return SendResult(sent=False, reason=f"transport error: {type(e2).__name__}",
+                                  transport_error=True, may_have_arrived=True)
+            return SendResult(sent=True, status=e.code, body=err_body)
         except Exception as e:
             cause = e.reason if isinstance(e, urllib.error.URLError) else e
             reason = (TOOL_TIMEOUT if isinstance(cause, (TimeoutError, socket.timeout))

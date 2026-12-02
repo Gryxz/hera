@@ -1179,11 +1179,12 @@ def run_visible_checks(dispatcher: Dispatcher, repo, checkset, commit: str, *, r
     conn, store, gw = dispatcher.conn, dispatcher.artifacts, dispatcher.gateway
     adapter = get_adapter(checkset.adapter)
     base_tree = repo.read_tree(repo.base_commit, adapter.is_protected)
+    base_links = repo.read_links(repo.base_commit, adapter.is_protected)
     out: list[WorkerCheck] = []
     co = repo.verification_checkout(commit)
     tmp = Path(tempfile.mkdtemp(prefix="hera-dispatch-"))
     try:
-        adapter.prepare(co, checkset, base_tree=base_tree, include_hidden=False)
+        adapter.prepare(co, checkset, base_tree=base_tree, include_hidden=False, base_links=base_links)
         real = os.path.realpath(co)
         empty = tmp / "no-files"
         empty.mkdir()

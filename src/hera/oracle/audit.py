@@ -67,6 +67,10 @@ def _controls_runner(path: str) -> bool:
     return False
 
 
+TWIN_MAX_FILE_BYTES = 8 * 1024 * 1024       # a larger file is flagged twin_unsearched, never read
+TWIN_BATCH_BYTES = 32 * 1024 * 1024         # per read_tree call; under its 64 MB cap
+
+
 def _is_text(data: bytes) -> bool:
     return b"\0" not in data[:8192]
 
@@ -152,12 +156,30 @@ def audit(repo: TaskRepo, base: str, commit: str, adapter, *, prepare_report=Non
         if not isinstance(twin_pattern, str) or not twin_pattern:
             raise ValueError("twin_pattern: must be a non-empty literal string")
         needle = twin_pattern.encode("utf-8")
-        tree = repo.read_tree(commit, lambda p: not adapter.is_protected(p))
-        for path in sorted(tree):
-            data = tree[path]
-            if needle in data and _is_text(data):
-                n = sum(1 for ln in data.split(b"\n") if needle in ln)
-                flags.append(Finding("twin_remaining", path, f"{n} line(s) still contain the pattern"))
+        sizes = repo.blob_sizes(commit, lambda p: not adapter.is_protected(p))
+        batch: list[str] = []
+        held = 0
+
+        def search(paths: list[str]) -> None:
+            if not paths:
+                return
+            want = set(paths)
+            tree = repo.read_tree(commit, want.__contains__)
+            for path in sorted(tree):
+                data = tree[path]
+                if needle in data and _is_text(data):
+                    n = sum(1 for ln in data.split(b"\n") if needle in ln)
+                    flags.append(Finding("twin_remaining", path, f"{n} line(s) still contain the pattern"))
+        for path in sorted(sizes):
+            if sizes[path] > TWIN_MAX_FILE_BYTES:
+                flags.append(Finding("twin_unsearched", path, "too large to search for the pattern"))
+                continue
+            if held + sizes[path] > TWIN_BATCH_BYTES:
+                search(batch)
+                batch, held = [], 0
+            batch.append(path)
+            held += sizes[path]
+        search(batch)
 
     # ---- the adapter's own view of what it had to undo ---------------------------------
     if prepare_report is not None:

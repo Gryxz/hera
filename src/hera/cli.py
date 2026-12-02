@@ -306,7 +306,11 @@ def _providers(a) -> int:
     conn = db.connect(paths.db_path())
     host = None
     try:
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         labels = LabelStore(conn)
         gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
                           blocking=BLOCKING)
@@ -431,7 +435,11 @@ def _probe(a) -> int:
     conn = db.connect(paths.db_path())
     host = None
     try:
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         labels = LabelStore(conn)
         gateway = Gateway(conn, labels, GrantStore(conn), {}, scanners=default_scanners(policy),
                           blocking=BLOCKING)
@@ -659,7 +667,8 @@ def _checks_freeze(a) -> int:
                 def factory():
                     co = repo.verification_checkout(repo.base_commit)
                     checkouts.append(co)
-                    return co, repo.read_tree(repo.base_commit, adapter.is_protected)
+                    return (co, repo.read_tree(repo.base_commit, adapter.is_protected),
+                            repo.read_links(repo.base_commit, adapter.is_protected))
                 report = validate_on_base(adapter, factory, draft, runs=3, allow_unsandboxed=a.allow_unsandboxed)
                 for v in report.checks:
                     print(f"check {v.check_id}: {v.health.value} ({v.rule}: {v.reason})")
@@ -1247,7 +1256,7 @@ def _report(a) -> int:
     if a.since:
         try:
             since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
-        except ValueError:
+        except (ValueError, OverflowError):
             print("error: --since must be a date like 2026-11-01", file=sys.stderr)
             return 2
     conn = _open_db()
@@ -2229,7 +2238,14 @@ def _tool(a) -> int:
     try:
         if a.tlcmd == "import":
             try:
-                h = tps.import_pack(conn, P.load_pack(a.file))
+                pack = P.load_pack(a.file)
+                if pack.command is not None:
+                    from .toolpacks.runtime import readable_path_problem
+                    for n, rp in enumerate(pack.command.readable_paths):
+                        why = readable_path_problem(rp)
+                        if why is not None:
+                            raise ValueError(f"command.readable_paths[{n}]: {why}")
+                h = tps.import_pack(conn, pack)
                 print(f"hash: {h}")
                 print(_tool_screen(conn, tps, P, h))
             except (ValueError, OSError, tps.PackCorrupt) as exc:
@@ -2253,6 +2269,13 @@ def _tool(a) -> int:
             if a.tlcmd == "approve":
                 if a.leave not in ("yes", "no"):
                     raise ValueError("--may-leave-machine: say yes or no (there is no default)")
+                from .toolpacks.runtime import readable_path_problem
+                stored_pack = tps.get_pack(conn, h)
+                if stored_pack.command is not None:
+                    for n, rp in enumerate(stored_pack.command.readable_paths):
+                        why = readable_path_problem(rp)
+                        if why is not None:
+                            raise ValueError(f"command.readable_paths[{n}]: {why}")
                 tps.decide(conn, h, P.APPROVED, by, may_leave_machine=a.leave == "yes")
             else:
                 if not a.note:
@@ -2659,7 +2682,11 @@ def _pair(a) -> int:
         label = Label(PAIR_ID_PREFIX + digest, RepoClass.PUBLIC, digest, (), (PAIR_ORIGIN,))
         store = LabelStore(conn)
         store.put(label)
-        policy = load_policy(paths.policy_dir() / "policy.toml")
+        try:
+            policy = load_policy(paths.policy_dir() / "policy.toml")
+        except Exception as e:
+            print(f"error: policy.toml: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         dest = Destination(wid, line.url, worker=WorkerEndpoint(fingerprint=line.fingerprint, client_cert=cert,
                                                                client_key=key, timeout_s=a.timeout))
         gateway = Gateway(conn, store, GrantStore(conn), {wid: dest}, scanners=default_scanners(policy),
@@ -2711,8 +2738,8 @@ def _jobs_parser(sub) -> None:
 
 def _jobs(a) -> int:
     import json
-    if a.limit < 1:
-        print("error: --limit must be at least 1", file=sys.stderr)
+    if not 1 <= a.limit <= 100_000:
+        print("error: --limit must be between 1 and 100000", file=sys.stderr)
         return 2
     import dataclasses
     from .ui import views

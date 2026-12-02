@@ -36,7 +36,6 @@ def _raw_server(response: bytes):
     return srv.getsockname()[1]
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG GATEWAY-1: Gateway._post reads an HTTPError body outside any handler; a truncated/failed error body raises out of send()")
 def test_http_error_with_truncated_body_does_not_escape_send(conn):
     # The peer answers HTTP 500 announcing 100 body bytes, sends 3, and hangs up.
     port = _raw_server(b"HTTP/1.1 500 Oops\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc")
@@ -78,7 +77,6 @@ def _fake_proxy():
     return f"http://127.0.0.1:{srv.getsockname()[1]}", got, t
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG GATEWAY-4: an https:// HERA_HTTPS_PROXY is accepted but spoken to in cleartext (CONNECT + Proxy-Authorization unencrypted)")
 def test_https_proxy_url_is_not_spoken_to_in_cleartext(conn, monkeypatch):
     # remote_proxy_for accepts an https:// HERA_HTTPS_PROXY, but urllib only ever speaks plain TCP to
     # the proxy: the CONNECT line and the Proxy-Authorization credentials of an "https" proxy leave in
