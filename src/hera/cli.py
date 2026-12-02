@@ -178,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     _jobs_parser(sub)
     _sim_parser(sub)
     _model_parser(sub)
+    from .ui import watch as ui_watch
+    ui_watch.add_parser(sub)
     from . import setup_wizard
     setup_wizard.add_parser(sub)
     a = ap.parse_args(argv)
@@ -186,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         return doctor.run(as_json=a.json, report=a.report)
     if a.cmd == "setup":
         return setup_wizard.run(a)
+    if a.cmd == "watch":
+        return ui_watch.run(a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
             or (a.cmd == "checks" and not a.skip_validation)) and compat.is_native_windows():
         print(f"error: SandboxUnavailable: {compat.WSL2_MESSAGE}", file=sys.stderr)    # before any model call
