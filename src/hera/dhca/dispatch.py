@@ -113,6 +113,9 @@ DEFAULT_VERSIONS = S.Versions(schema_version=1, protocol_version=P.PROTOCOL_VERS
 COORDINATOR_CERT = "coordinator.crt"
 COORDINATOR_KEY = "coordinator.key"
 RECORD_CAP_BYTES = 64 * 1024
+MAX_RESULT_OBJECT_BYTES = 512 * 2 ** 20      # one output object; equals sandbox.Limits.max_file_mb's default
+MAX_RESULT_TOTAL_BYTES = 2 * 2 ** 30         # everything one result may make this computer download
+MAX_TREE_MANIFEST_BYTES = 64 << 20           # same number as artifacts.manifest.MAX_MANIFEST_BYTES
 FIRST_POLL_MS = 250                         # first poll after an accepted offer; doubles up to the interval
 RECORD_KEYS = frozenset({"exit", "stderr", "stdout", "timed_out", "tree", "truncated"})
 _ORIGIN = "local:dispatch"
@@ -879,6 +882,11 @@ class Dispatcher:
         for o in reply.outputs:
             if sizes.setdefault(o.hash, o.size) != o.size:
                 return "mismatch"
+        if reply.outputs[0].size > RECORD_CAP_BYTES:          # the output record: capped before any download
+            return "mismatch"
+        if any(o.size < 0 or o.size > MAX_RESULT_OBJECT_BYTES for o in reply.outputs) \
+                or sum(sizes.values()) > MAX_RESULT_TOTAL_BYTES:
+            return "mismatch"
         allowed = self._allowed(wid, reported=[reply])
         tree = reply.output_manifest_hash
         if tree not in sizes:                             # the record's tree is fetched and verified too
@@ -895,9 +903,11 @@ class Dispatcher:
                 except _Refused:
                     run.censored.add(L.epoch)
                     return "mismatch"
-                if size is None:
+                if size is None or size > MAX_TREE_MANIFEST_BYTES:
                     return "mismatch"
                 sizes[tree] = size
+                if sum(sizes.values()) > MAX_RESULT_TOTAL_BYTES:
+                    return "mismatch"
         staging = self._staging(L.job_id)
         for h, size in sizes.items():
             if self.artifacts.has(h):
