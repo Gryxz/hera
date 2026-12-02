@@ -27,6 +27,16 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | DATASET-1 | dataset.py `_repo_class` | `SKIPPED-UNCLEAR`: approved stricter-of-run-time-and-current behavior needs an atomic stricter-only write that preserves unknown stored classes as blocked. | tests/test_hunt7_dataset.py |
 | PROMO-1 | experiments/promotion.py `_rate` | `SKIPPED-UNCLEAR`: the approved behavior is to exclude open disputes from the rollback rate and block promotion and rollback while one is open, but the recipe leaves disputed verdicts counted in stored rates and preserves human override paths for both actions. | tests/test_hunt8_promotion.py |
 
+## Found while designing DACP
+
+These three appendix findings have no test yet and are not in the xfail inventory.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DACP-F1 | medium | `dhca/transfer.py:283-305` `scan_artifact` with `privacy/gate.py:22`; contrast `privacy/control_scan.py:39-49` | A stored artifact that *names* SHA-256 hashes in hex (a `hera-tree/1` manifest, a job spec's `inputs`) is scanned as raw bytes. About 1 random hash in 500 holds a digit run the card or tracking rule reads as personal data (measured: 40 of 20,000 single hashes; 47 of 3,000 eight-member manifests). The finding goes into the artifact's label and the gate then permits nothing remote, so that tree or spec can never be sent to a worker, and no grant overrides it. W4.G solved the same problem for control headers only. Content-derived, so retrying does not help. **No test yet.** | any `Dispatcher.run_job` whose input tree manifest or job spec holds such a hash (`hera verify --worker`) |
+| DACP-F2 | low | `worker/runtime.py:300-303` (`put_tree`, `put`), `worker/server.py` (no collection anywhere) | Every job stores its whole workspace tree, stdout and stderr in the worker's `store_root`, and nothing ever removes them: the worker program has no index and no gc. A long-lived worker fills its disk. **No test yet.** | every job a worker runs |
+| DACP-F3 | low | `dhca/leases.py:39`, `201-204`; `worker/server.py:127` | `max_lease_total_ms` (30 min) equals the worker's default `max_wall_s` (1800 s), and the total-time expiry also applies in COLLECTING. A job that legitimately runs close to its allowed wall time is expired on the tick after `started + 30 min` and its result is lost, although the worker accepted that wall time. Unproven by test. **No test yet.** | a `command` job with `wall_s` near 1800 |
+
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
 
 **How these were found:**
