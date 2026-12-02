@@ -346,6 +346,14 @@ def parse_record(data: bytes) -> dict:
 
 # ================================================================ the driver
 
+def _reply_epoch(reply, lease) -> int:
+    """The worker answers `unknown_job` with epoch 0 (it knows no epoch for the job). That reply answers
+    the request just sent for `lease.epoch` on the pinned connection, so it is about the current epoch."""
+    if reply.status == "unknown_job" and reply.epoch == 0:
+        return lease.epoch
+    return reply.epoch
+
+
 class Dispatcher:
     """Runs jobs on workers through `gateway`, recording leases and results in `conn`.
 
@@ -802,7 +810,7 @@ class Dispatcher:
             return
         if reply.status == "failed":
             run.last_reason = reply.reason
-        self._feed(run, Event(Ev.POLL_REPLY, self.clock_ms(), status=reply.status, epoch=reply.epoch),
+        self._feed(run, Event(Ev.POLL_REPLY, self.clock_ms(), status=reply.status, epoch=_reply_epoch(reply, L)),
                    polled=True)
 
     def _release(self, run: _Run, lease: Lease) -> None:
@@ -835,7 +843,10 @@ class Dispatcher:
             self._feed(run, Event(Ev.TRANSPORT_ERROR, self.clock_ms(), epoch=L.epoch,
                                   may_have_arrived=getattr(e, "may_have_arrived", False)))
             return
-        self._feed(run, Event(Ev.RESULT_REPLY, self.clock_ms(), status=reply.status, epoch=reply.epoch))
+        if reply.job_id != L.job_id:
+            run.next_fetch_ms = self.clock_ms() + run.poll_gap_ms
+            return
+        self._feed(run, Event(Ev.RESULT_REPLY, self.clock_ms(), status=reply.status, epoch=_reply_epoch(reply, L)))
         if run.lease.state is not State.COLLECTING:
             return
         if reply.status != "ok":
