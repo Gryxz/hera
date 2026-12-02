@@ -191,6 +191,7 @@ therefore still passes through Python memory at start-up. Phase 2 removes that.
 | Phase | Content |
 |---|---|
 | 2 | The child reads keys itself from a reference (`key_ref`); Python never sees them. The child appends the transmission log row and refuses bytes whose SHA-256 does not match an approved decision. Concurrent exchanges. |
+| 2 | Proxy support in the child (ticket R10): `HERA_HTTPS_PROXY` for remote `https` model destinations, with the same acceptance rule as `remote_proxy_for` and the same CONNECT tunnel, and the pinned server name kept inside the tunnel. Added by owner decision D-PROXY (section 4.5). |
 | 3 | Scanners and `_decide` move. `gateway.py` shrinks to a client. The Python transport is deleted. |
 
 ### 4.4 How Python delegates
@@ -220,6 +221,17 @@ existing test does) keeps exactly today's behaviour. `cli.py` is not edited by t
 The transport used is visible: `hera doctor` prints it, and each transmission row's detail carries
 `transport: rust` or `transport: python`. A fallback that nobody can see is not acceptable in the privacy path.
 Flipping the default to `rust` is an owner decision (section 10).
+
+**Owner decision D-PROXY (Connor, 2026-12-02).** Phase 1's protocol cannot carry `HERA_HTTPS_PROXY`, which
+Python's `_post` honours for remote `https` model sends. Until R10 lands:
+
+| Value | A send that `HERA_HTTPS_PROXY` applies to |
+|---|---|
+| `auto` | Goes through the Python transport. The transmission row carries `transport: python` and `hera doctor` reports it. |
+| `rust` | Is refused before any byte is sent, with an error that names the fix: set `HERA_GATEWAY=auto` or `HERA_GATEWAY=python`. |
+| `python` | Unchanged. |
+
+Sends the proxy does not apply to (local destinations, tools, workers) are unaffected.
 
 ### 4.6 Parity strategy
 
@@ -261,8 +273,14 @@ be the only ones), `anyhow` in libraries, any crate that reads proxy settings fr
 `hera-gpu` may additionally use `libloading`. `cargo deny` enforces the list (`deny.toml`).
 
 HTTP scope of `hera-http1`: HTTP/1.1, `Connection: close`, `Content-Length` and chunked bodies, body until close,
-size caps on head and body. No keep-alive, no compression, no HTTP/2. A 3xx status is returned to the gateway
-crate, which turns it into `redirect_refused`.
+size caps on head and body. No keep-alive, no compression, no HTTP/2.
+
+Redirects (amended 2026-12-02, owner decision D-REDIRECT by Connor; this replaces the earlier sentence that turned
+a 3xx into `redirect_refused`): the child never follows a redirect and never acts on `Location`. A 3xx is returned
+to Python as an ordinary `response`, with its status, headers and body, exactly as the Python transport returns it
+(GW:1132-1138 for models; `http.client` on the tool and worker paths). The response then goes through the same
+scanners and the same transmission log row as any other response. `redirect_refused` stays in the code list,
+reserved and never sent. Section 12 (amendment A1) records the same change for the message schema.
 
 ---
 
@@ -501,6 +519,14 @@ Owns: the same file list as C2, after C2 is merged.
 
 Accept: section 8 evidence; each merge names the copies it replaced; no helper moves into or out of a protected
 path.
+
+### R10. Proxy support in the Rust gateway (phase 2)
+
+Added by owner decision D-PROXY (section 4.5). Owns: `rust/crates/hera-gateway/**`, the proxy part of
+`src/hera/privacy/native.py`, and a protocol amendment for the proxy setting. Content: the child honours
+`HERA_HTTPS_PROXY` for remote `https` model destinations with Python's acceptance rule (`remote_proxy_for`), a
+CONNECT tunnel, and TLS to the pinned server name inside it. Accept: the R7 parity scenarios plus proxy scenarios
+pass with both transports; then `auto` and `rust` stop routing proxied sends to Python. Not in phase 1.
 
 ### R9. Rust trainer backend on a real GPU (deferred)
 
