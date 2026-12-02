@@ -24,7 +24,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 |---|---|---|---|
 | DATASET-1 | dataset.py `_repo_class` | Real runs never write `repo_policy`, so `hera dataset build` exports nothing. Decide whether to use the class at run time or the stricter of then and now. | tests/test_hunt7_dataset.py |
 | PROMO-1 | experiments/promotion.py `_rate` | Open `ORACLE_DISPUTED` verdicts count as failures in the rollback rate. Is that intended? | tests/test_hunt8_promotion.py |
-| LOOP-1 | agent/loop.py `_complete` (~351) | A billed `ReplyRejected` (refusal, content_filter or truncated, `had_reply=True`) is retried and billed twice. | tests/test_hunt10_loop.py |
 | ORCH-1 | agent/orchestrator.py `continue_` (~1202) | A resumed continuation skips the `max_usd` check. 0.0 installs a cap of zero; nan and -1 raise ValueError instead of `ContinueRefused`. | tests/test_hunt10_orchestrator.py |
 | ORCH-2 | agent/orchestrator.py `run` (~1097) | An existing task can be resumed with a different `repo_id` (for example a public one), so the wrong privacy label is used. Library API only. | tests/test_hunt10_orchestrator.py |
 
@@ -113,3 +112,4 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | ARTIFACTS-2 | Fix ARTIFACTS-2: gc apply skips temp/.part files whose mtime is fresh again | src/hera/artifacts/gc.py:182-189 apply (temp branch) |
 | ARTIFACTS-4 | Fix ARTIFACTS-4: directory keys use the same fold as file keys in _check_set | src/hera/artifacts/manifest.py:50-65 _check_set |
 | ARTIFACTS-5 | Fix ARTIFACTS-5: materialize turns path-related OSErrors into TreeError after cleanup | src/hera/artifacts/manifest.py:28 check_path / :244 _copy_member (materialize) |
+| LOOP-1 | Fix LOOP-1: do not resend a billed refusal/content_filter/truncated reply | A billed `ReplyRejected` (refusal, content_filter or truncated, `had_reply=True`) is retried and billed twice. |

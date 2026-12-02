@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from ..ledger import BudgetExceeded, cost_usd
 from ..privacy.labels import label_builtin
 from ..providers.base import (BaseProvider, Message, ProviderBlocked, ProviderError,
-                              calls_artefact_id, render_calls_artefact)
+                              ReplyRejected, calls_artefact_id, render_calls_artefact)
 from ..types import ModelReply, ToolCall, Usage
 from .tools import ToolBox
 
@@ -340,6 +340,12 @@ def _seen_ids(history, outputs=()) -> list[str]:
     return ids
 
 
+def _billed_and_final(e: ProviderError) -> bool:
+    """A reply that arrived, was billed, and would come back the same: resending pays twice."""
+    return (isinstance(e, ReplyRejected) and e.had_reply
+            and e.kind in ("refusal", "content_filter", "truncated"))
+
+
 def _complete(provider: BaseProvider, history, tools, max_tokens: int, task_id: str,
               purpose: str, toolspecs=()) -> ModelReply:
     failures = 0
@@ -352,6 +358,6 @@ def _complete(provider: BaseProvider, history, tools, max_tokens: int, task_id: 
             failures += 1
             # a local model that ran past its deadline would only run past it again: no resend
             # a prompt the context limit refused would be refused again: no resend
-            if failures >= PROVIDER_FAILURES or e.kind == "context_length" \
+            if failures >= PROVIDER_FAILURES or e.kind == "context_length" or _billed_and_final(e) \
                     or (provider.tier == "local" and e.kind == "timeout"):
                 raise
