@@ -97,8 +97,8 @@ def validate_on_base(adapter, checkout_factory: Callable[[], tuple], checkset: C
         got: dict = {}
         run_texts: dict[str, str] = {}
         if has_native:
-            adapter.prepare(checkout, checkset, base_tree=base_tree, include_hidden=True,
-                            base_links=base_links)
+            extra = {"base_links": base_links} if base_links is not None else {}
+            adapter.prepare(checkout, checkset, base_tree=base_tree, include_hidden=True, **extra)
             rep = adapter.run(checkout, checkset, include_hidden=True, allow_unsandboxed=allow_unsandboxed)
             if (not rep.results_parsed or not rep.sentinels_ok or not rep.exit_code_consistent
                     or rep.timed_out):
