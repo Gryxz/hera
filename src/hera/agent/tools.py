@@ -250,6 +250,12 @@ def _err(msg: str) -> _R:
     return _R("error: " + msg, builtin=True)
 
 
+def _shown_name(name: str) -> str:
+    """A file name on ONE line of model-visible text: control, separator and undecodable characters escaped."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape", "backslashreplace").decode("ascii")
+                   for c in str(name))
+
+
 def _reserved(component: str) -> bool:
     c = component.casefold().rstrip(" .")
     return c == ".git" or c.startswith("_hera_")
@@ -555,7 +561,7 @@ class ToolBox:
                     mode = os.stat(n, dir_fd=dfd, follow_symlinks=False).st_mode
                 except OSError:
                     continue
-                lines.append(n + ("/" if stat.S_ISDIR(mode) else "@" if stat.S_ISLNK(mode) else ""))
+                lines.append(_shown_name(n) + ("/" if stat.S_ISDIR(mode) else "@" if stat.S_ISLNK(mode) else ""))
         except OSError:
             return _err("that directory cannot be listed")
         finally:
@@ -681,7 +687,7 @@ class ToolBox:
                     ex = line.strip()
                     if len(ex) > SEARCH_EXCERPT:
                         ex = ex[:SEARCH_EXCERPT]
-                    hits.append(f"{rel}:{n}: {ex}")
+                    hits.append(f"{_shown_name(rel)}:{n}: {ex}")
                     if len(hits) >= SEARCH_MAX_HITS:
                         break
             if len(hits) >= SEARCH_MAX_HITS:
