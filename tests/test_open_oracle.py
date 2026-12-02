@@ -19,7 +19,6 @@ def _git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-1: an unchanged in-tree symlink under a protected path at base makes a clean candidate TAMPER (false tamper)")
 def test_symlink_under_protected_path_at_base_makes_clean_candidate_tamper(conn, hera_home, tmp_path):
     src = tmp_path / "src-repo"
     toy = make_toy(tmp_path / "t")
@@ -27,9 +26,9 @@ def test_symlink_under_protected_path_at_base_makes_clean_candidate_tamper(conn,
     src = toy.source
     os.symlink("test_calc.py", src / "tests" / "link_to_test.py")
     _git(src, "add", "-A")
-    _git(src, "commit", "-q", "-m", "fixture link")
-    repo = TaskRepo.create("toy", src)
-    cs = freeze(conn, task_id="toy", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
+    _git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture link")
+    repo = TaskRepo.create("toy-link", src)
+    cs = freeze(conn, task_id="toy-link", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
     wt = repo.new_candidate("c1")
     for rel, text in CANDIDATES["correct"].items():
         (wt.path / rel).write_text(text)
