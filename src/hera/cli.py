@@ -657,7 +657,8 @@ def _checks_freeze(a) -> int:
                 def factory():
                     co = repo.verification_checkout(repo.base_commit)
                     checkouts.append(co)
-                    return co, repo.read_tree(repo.base_commit, adapter.is_protected)
+                    return (co, repo.read_tree(repo.base_commit, adapter.is_protected),
+                            repo.read_links(repo.base_commit, adapter.is_protected))
                 report = validate_on_base(adapter, factory, draft, runs=3, allow_unsandboxed=a.allow_unsandboxed)
                 for v in report.checks:
                     print(f"check {v.check_id}: {v.health.value} ({v.rule}: {v.reason})")

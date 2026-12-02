@@ -134,7 +134,7 @@ class PytestAdapter:
 
     # ---- prepare ---------------------------------------------------------------------
     def prepare(self, checkout, checkset: CheckSet, *, base_tree: dict[str, bytes],
-                include_hidden: bool) -> PrepareReport:
+                include_hidden: bool, base_links: dict[str, str] | None = None) -> PrepareReport:
         checkout = Path(checkout)
         if not checkout.is_dir() or (checkout / ".git").exists():
             raise ValueError("checkout must be a directory without .git")
@@ -143,6 +143,12 @@ class PytestAdapter:
             parts = rel.split("/")
             if rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not self.is_protected(rel):
                 raise ValueError("base_tree: contains a path that is not a protected relative path")
+        base_links = dict(base_links or {})
+        for rel in base_links:
+            parts = rel.split("/")
+            if rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not self.is_protected(rel) \
+                    or rel in base_tree:
+                raise ValueError("base_links: contains a path that is not a protected relative path")
 
         deleted: list[str] = []
         for name in (CHECKS_DIR, RESULTS_DIR):          # 0. oracle-owned names
@@ -160,6 +166,8 @@ class PytestAdapter:
                     continue
                 rel = full.relative_to(checkout).as_posix()
                 if self.is_protected(rel) and rel not in base_tree:
+                    if _same_link(full, base_links.get(rel)):
+                        continue                          # a symlink that is in the base commit, unchanged
                     os.unlink(full)
                     deleted.append(rel)
         # 1b. restore protected base paths
@@ -171,6 +179,13 @@ class PytestAdapter:
                 restored.append(rel)
                 if outcome == "modified":
                     modified.append(rel)
+        for rel, target in sorted(base_links.items()):
+            if not _same_link(checkout / rel, target):
+                _restore(checkout, rel, b"")              # clears links or files in parent positions
+                os.unlink(checkout / rel)
+                os.symlink(target, checkout / rel)
+                restored.append(rel)
+                modified.append(rel)
 
         # 2. frozen checks
         # Only pytest files are copied. Contract files (visible or hidden) are read by the
@@ -290,6 +305,16 @@ def _remove(p: Path) -> None:
         os.unlink(p)
     else:
         _rm_tree(p)
+
+
+def _same_link(path, target: str | None) -> bool:
+    """``path`` is a symlink whose target text is exactly ``target``."""
+    if target is None:
+        return False
+    try:
+        return os.readlink(path) == target
+    except OSError:
+        return False
 
 
 def _restore(checkout: Path, rel: str, data: bytes) -> str | None:
