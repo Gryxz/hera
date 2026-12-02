@@ -16,6 +16,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T25 | Restartable job loop; exact lease and candidate recovery; shared run/GC lock; final held-out gate and integer metrics. | 21 focused run and artifact CLI tests passed. Broader DACP, dispatch, experiment and isolation suite: 530 passed, 1 skipped, 1 deselected (known macOS CUDA mock). |
 | T26 | Replicates public scanned checkpoint objects to blob-only mirrors after durable round commits, catches up missed checkpoints, and writes per-mirror results to the experiment ledger. Worker-origin aliases fail closed without affecting the round. | 8 mirror integration tests passed; 162 passed across mirror, round, network, authority-isolation and tier-2 checks. |
 | T27 | Imports verified mirror chains through local recomputation and evaluation, retains a locally generated and validated Handover, and resumes with the importer's identity and lineage. | 153 passed across nine takeover cases, DACP workflow and boundary tests, and network and authority isolation. |
+| T30 | Simulated checkpoint verification, poisoned-tail walkback, and continuation by an independent coordinator. | 81 passed across simulation, checkpoints, DACP boundaries, network and authority isolation. |
 
 ## Skipped / refuted
 
@@ -37,12 +38,12 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
 
 - T31 | What approved dependency path can connect the worker monitor to the capability sampler and DACP eligibility policy while preserving the worker import allowlist? T31 requires both dependencies, which the existing allowlist excludes.
-- T30 | When a hash-corrupted state causes `verify_chain` to return no head, should B stop instead of continuing, and what fields should the undefined `Result2` contain? The existing whole-chain integrity check is preserved.
 - DATASET-1 | Can the recipe preserve unknown existing classes as blocked and perform the stricter-only repo_policy update atomically? Concurrent writers can both read public, then a sensitive update can commit before a personal update that lowers it. The current recipe does not define these cases, so implementation is skipped until clarified.
 - PROMO-1 | Should the implementation change the recipe to filter disputed verdicts from reported rates and block human promotion overrides and human rollbacks while a dispute is open? The recipe's rollback guard only blocks rule-triggered rollback, and its rate fields still treat disputes as failures.
 
 ## Log
 
+- 2026-12-02, T30: takeover simulation tests were written and failed before implementation. Verified the honest, corrupted-state and poisoned-tail cases, with B proceeding only from an adopted head. A and B use elapsed round numbers; verified rounds count committed checkpoints.
 - 2026-12-02, T24: seven tests failed and the no-draw control passed before implementation. Verified a fresh driver can recover the same original slot tree, and a v15 database migrates with prior results, artifact foreign keys and append-only protections intact. The known macOS CUDA mock was deselected in the broader check.
 
 - 2026-12-02, T33: confirmed the strict preflight constructor succeeds with its existing fields and raises `TypeError` when A/B layouts are supplied. Recorded the contract question without changing the backend, record or tests.
@@ -95,4 +96,4 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
   processes from a no-spaces checkout): 5626 passed, 13 skipped, 5 xfailed, 1 existing failure
   (`tests/test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda`), 14:17 wall.
 
-Next: T30 review, then T31 before T32.
+Next: T31, then T32.
