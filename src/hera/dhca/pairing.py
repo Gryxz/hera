@@ -15,7 +15,8 @@ The code is 80 random bits from `secrets`, as 16 Crockford base32 characters in 
 after `TTL_S` seconds, after `MAX_TRIES` wrong codes, or on first success (`PairingState`). The worker
 keeps only its SHA-256 and compares in constant time.
 
-No clock is read here (callers pass `now`), no network, no file access. Standard library only. This
+No clock is read here (callers pass `now`), no network, no file access. Standard library only, plus the
+codec's canonical JSON (`dhca.protocol._canonical`). This
 module is imported by the worker listener (`hera/worker/server.py`), so it imports nothing from
 `hera.privacy.gateway`: the gateway keeps its own copy of the message rules it needs for its typed
 scan view (`gateway.pair_scan_copy`), pinned to these by tests/test_pairing.py.
@@ -32,6 +33,8 @@ import json
 import re
 import secrets
 from typing import Callable
+
+from .protocol import _canonical
 
 LINE_TAG = "hera-pair:1"
 PAIR_KIND = "pair"
@@ -344,10 +347,6 @@ def decode_pair_reply(data: bytes) -> str:
 
 
 # ================================================================ canonical JSON
-
-def _canonical(obj: dict) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
-                      allow_nan=False).encode("ascii")
 
 
 def _strict_json(data: bytes, keys: set[str]) -> dict | None:
