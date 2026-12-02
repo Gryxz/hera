@@ -24,6 +24,7 @@ Phase: A (integration handover queue)
 
 ## Questions
 
+- T31 | What approved dependency path can connect the worker monitor to the capability sampler and DACP eligibility policy while preserving the worker import allowlist? T31 requires both dependencies, which the existing allowlist excludes.
 - T30 | When a hash-corrupted state causes `verify_chain` to return no head, should B stop instead of continuing, and what fields should the undefined `Result2` contain? The existing whole-chain integrity check is preserved.
 - DATASET-1 | Can the recipe preserve unknown existing classes as blocked and perform the stricter-only repo_policy update atomically? Concurrent writers can both read public, then a sensitive update can commit before a personal update that lowers it. The current recipe does not define these cases, so implementation is skipped until clarified.
 - PROMO-1 | Should the implementation change the recipe to filter disputed verdicts from reported rates and block human promotion overrides and human rollbacks while a dispute is open? The recipe's rollback guard only blocks rule-triggered rollback, and its rate fields still treat disputes as failures.
@@ -31,6 +32,7 @@ Phase: A (integration handover queue)
 
 ## Log
 
+- 2026-12-02, T31: wrote five mocked capability and monitor tests first. The initial run showed five failures for the missing T31 functionality. Before production edits, identified the conflicting worker import allowlist and removed the incomplete tests. T31 is SKIPPED-UNCLEAR.
 - 2026-12-02, T30: inspected the ticket against the existing verifier and design. The tampered state is caught by the whole-chain hash check before a trusted head can be adopted; skipped the ticket pending the missing no-head and result contract.
 - 2026-12-02, T20: six tests failed first because the local runner did not yet exist. Verified fake evaluation and worker-identical recomputation, cleanup, output bounds and isolation after implementation.
 
