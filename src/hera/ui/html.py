@@ -84,6 +84,29 @@ def _chart_points(rounds: Sequence[views.DacpRound]) -> list[tuple[int, int]]:
     return pts
 
 
+def _dacp_section(i: int, detail: views.DacpDetail) -> str:
+    summary = _table(("status", "head round", "lineage", "steps", "wire bytes", "bytes per step"), [
+        (_t(detail.status), *(_n(_text.value_or_dash(v)) for v in
+                              (detail.head_round, detail.head_lineage, detail.steps_total,
+                               detail.wire_bytes_total, detail.bytes_per_step)))])
+    rounds = _table(("round", "lineage", "state", "reason", "accepted", "rejected"), [
+        (_n(r.round), _n(r.lineage), _t(r.state), _t(r.reason or "-"), _n(r.accepted), _n(r.rejected))
+        for r in detail.rounds])
+    workers = _table(("worker", "delivered", "accepted", "rejected by reason", "dropped"), [
+        (_t(w.worker_id), _n(w.delivered), _n(w.accepted),
+         _t(", ".join(f"{reason}={count}" for reason, count in w.rejected_by_reason) or "-"), _n(w.dropped))
+        for w in detail.workers])
+    heldout = [(step, correct * 1_000_000 // count) for step, correct, count in detail.heldout if count]
+    charts = "<h3>Probe loss per round (millionths)</h3>"
+    charts += svg_line(detail.probe_loss) if detail.probe_loss else '<p class="note">no probe loss recorded</p>'
+    charts += "<h3>Held-out accuracy per round</h3>"
+    charts += svg_line(heldout) if heldout else '<p class="note">no held-out accuracy recorded</p>'
+    if detail.heldout:
+        charts += _table(("round", "correct", "total"),
+                         [(_n(r), _n(correct), _n(count)) for r, correct, count in detail.heldout])
+    return _section(f"dacp-{i}", f"DACP job {detail.job_id}", summary + rounds + workers + charts)
+
+
 def render(v: Mapping[str, object], *, generated_at: float) -> str:
     ov = v.get("overview")
     parts = []
@@ -111,7 +134,10 @@ def render(v: Mapping[str, object], *, generated_at: float) -> str:
           _t(w.fingerprint_prefix + "..."), _t(",".join(w.labels) or "-"), _n(w.jobs_running))
          for w in (v.get("workers") or ())])))
     djobs, drounds = v.get("dacp_jobs") or (), v.get("dacp_rounds") or ()
-    if djobs:
+    details = v.get("dacp_details") or ()
+    if details:
+        parts.extend(_dacp_section(i, detail) for i, detail in enumerate(details, start=1))
+    elif djobs:
         by_job = v.get("dacp_rounds_by_job") or {djobs[0].job_id: drounds}
         inner = _table(("job", "status", "head round", "rounds by state"),
                        [(_t(j.job_id), _t(j.status), _t("-" if j.head_round is None else j.head_round),
@@ -130,7 +156,10 @@ def render(v: Mapping[str, object], *, generated_at: float) -> str:
         [(_t(x.id), _t(x.kind), _t(x.target or "-"), _t(_utc(x.created)), _t(x.status), _t("yes" if x.incumbent else "no"))
          for x in (v.get("experiments") or ())])))
     nav = "<nav>" + "".join(f'<a href="#{a}">{_t(a)}</a>' for a in
-                            ("overview", "task", "jobs", "workers", "experiments")) + "</nav>"
+                            ("overview", "task", "jobs", "workers", "experiments"))
+    if details:
+        nav += '<a href="#dacp-1">DACP</a>'
+    nav += "</nav>"
     stamp = _t("generated " + _utc(generated_at) + " UTC; read-only snapshot of the state store")
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
@@ -147,7 +176,7 @@ def collect_all(conn) -> dict:
     task = (views.task_events(conn, task_id, after_seq=max(last_seq - lim, 0), limit=lim) if task_id
             else views.TaskView("", None, ()))
     djobs = views.dacp_jobs(conn)
-    by_job = {j.job_id: views.dacp_rounds(conn, j.job_id, limit=ROW_LIMIT) for j in djobs}
+    details = tuple(detail for j in djobs if (detail := views.dacp_detail(conn, j.job_id)) is not None)
     return {"overview": views.overview(conn), "task": task, "jobs": views.jobs(conn, limit=lim),
-            "workers": views.workers(conn), "dacp_jobs": djobs, "dacp_rounds_by_job": by_job,
+            "workers": views.workers(conn), "dacp_details": details,
             "experiments": views.experiments(conn)}

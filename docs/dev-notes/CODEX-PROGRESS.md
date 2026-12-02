@@ -20,6 +20,7 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T30 | Simulated checkpoint verification, poisoned-tail walkback, and continuation by an independent coordinator. | 81 passed across simulation, checkpoints, DACP boundaries, network and authority isolation. |
 | T32 | Builds deterministic training/evaluation datasets and held-out ID artifacts through the local sandbox. | Final relevant runs: 114 passed and 45 passed. |
 | T36 | Documents the supported DACP workflow and its current limits; adds the three design findings to OPEN-BUGS. | `tests/test_docs_paths.py`: 3 passed; all 11 source/test paths named in `docs/DACP.md` exist. |
+| UX-T05 | Read-only watch panel and per-job HTML report with DACP counts and ledger charts. | 206 passed across UI, DACP workflow and store, network and authority isolation. |
 
 ## Skipped / refuted
 
@@ -103,4 +104,12 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 
 - 2026-12-02, T36: added the DACP user guide, documented the current T32 command and JSON result keys, listed actual record and verification layers, and marked backends/hardware and skipped tickets as unverified. Added DACP-F1 to F3 to OPEN-BUGS, each marked no test yet. `tests/test_docs_paths.py` passed; all source and test paths named in `docs/DACP.md` were checked to exist.
 
-Next: UX-T05. Live-device checks T14b, T33, T34 and T35 remain pending opt-in; T31 remains SKIPPED-UNCLEAR under Questions.
+- 2026-12-02, UX-T05: three CLI and view tests failed before the panel was implemented. The final run verified
+  per-job totals, closed rejection reasons, HTML charts, and that SQLite never reads the spot-key column from
+  the watch and report collectors.
+- Scheduled full suite for UX-T05 (macOS, Python 3.12, 257 files across four pytest processes in a checkout
+  without spaces): 5652 passed, 13 skipped, 5 xfailed, 1 existing failure, 13:58 wall.
+  `tests/test_dacp_sandbox_gpu.py::test_ld_library_path_is_set_only_with_wsl_cuda` still fails when the
+  `Popen` mock intercepts the macOS `/bin/ps` call, which supplies no `env` argument.
+
+BLOCKED: T31 needs an approved worker dependency path, and T33/T34 need the strict preflight layout contract. Live checks remain pending opt-in.
