@@ -111,21 +111,28 @@ class RoundDriver:
         labels.scan(self.conn, self.store, self.gateway, digest)
         return digest
 
+    def _train_inputs(self, spec, spec_hash):
+        return {"job.json": self.job_hash, "a.hdt": self.manifest.a_file, "round.json": spec_hash,
+                "state.hdt": spec.state, "shard.tok": spec.shard}
+
+    def _tree_bytes(self, inputs):
+        return trees.encode_manifest([{"path": path, "sha256": digest,
+                                      "size": index.get(self.conn, digest)["size"]}
+                                     for path, digest in inputs.items()])
+
     def _tree_job(self, worker, entry, wall_s, inputs, expected):
         members = tuple(dict.fromkeys(inputs.values()))
         labels.require_public(self.conn, members)
         if self._base.intersection(members):
             raise ValueError("base weights must stay on each machine")
-        entries = []
-        for path, digest in inputs.items():
+        for digest in members:
             row = index.get(self.conn, digest)
             if row["origin"].startswith("worker:"):
                 raise ValueError("worker outputs cannot be sent as training inputs")
             if row["scanned_at"] is None:
                 labels.scan(self.conn, self.store, self.gateway, digest)
-            entries.append({"path": path, "sha256": digest, "size": row["size"]})
         parents = [index.label_id(digest) for digest in members]
-        data = trees.encode_manifest(entries)
+        data = self._tree_bytes(inputs)
         if sha256(data).hexdigest() in self._base:
             raise ValueError("base weights must stay on each machine")
         tree = self._put(data, "config", parents)
@@ -189,9 +196,7 @@ class RoundDriver:
                                                            (self.job_hash, head.state, shard)])
             try:
                 remote, tree = self._tree_job(slot.worker_id, "train", math.ceil(job.round_deadline_ms / 1000),
-                                              {"job.json": self.job_hash, "a.hdt": job.a_file,
-                                               "round.json": spec_hash, "state.hdt": head.state, "shard.tok": shard},
-                                              expected)
+                                              self._train_inputs(stored, spec_hash), expected)
                 return remote, spec_hash, tree
             except labels.Unsendable as exc:
                 salt = stored.salt + 1
@@ -381,6 +386,44 @@ class RoundDriver:
             "LEFT JOIN artifacts a ON a.hash=s.receipt_hash WHERE s.job_id=?", (self.manifest.job_id,)).fetchone()[0]
         return sent + received
 
+    def _spot_check(self, current, head_hash, head, screened, cfg):
+        job = self.manifest
+        if not job.spot_num:
+            return current
+        number = seeds.spot_draw(bytes.fromhex(self.job["spot_key"]), job.job_id, current.round,
+                                 rounds.accepted(current), job.spot_num, job.spot_den)
+        if number is None:
+            return current
+        slot = current.slots[number]
+        row = self._slot_row(current.round, head.lineage, slot)
+        spec = records.decode(self.store.get(row["round_spec"]), kind="dacp/round")
+        tree = sha256(self._tree_bytes(self._train_inputs(spec, row["round_spec"]))).hexdigest()
+        try:
+            data = localrun.recompute_slot(self.conn, self.store, self.gateway, tree, cfg, work_root=self.work_root)
+            evaluator_delta = tensorfile.decode(data)[0]
+        except (ArtifactCorrupt, ArtifactNotFound, localrun.LocalRunError, tensorfile.TensorFileError):
+            dstore.insert_spot_check(self.conn, job.job_id, head.lineage, current.round, number, None, 0, "unavailable")
+            return current
+        parents = [index.label_id(h) for h in (row["round_spec"], spec.state)]
+        digest = labels.record_public(self.conn, self.store, data, kind="checkpoint", parents=parents)
+        delta, receipt, _, lease = screened[number]
+        verdict, difference = verify.spot_verdict(delta, evaluator_delta, job)
+        dstore.insert_spot_check(self.conn, job.job_id, head.lineage, current.round, number, digest,
+                                 difference, "ok" if verdict.ok else "mismatch")
+        event = rounds.RoundEvent(rounds.REv.SPOT, self.clock_ms(), number,
+                                 status="ok" if verdict.ok else "reject", reason=verdict.reason)
+        if verdict.ok:
+            return self._step(current, event, head_hash, head.lineage)[0]
+        if not job.enforce:
+            return self._step(current, event, head_hash, head.lineage, would_reject=True)[0]
+        self._fault(slot, lease)
+        rejected = replace(slot, state=rounds.SlotState.REJECTED, reason="spot")
+        dstore.upsert_slot(self.conn, job.job_id, head.lineage, current.round, rejected, verdict="rejected")
+        # The local trainer has no yield control and completes every configured step.
+        screened[number] = (evaluator_delta, replace(receipt, steps_done=job.steps_h, yielded=False), digest, None)
+        return self._step(current, event, head_hash, head.lineage, round_spec=row["round_spec"],
+                          delta_hash=digest, verdict="accepted")[0]
+
     def _finish_aggregate(self, current, head_hash, head, theta, screened, cfg):
         job = self.manifest
         accepted = rounds.accepted(current)
@@ -450,6 +493,7 @@ class RoundDriver:
             theta = self._tensor(head.state)
             current, screened = self._screen_slots(round_, head_hash, head, theta)
             current, eval1 = self._probe_slots(current, head_hash, head, theta, screened, local_cfg)
+            current = self._spot_check(current, head_hash, head, screened, local_cfg)
             event = rounds.RoundEvent(rounds.REv.EVAL1_DONE, self.clock_ms())
             current = rounds.step(current, event, deadline_ms=self.manifest.round_deadline_ms,
                                   min_accept=self.manifest.min_accept, enforce=self.manifest.enforce).round

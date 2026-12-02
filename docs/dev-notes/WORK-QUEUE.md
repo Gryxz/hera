@@ -32,8 +32,8 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] C02 (3cc6b8f) T15 Worker: run `train` jobs. Linux fake trainer and worker regressions passed. Live preflight remains a hardware check.
 - [x] C03 (682eb19) T20 Local sandboxed runs on the coordinator. Fake recomputation matches the worker byte for byte.
 - [x] C04 (af865f7) T22 Round driver, part 1. Fake workers delivered both slots, recovered from busy and lost leases, and refused extra or late outputs.
-- [x] C05 T23 Round driver, part 2. Verified screening, calibration, rollback, momentum reset, and checkpoint ledger records.
-- [ ] C06 T24 Spot-check recompute
+- [x] C05 (24a8fed) T23 Round driver, part 2. Verified screening, calibration, rollback, momentum reset, and checkpoint ledger records.
+- [x] C06 T24 Spot-check recompute. Verified exact matches, local replacement, calibration, and unavailable recomputation.
 - [ ] C07 T25 Run loop, restart, lock, metrics
 - [ ] C08 T26 Replicate to mirrors
 - [ ] C09 T27 Import and takeover

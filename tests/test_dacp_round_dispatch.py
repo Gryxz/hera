@@ -36,7 +36,7 @@ def world(conn, certs, env, job_args, tmp_path, request, hera_home):  # noqa: F8
     base_model = put(env, env[1].get(env[1].put_tree(weights)), kind="weights")
     examples = tuple(tensorfile.Example(100 + i, i % 2, (i + 10,)) for i in range(16))
     train = put(env, tensorfile.encode_tokens({"train": examples}))
-    params = dict(job_args["params"], slots=2, min_accept=1, round_deadline_ms=30_000)
+    params = dict(job_args["params"], slots=2, min_accept=1, round_deadline_ms=30_000, spot_num=0)
     if isinstance(options, dict):
         params.update(options.get("params", {}))
     job_hash = coordinator.create_job(conn, cloud.store, cloud.gw, **dict(
