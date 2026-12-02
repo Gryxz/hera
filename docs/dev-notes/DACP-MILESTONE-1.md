@@ -94,7 +94,7 @@ authority over its own job, that **replicate checkpoints and cross-verify, with 
 and CPython; T06 pins it with fixed vectors, and CI runs both). Mirror upload throughput for a base model (1 to 3 GB in
 1 MiB slices): not needed, because the mirror never receives the base model, only its hash.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR2: where training libraries live (rule 1)
 
@@ -120,7 +120,7 @@ neither is the judge (rule 5).
 invented here. Whether PyTorch MPS beats MLX on the M1 Pro (one blog measured 2.2 to 5.7 times; research report,
 2026-12-01): measure first, MLX is the default.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR3: GPU access inside the sandbox
 
@@ -168,7 +168,7 @@ CUDA under bwrap on WSL2.
 the `/usr/lib/wsl` mounts; whether CUDA needs `/sys`. Native-Linux NVIDIA (`/dev/nvidia*`) and ROCm are not designed.
 Raising `iogpu.wired_limit_mb` needs sudo and is never done.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR4: delta format and outer optimiser
 
@@ -208,7 +208,7 @@ AdamW every round (DiLoCo keeps inner state) may cost quality; H = 50 is below D
 measures both against a single-machine baseline before the numbers are trusted. The inner learning rate (2e-4) is a
 starting value.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR5: verification strategy and cost budget
 
@@ -253,7 +253,7 @@ A second worker's agreement is still a claim. Public data means the coordinator 
 **Unverified.** Every tolerance value. Whether the wrong-label canary separates a label-flipping worker from honest
 noise at n = 2. The 3× forward-equivalent figure.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR6: privacy label of deltas and checkpoints
 
@@ -278,7 +278,7 @@ record that names hashes would be unsendable about once in 500 per hash, permane
 **Unverified.** Scanner false findings on real adapter bytes beyond the 20 MiB sampled. If a state file is ever
 blocked, the round is rolled back as `unsendable` and retried.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR7: cross-backend numerics
 
@@ -302,7 +302,7 @@ compared on one backend. Tolerances are measured, never guessed (DR5).
 If relative L2 after 50 steps is large (say above 0.5), layer 4 cannot tell lazy from honest across backends, and
 spot checks must then be compared against a same-backend recompute only.
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ### DR8: model, dataset and task for milestone 1
 
@@ -324,7 +324,7 @@ run). The code is dataset-agnostic: the owner supplies `{id, text, label}` lines
 **Unverified.** The licences of the model and of any dataset (owner to confirm before download; DBpedia-14 and
 Banking77 are candidates, neither checked here). The model's width and layer count (896 and 24 assumed for sizes).
 
-Owner decision:
+Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
 ## 3. Architecture
 
