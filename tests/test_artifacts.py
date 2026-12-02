@@ -642,3 +642,24 @@ def test_duplicate_file_content_in_tree_stored_once(store, tmp_path):
     dest = tmp_path / "o"
     store.materialize(store.put_tree(root), dest)
     assert tree_snapshot(dest) == tree_snapshot(root)
+
+
+def test_gc_refuses_when_a_tree_manifest_is_over_the_size_limit(tmp_path, monkeypatch):
+    import time
+    from hera.artifacts import gc, manifest
+    from hera.store import db
+    s = LocalArtifactStore(tmp_path / "artifacts-gc")
+    conn = db.connect(":memory:")
+    big = manifest.encode_manifest([{"path": "a.txt", "sha256": "0" * 64, "size": 1}])
+    monkeypatch.setattr(manifest, "MAX_MANIFEST_BYTES", len(big) - 1)
+    h = s.put(big)
+    old = time.time() - 3 * 24 * 3600
+    os.utime(s.object_path(h), (old, old))
+    from hera.artifacts import index
+    index.record(conn, s, h, kind="manifest", label="public", origin="local:test")
+    index.pin(conn, h, "keep", actor="human:test")
+    if conn.in_transaction:
+        conn.commit()
+    with pytest.raises(gc.GcError):
+        gc.plan(conn, s)
+    conn.close()

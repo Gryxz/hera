@@ -68,7 +68,6 @@ def test_gc_apply_deletes_part_file_that_resumed_after_plan(conn, store):
     assert part.exists(), "gc deleted a .part that was receiving slices (fresh mtime)"
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ARTIFACTS-3: put_tree allows manifests over MAX_MANIFEST_BYTES but gc then ignores their members, deleting a pinned tree's files")
 def test_gc_deletes_members_of_pinned_tree_with_large_manifest(conn, store, tmp_path, monkeypatch):
     # Simulate a tree with ~500k files (manifest > MAX_MANIFEST_BYTES) with a small limit.
     monkeypatch.setattr(manifest, "MAX_MANIFEST_BYTES", 150)

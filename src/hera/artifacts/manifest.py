@@ -93,6 +93,8 @@ def _no_dupes(pairs):
 
 def parse_manifest(data: bytes) -> list[dict[str, Any]]:
     """Parse ``data`` strictly; it must be exactly the canonical encoding of its own content."""
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise TreeError("manifest is larger than the limit")
     try:
         obj = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dupes)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -150,7 +152,10 @@ def put_tree(store, root: str | os.PathLike) -> str:
     for rel, abspath in found:
         h = store.put_file(abspath)
         entries.append({"path": rel, "sha256": h, "size": store.object_path(h).stat().st_size})
-    return store.put(encode_manifest(entries))
+    data = encode_manifest(entries)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise TreeError(f"tree manifest is {len(data)} bytes, over the {MAX_MANIFEST_BYTES} byte limit")
+    return store.put(data)
 
 
 # -- verify ------------------------------------------------------------------------------------

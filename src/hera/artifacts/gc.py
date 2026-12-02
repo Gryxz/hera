@@ -26,6 +26,10 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX62 = re.compile(r"[0-9a-f]{62}")
 
 
+class GcError(RuntimeError):
+    """gc cannot build a complete root set."""
+
+
 @dataclass
 class Candidate:
     kind: str                 # "indexed" | "unindexed" | "temp"
@@ -62,7 +66,13 @@ def _members(store: LocalArtifactStore, h: str) -> list[str]:
     try:
         path = store.object_path(h)
         st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > manifest.MAX_MANIFEST_BYTES:
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        if st.st_size > manifest.MAX_MANIFEST_BYTES:
+            with open(path, "rb") as fh:
+                head = fh.read(12)
+            if head == b'{"entries":[':            # how every canonical manifest starts
+                raise GcError(f"tree manifest {h} is over the size limit; refusing to collect")
             return []
         data = path.read_bytes()
     except (OSError, ValueError):
