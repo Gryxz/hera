@@ -13,7 +13,7 @@ HERA is a safety-first runner for coding agents. Its parts:
 - All fixes so far are committed. The full suite passed with 5032 passed, 120 skipped and 0 failed.
 - Every remaining known bug has a test marked `@pytest.mark.xfail(strict=True, reason="OPEN BUG <ID>: ...")`.
 - The list with details is in [OPEN-BUGS.md](OPEN-BUGS.md). `grep -rn "OPEN BUG" tests/` finds every test.
-- The newest workflow findings are **not yet adversarially verified**. Check each one before fixing it.
+- 59 of the open bugs were already reviewed by a skeptic agent, all except ORACLE-1. Still confirm each one before fixing it.
 
 ## Setup and tests
 ```
@@ -47,20 +47,15 @@ python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'   # or the setup s
    - SANDBOX-1: sandboxed code can list the login keychain through securityd.
    - SCANNERS-5: a card number followed by an expiry or CVV is missed.
    - ARTIFACTS-3: gc deletes the members of a pinned tree whose manifest is over 64 MiB.
+   - DECIDE-1: the model-launch target parser misreads `--check-hash-based-pycs <value>`, so the wrong module is picked.
 2. **Medium:** sandbox and workspace, the privacy scanners, gateway errors, DHCA (the worker-protocol entries), artifacts and gc races, ledger window caps, providers parsing, toolpacks, LOOP-1, ORCH-1 and ORCH-2.
 3. **Low:** the rest.
 4. **Needs the owner's decision; don't fix without asking:**
    - DATASET-1: what privacy class a run's dataset export should use.
    - PROMO-1: whether open disputes count as failures in the rollback rate.
 
-## Areas not fully hunted yet
-If the latest OPEN-BUGS.md doesn't list findings for these, hunt them:
-- `doctor.py` and `scripts/setup-*.sh`
-- `agent/tools.py`, `agent/policy.py` and `agent/prompts.py`
-- `inference/`
-- `cli.py` and `config.py`
-- `decide/`, `decisions.py` and `modelpolicy.py`
-- `oracle/`
+## Coverage
+Every area has been hunted once, by one finder and one skeptic each. A second loop-until-dry round over the areas with the most findings is worthwhile: scanners, providers, toolpacks, artifacts, cli.
 
 ## Also
 - Later cleanup, not bugs: [CLEANUP-LATER.md](CLEANUP-LATER.md).
