@@ -1515,10 +1515,6 @@ def _verify_on_worker(conn, repo, cs, a):
     return results
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 # -- hera artifact (docs/ARTIFACTS.md sections 4, 6, 8) ---------------------------------------------------
 def _artifact_parser(sub) -> None:
     from .artifacts import index
@@ -2925,3 +2921,7 @@ def _model(a) -> int:
         return 2
     print(f"Removed {name}. HERA will no longer run it.")
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
