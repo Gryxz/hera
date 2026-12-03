@@ -44,6 +44,18 @@ These differences from the Python transport are known and accepted by the plan:
 - Python's model path judges no address. If the child refuses a model host's address
   (`address_not_global`), the reason is `transport error: URLError`, as for any failure before
   the reply.
+- The model POST says `User-Agent: hera-gateway/1`; urllib says `Python-urllib/3.x` and adds
+  `Connection: close`. Only the bytes on the wire differ, not the result or the row.
+- The tool and worker seams name no destination, so with several of one kind on one host and
+  port `connect` may open another one than the request is for (`_choose`). `request` then opens
+  the right one after the "sent" row is written; if that fails, the result is a transport error
+  that may have arrived, with no `NOT_DELIVERED`. Destinations on one host and path that `_choose`
+  cannot tell apart and that differ in more than cap and timeout (a pin, a client certificate),
+  or of which none has both the largest cap and the largest timeout, end with
+  `transport error: NativeGatewayError` where Python would have sent.
+- Under `HERA_GATEWAY=rust` with the child unusable, a tool send, or a worker send to a host
+  name, is blocked as "... did not resolve": the gateway rewrites every resolver exception
+  (GW:803, GW:1156). Nothing falls back; `describe` names the cause.
 """
 from __future__ import annotations
 
@@ -60,7 +72,7 @@ import threading
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Mapping
+from typing import BinaryIO, Callable, Iterable, Mapping, Sequence
 
 from .gateway import (OVERSIZE_RESPONSE, PROXY_ENV, TOOL_TIMEOUT, Destination, ProxyUnsupported,
                       SendResult, remote_proxy_for)
@@ -221,7 +233,8 @@ def _model_failure(code: str, stage: str, may_have_arrived: bool) -> SendResult:
 
     Mirrors `_post`: a timeout is `TOOL_TIMEOUT`; urllib wraps every error raised before the reply
     in `URLError`; errors while reading the reply keep their own class name. `may_have_arrived`
-    comes from the frame, which applies `_may_have_arrived`'s rule (hera-ipc `may_have_arrived`)."""
+    comes from the frame, which applies `_may_have_arrived`'s rule (hera-ipc `may_have_arrived`),
+    also for a pair that cannot occur here: trusting the frame is the side that counts the send."""
     if code == "deadline":
         reason = TOOL_TIMEOUT
     elif (code, stage) == ("response_too_large", "read"):
@@ -258,7 +271,7 @@ def encode_frame(header: dict, body: bytes = b"") -> bytes:
     return struct.pack(">I", len(data)) + data + struct.pack(">I", len(body)) + bytes(body)
 
 
-def read_frame(stream) -> tuple[bytes, bytes] | None:
+def read_frame(stream: BinaryIO) -> tuple[bytes, bytes] | None:
     """Read one raw frame; None when the stream ends cleanly before it. Mirrors hera-ipc
     `read_frame`: a length is checked before the bytes it announces are read."""
     prefix = stream.read(4)
@@ -480,8 +493,9 @@ class Client:
     The lock is re-entrant. Each round trip takes it, and a connection holds it from `open` until
     it is closed, so no other call can drop the held connection in between (amendment A1)."""
 
-    def __init__(self, argv, *, allow_test_binary: bool = False, test_resolve=(), test_connect=(),
-                 test_allow_loopback: bool = False,
+    def __init__(self, argv: Sequence[str | os.PathLike], *, allow_test_binary: bool = False,
+                 test_resolve: Iterable[tuple[str, str]] = (),
+                 test_connect: Iterable[tuple[str, str]] = (), test_allow_loopback: bool = False,
                  extra_env: Mapping[str, str] | None = None) -> None:
         self.argv = [str(a) for a in argv]
         self.allow_test_binary = allow_test_binary
@@ -676,7 +690,8 @@ def _exchange_header(id_: int, dest: str, method: str, target: str,
             "headers": [list(h) for h in headers], "deadline_ms": deadline_ms}
 
 
-def _test_seam_fields(test_resolve, test_connect, test_allow_loopback: bool) -> dict:
+def _test_seam_fields(test_resolve: Iterable[tuple[str, str]],
+                      test_connect: Iterable[tuple[str, str]], test_allow_loopback: bool) -> dict:
     """The `configure` fields of a `test-seams` build, only those given (section 4.6 item 4)."""
     fields: dict = {}
     if test_resolve:
@@ -982,11 +997,15 @@ class NativeConnection:
         return left
 
     def connect(self) -> None:
-        """`open` the first configured destination of this kind at this host and port.
+        """`open` a configured destination of this kind at this host and port.
 
-        A worker whose certificate does not match its pin does not raise: the connection is
-        closed and `peer_certificate` returns None, so the gateway writes its "blocked" row with
-        `PIN_MISMATCH` (GW:1210-1217, amendment A1)."""
+        The seam names no destination, so the one with the longest `timeout_ms` is opened first:
+        the child bounds an `open` by that and by `deadline_ms`, the gateway's own time left.
+        A worker whose certificate does not match the pin of the one opened is tried with the
+        next pin configured there; the gateway compares the certificate with its own pin anyway
+        (GW:1219-1226). When no pin matches, the connection is closed and `peer_certificate`
+        returns None, so the gateway writes its "blocked" row with `PIN_MISMATCH` (amendment
+        A1). `request` opens the destination it is for if that is another one."""
         left = self._time_left()
         client = self.transport.require_client()
         if not client.acquire(left):
@@ -997,7 +1016,15 @@ class NativeConnection:
             candidates = _candidates(wanted, (self.kind,), self.host, self.port)
             if not candidates:
                 raise NativeGatewayError("no configured destination has this host")
-            self._open(wanted, candidates[0]["name"], left)
+            tried_pins: set[str | None] = set()
+            for d in sorted(candidates, key=lambda d: -d["timeout_ms"]):
+                pin = d.get("worker", {}).get("pin_sha256")
+                if pin in tried_pins:
+                    continue
+                tried_pins.add(pin)
+                self._open(wanted, d["name"], self._time_left())
+                if self._held is not None:
+                    return
         except BaseException:
             self._release()
             raise
@@ -1020,9 +1047,10 @@ class NativeConnection:
     def request(self, method: str, target: str, body=None, headers: Mapping | None = None) -> None:
         """Check the request as http.client would and keep it for `getresponse`.
 
-        The destination is the configured one at this host and port whose path is the target's
-        and whose own headers are all among `headers`; those headers are left out, because the
-        child adds them itself. If that is not the destination opened, it is opened instead."""
+        The destination is the one `_choose` picks among those at this host and port; its own
+        headers are left out, because the child adds them itself, and the request is refused if
+        a header of any of those destinations would still be sent. If that is not the
+        destination opened, it is opened instead."""
         headers = {name: str(value) if isinstance(value, int) else value
                    for name, value in (headers or {}).items()}
         check_request(target, headers)
@@ -1031,13 +1059,16 @@ class NativeConnection:
         if self._held is None:
             raise NativeGatewayError("the connection is not open")
         wanted = self.transport.wanted()
-        dest = _choose(wanted, self.kind, self.host, self.port, target, headers)
+        candidates = _candidates(wanted, (self.kind,), self.host, self.port)
+        dest = _choose(candidates, target, headers)
+        own = {name.lower() for name, _ in dest["secret_headers"]}
+        sent = [(name, value) for name, value in headers.items() if name.lower() not in own]
+        if any(header in _secrets(d) for d in candidates for header in sent):
+            raise NativeGatewayError("a destination's own header would travel outside configure")
         if dest["name"] != self._held.dest:
             self._open(wanted, dest["name"], self._time_left())
             if self._held is None:
                 raise NativeGatewayError("the gateway child refused the destination's pin")
-        own = {name.lower() for name, _ in dest["secret_headers"]}
-        sent = [(name, value) for name, value in headers.items() if name.lower() not in own]
         self._pending = (method, target, sent, b"" if body is None else bytes(body))
 
     def getresponse(self) -> NativeResponse:
@@ -1066,19 +1097,49 @@ class NativeConnection:
     def _release(self) -> None:
         client, self._client = self._client, None
         if client is not None:
-            client.release()
+            try:
+                client.release()
+            except RuntimeError:        # released on another thread than `connect` ran on
+                pass
 
 
-def _choose(wanted: list[dict], kind: str, host: str, port: int, target: str,
-            headers: Mapping) -> dict:
-    """The destination a request is for. Candidates that still tie are the same for the
-    transport, so the first in key order is taken."""
+def _choose(candidates: list[dict], target: str, headers: Mapping) -> dict:
+    """The destination among `candidates` (one kind, one host and port) a request is for.
+
+    A match has the target's path and all its own headers among `headers`. Of the matches only
+    those with the most own headers are kept: a tool or worker destination may not name a header
+    the gateway sets itself (GW:129, GW:171), so that is the sending destination's own set, and
+    none of its headers is left in the exchange. Matches still tied may differ in cap and timeout
+    only. The one with the largest of both is taken: the gateway reads its own cap plus one byte
+    (GW:1091, GW:1236) and passes its own time left as `deadline_ms`, so the most permissive one
+    gives Python's result. Ties that differ in anything else, or where no one is the most
+    permissive in both, raise `NativeGatewayError`."""
     path = target.split("?", 1)[0]
     given = set(headers.items())
-    for d in _candidates(wanted, (kind,), host, port):
-        if d["path_prefix"] == path and {tuple(h) for h in d["secret_headers"]} <= given:
-            return d
-    raise NativeGatewayError("no configured destination matches this request")
+    matches = [d for d in candidates if d["path_prefix"] == path and _secrets(d) <= given]
+    if not matches:
+        raise NativeGatewayError("no configured destination matches this request")
+    most = max(len(_secrets(d)) for d in matches)
+    return _most_permissive([d for d in matches if len(_secrets(d)) == most])
+
+
+def _secrets(d: dict) -> frozenset[tuple[str, str]]:
+    """A child destination's own headers, as (name, value) pairs."""
+    return frozenset(tuple(h) for h in d["secret_headers"])
+
+
+def _most_permissive(tied: list[dict]) -> dict:
+    """The tied destination with the largest cap and the largest timeout (see `_choose`)."""
+    def identity(d: dict) -> dict:
+        rest = {k: v for k, v in d.items()
+                if k not in ("name", "max_response_bytes", "timeout_ms", "secret_headers")}
+        return {**rest, "secret_headers": _secrets(d)}
+    if any(identity(d) != identity(tied[0]) for d in tied):
+        raise NativeGatewayError("destinations on one host and path differ in more than limits")
+    best = max(tied, key=lambda d: (d["max_response_bytes"], d["timeout_ms"]))
+    if any(d["timeout_ms"] > best["timeout_ms"] for d in tied):
+        raise NativeGatewayError("no destination on this host and path has the widest limits")
+    return best
 
 
 # ---- binary, mode, selection ------------------------------------------------------------------

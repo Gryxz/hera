@@ -743,6 +743,80 @@ def test_the_right_destination_is_chosen_among_several_on_one_host(tmp_path, con
     assert exchange["header"]["dest"] == "tool:pkgdocs" and exchange["held"] is True
 
 
+def tool_at(key: str, headers: dict, cap: int, timeout_s: float = 20) -> Destination:
+    """A tool at TOOL_URL, beside `tool_dest()` (timeout 20 s)."""
+    return Destination(key, TOOL_URL, headers, tool=ToolEndpoint("GET", timeout_s, cap, ("package",)))
+
+
+def send_tool_both(tmp_path, clients, dests, body_size):
+    """`send_tool` through the Python seams and through the fake child, with a body of
+    `body_size` bytes; returns both results, both rows and the child's log."""
+    py_conn = db.connect(":memory:")
+    py = send_tool(gateway(py_conn, dests, **python_seams([PUBLIC_IP], body=b"x" * body_size)))
+    client, log = clients(tmp_path, replies={"resolve": [{"addresses": [PUBLIC_IP]}],
+                                             "exchange": [{"status": 200, "body_size": body_size}]})
+    rust_conn = db.connect(":memory:")
+    rust = send_tool(native_gateway(rust_conn, client, dests))
+    return py, rows(py_conn), rust, rows(rust_conn), log
+
+
+@pytest.mark.parametrize("other_headers", [{}, {"Authorization": TOOL_KEY}],
+                         ids=["other without headers", "other with the same headers"])
+@pytest.mark.parametrize("other_cap", [5, 1000])
+def test_tools_sharing_a_url_give_the_python_result(tmp_path, clients, other_headers, other_cap):
+    dests = {"tool:aaa": tool_at("tool:aaa", other_headers, other_cap),
+             "tool:pkgdocs": tool_dest(cap=40)}
+    py, py_rows, rust, rust_rows, log = send_tool_both(tmp_path, clients, dests, 50)
+    assert rust == py and rust_rows == py_rows
+    assert rust.truncated and rust.body == b"x" * 40
+    for e in entries(log):
+        if e["header"]["type"] != "configure":
+            assert TOOL_KEY not in json.dumps(e), e["header"]["type"]
+
+
+def test_tools_sharing_a_url_with_crossed_limits_are_refused(tmp_path, clients):
+    dests = {"tool:aaa": tool_at("tool:aaa", {"Authorization": TOOL_KEY}, 1000, timeout_s=5),
+             "tool:pkgdocs": tool_dest(cap=40)}
+    _, _, rust, rust_rows, log = send_tool_both(tmp_path, clients, dests, 50)
+    assert (rust.sent, rust.reason) == (False, "transport error: NativeGatewayError")
+    assert rust.may_have_arrived and rust_rows[-1]["decision"] == "sent"
+    assert frames_of(log, "exchange") == []
+
+
+def test_workers_sharing_a_url_with_other_pins_are_refused(tmp_path):
+    crt, key = certs(tmp_path)
+    other = Destination("other", WORKER_URL, {"Authorization": WORKER_KEY},
+                        worker=WorkerEndpoint(hashlib.sha256(OTHER_DER).hexdigest(), crt, key,
+                                              timeout_s=30, max_response_bytes=2_000_000))
+    candidates = [native.child_destination("other", other, 5.0),
+                  native.child_destination("w", worker_dest(tmp_path), 5.0)]
+    headers = {"Host": "pc-1.lan.invented:8443", "Authorization": WORKER_KEY}
+    with pytest.raises(native.NativeGatewayError) as raised:
+        native._choose(candidates, "/v1/dhca", headers)
+    assert WORKER_KEY not in str(raised.value)
+
+
+def test_a_worker_beside_one_with_another_pin_sends_as_python_does(tmp_path, clients):
+    crt, key = certs(tmp_path)
+    other = Destination("a-other", "https://pc-1.lan.invented:8443/v1/other", {},
+                        worker=WorkerEndpoint(hashlib.sha256(OTHER_DER).hexdigest(), crt, key,
+                                              timeout_s=30, max_response_bytes=2_000_000))
+    dests = {"a-other": other, "w": worker_dest(tmp_path)}
+    py_conn = db.connect(":memory:")
+    py = send_worker(gateway(py_conn, dests, **python_seams([LAN])))
+    client, log = clients(tmp_path, replies={
+        "resolve": [{"addresses": [LAN]}],
+        "open": [{"failure": {"code": "pin_mismatch", "stage": "handshake"}},
+                 {"der_hex": WORKER_DER.hex()}],
+        "exchange": [{"status": 200, "body": "ok"}]})
+    rust_conn = db.connect(":memory:")
+    rust = send_worker(native_gateway(rust_conn, client, dests))
+    assert rust == py and rows(rust_conn) == rows(py_conn) and rust.sent
+    assert [e["header"]["dest"] for e in frames_of(log, "open")] == ["a-other", "w"]
+    exchange, = frames_of(log, "exchange")
+    assert exchange["header"]["dest"] == "w" and exchange["held"] is True
+
+
 # ==== parity with the Python transport through a real Gateway ==================================
 SCENARIOS = {
     # name: (Python seam behaviour, fake child script)
