@@ -687,3 +687,10 @@ show the transport (section 4.5).
   not looser.
 - (d) The ten strict xfails `TRANSPORT_FIELD_PENDING` in `tests/test_gateway_native.py` are removed; those tests
   pass.
+- (e) Rows that reach no transport name the child's when a native transport is attached: a send to an unknown
+  destination (`carries({})`, so `rust`), an `https://` `HERA_HTTPS_PROXY` under `auto` (`ProxyUnsupported`, which
+  `_post` refuses before either transport is chosen; no byte is sent), and a remote URL that `urlsplit` rejects
+  while `HERA_HTTPS_PROXY` is set. `transport_for` treats each of these as "no proxy" and never raises, so the row
+  is always written (integration review of R7-A). Under `HERA_GATEWAY=rust` with no usable child, and under an
+  unknown `HERA_GATEWAY` value, the unavailable `NativeTransport(None)` is attached and rows say `rust`: nothing
+  falls back to Python. "When a native client exists" in (b) means "when a native transport is attached".

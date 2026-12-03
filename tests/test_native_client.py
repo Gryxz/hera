@@ -568,6 +568,24 @@ def test_a_send_the_proxy_applies_to(conn, tmp_path, monkeypatch, mode):
     assert [e["header"]["dest"] for e in frames_of(log, "exchange")] == ["prov"]
 
 
+@pytest.mark.parametrize("mode", ["auto", "rust"])
+def test_a_malformed_url_under_a_proxy_still_writes_its_row(conn, monkeypatch, mode):
+    """R7-A review: `transport_for` must not raise when the row is written. A remote URL that
+    `urlsplit` rejects, with HERA_HTTPS_PROXY set, made it raise ValueError, and the blocked row
+    was lost. The send is refused and its one row names the child's transport, as for any send
+    no proxy applies to."""
+    monkeypatch.setenv("HERA_HTTPS_PROXY", "http://127.0.0.1:9")
+    bad = Destination("bad", "https://[::1/v1", {"x-api-key": MODEL_KEY})
+    gw = gateway(conn, {"bad": bad})
+    native.NativeTransport(None, mode=mode).attach(gw)
+    assert gw.native.transport_for(bad) == "rust"
+    r = gw.send("bad", [Segment("unlabelled", b"x")], purpose="p", task_id="t1")
+    assert not r.sent
+    row, = rows(conn)
+    assert row["decision"] == "blocked" and row["reason"] == r.reason
+    assert json.loads(row["scanner_json"])["transport"] == "rust"
+
+
 def test_an_unusable_child_is_named_even_when_a_proxy_applies(conn):
     gw = gateway(conn, {"prov": model_dest()})
     native.NativeTransport(None).attach(gw)

@@ -159,6 +159,14 @@ None of these are recorded elsewhere in the repo. There is no `CODEX-PROGRESS.md
   - Each setup run deletes old `src/hera/_native` binaries before building, so `auto` never runs a stale one.
     Confirm.
   - `setup-mac.sh` builds `hera-gpu`, but `capability.py` never runs it on macOS. Build only `hera-gateway` there?
+- **R7-A integration review (2026-12-03)**
+  - Older bug, out of R7-A's scope: with `HERA_HTTPS_PROXY` set, a remote model URL that `urlsplit` rejects (for
+    example `https://[::1/v1`) gets a "sent" row, and then `ValueError` escapes `Gateway._post` from
+    `remote_proxy_for`. Nothing validates the URL earlier (`providers/registry._problem` checks only presence,
+    `add_destination` only the `http://` prefix). Fix: catch it in `_post` as a transport error, or reject such
+    URLs when a destination is added. `transport_for` no longer raises on it, so the row itself is safe.
+  - Cleanup: the docstring of `assert_each_transport_ran` in `tests/test_gateway_native.py` still says "Until the
+    row names its transport (OPEN BUG R7-A)". Left alone because R7-A froze those tests.
 
 ## Gaps the critic found
 

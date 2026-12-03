@@ -1008,7 +1008,9 @@ class Gateway:
         if self.native is None:
             return "python"
         dest = self.destinations.get(name)
-        return self.native.transport_for(dest) if dest is not None else "rust"
+        if dest is None:
+            return "rust" if self.native.carries({}) else "python"
+        return self.native.transport_for(dest)
 
     def _log(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
              scanner: dict, reason: str, payload: bytes) -> None:

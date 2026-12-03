@@ -74,6 +74,8 @@ planted.
 `hera doctor` shows the transport in use on its `gateway` line (`transport: rust` or `transport: python`). Each
 transmission-log row, sent or blocked, records the transport of its send under the `transport` key of its scanner
 detail (`scanner_json`): `rust` or `python`. Under `auto`, a send that `HERA_HTTPS_PROXY` applies to says `python`.
+A row whose send reaches no transport (an unknown destination, or a send refused before a transport is chosen) says
+`rust` whenever the child's transport is attached, including under `HERA_GATEWAY=rust` with no usable child.
 
 **Building.** When `cargo` is already on `PATH`, `setup-linux.sh` and `setup-mac.sh` run
 `cargo build --release --locked -p hera-gateway -p hera-gpu` in `rust/` (toolchain 1.97.0, pinned in
