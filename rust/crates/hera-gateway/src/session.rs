@@ -11,7 +11,7 @@ use std::time::Instant;
 use hera_ipc::{
     ChildMessage, Configure, Destination, Exchange, ExchangeFailure, ExchangeResponse, FatalCode,
     IpcError, Open, Opened, PROTOCOL_VERSION, ParentFrame, ParentMessage, Resolve, Stage,
-    write_child_frame,
+    TEST_SEAMS, write_child_frame,
 };
 
 use crate::connect::{self, Network, OpenConnection};
@@ -143,7 +143,9 @@ impl Session {
         }
     }
 
-    /// `hello`: accepted once, for protocol version 1, and answered with `hello_ok`.
+    /// `hello`: accepted once, for protocol version 1, and answered with `hello_ok`, whose
+    /// `features` list `test-seams` exactly when `hera-ipc` accepts the seam fields
+    /// ([`TEST_SEAMS`]).
     fn on_hello(&mut self, proto: u32, out: &mut impl Write) -> Result<Flow, Fatal> {
         if self.hello_seen {
             return Err(Fatal::UnexpectedMessage);
@@ -152,7 +154,7 @@ impl Session {
             return Err(Fatal::UnsupportedProto);
         }
         self.hello_seen = true;
-        let features = if cfg!(feature = "test-seams") {
+        let features = if TEST_SEAMS {
             vec!["test-seams".to_owned()]
         } else {
             Vec::new()

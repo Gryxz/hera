@@ -1,8 +1,8 @@
-# Tests may use unwrap, expect, panics and direct indexing (DR-RUST-2 section 6 item 3).
-# Library and binary code may not: the workspace lints deny them.
+# DR-RUST-2 section 6 item 3 lets tests use `unwrap` and `expect`, and nothing else the workspace
+# lints deny. Library and binary code may not use them either.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+# Not granted by section 6 item 3. Existing tests rely on these two exemptions, so they stay
+# until the owner records them in section 6 or those tests are rewritten.
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
-allow-dbg-in-tests = true
-allow-print-in-tests = true
