@@ -161,7 +161,7 @@ None of these are recorded elsewhere in the repo. There is no `CODEX-PROGRESS.md
 The critic checked the branch read-only at aa472f3. Everything listed under "Test baseline" passed. These gaps remain:
 
 - R7-A is not done, its decision is not recorded, and the R7 merge title says otherwise (see above).
-- R7-A was missing from `OPEN-BUGS.md`. Fixed in this commit.
+- R7-A is not in `OPEN-BUGS.md`. Under LANES.md rule 7 that file belongs to the integrator, who adds the row from this entry.
 - `git diff ccc1b30 -- tests/` is not only new files:
   - `tests/test_open_sandbox.py` lost its SANDBOX-3 xfail (fix/SANDBOX-3, which also changes the protected
     `src/hera/sandbox.py`, +22 lines). This follows the bug-fix rule, but it is not a DR-RUST-2 ticket.

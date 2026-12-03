@@ -51,8 +51,13 @@ gryxz moves the file in this table in a PR of its own.
 
 **Lane I (gryxz)**
 1. Merge PR 20 to `main`. Close PR 19 as superseded.
-2. Merge lane C's R4 PR. It changes only `privacy/gateway.py` and `privacy/native.py`, plus two new test files. It
-   merges cleanly onto `converge/20261203`, and its gateway tests pass there: 463 passed, 5 skipped.
+2. Merge lane C's Rust PR: R4, R7, R8 and the R1 audit, from `claude/happy-maxwell-l62nng`.
+   - Most of it is in lane C files: `rust/`, `privacy/gateway.py`, `privacy/native.py`, `doctor.py` and new test files.
+   - R8 also changes lane I files, so review those hunks: `.github/workflows/ci.yml` (new jobs `rust`,
+     `native-parity` and `no-go`), `scripts/setup-*.sh`, `scripts/setup-windows.ps1`, `pyproject.toml` (package data),
+     `.gitignore` and `docs/COMPATIBILITY.md`.
+   - It merges onto `converge/20261203` with no conflict.
+   - Add the R7-A row to `OPEN-BUGS.md` from `RUST-SESSION-HANDOVER.md`, or skip that if lane C has already fixed R7-A.
 3. Merge lane C's P1 PR (`config.py`, `paths.py`, `registry.py`, new `cli_state.py`).
 4. Bug hunts D1 (scanners), D3 (toolpacks) and D4 (artifacts), and the fixes. D2 and D5 cover the providers and the
    CLI: fix whatever falls in lane I's files, and use rule 2 for files owned by lane C.
@@ -74,9 +79,10 @@ gryxz moves the file in this table in a PR of its own.
    machines.
 
 **Lane C (Claude)**
-1. PR for R4. Then R7 (parity suite and transport visibility), which touches only lane C files.
-2. R8 (CI jobs and installers). It touches `.github/workflows/` and `scripts/`, which are lane I files, so it goes in as
-   a PR that gryxz reviews and merges.
+1. Done on the branch: R1A, R2, R3, R4, R5, R6, R7 and R8 (see `RUST-SESSION-HANDOVER.md`). Open: R7-A, the
+   `transport` field in the transmission row. Owner decision D-PROXY already says the row shows the transport, so
+   lane C does it next, in lane C files only.
+2. From now on, CI and setup-script changes go to gryxz as separate hunks for review (they are lane I files).
 3. CLI fallback P1, then P2 (without the `sandbox.py` line), P3, P4, P5, P7 and P9. P6 adds its one registration
    line under rule 6.
 4. R10 (proxy support in Rust) after P4.

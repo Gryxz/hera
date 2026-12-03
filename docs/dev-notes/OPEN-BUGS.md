@@ -19,13 +19,11 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 **Needs a design decision** (ask the user before fixing):
 - `DATASET-1` (tests/test_hunt7_dataset.py)
 - `PROMO-1` (tests/test_hunt8_promotion.py)
-- `R7-A` (tests/test_gateway_native.py)
 
 | ID | Where | Bug | Test |
 |---|---|---|---|
 | DATASET-1 | dataset.py `_repo_class` | Real runs never write `repo_policy`, so `hera dataset build` exports nothing. Decide whether to use the class at run time or the stricter of then and now. | tests/test_hunt7_dataset.py |
 | PROMO-1 | experiments/promotion.py `_rate` | Open `ORACLE_DISPUTED` verdicts count as failures in the rollback rate. Is that intended? | tests/test_hunt8_promotion.py |
-| R7-A | privacy/gateway.py `_log` / `_log_seq` | The transmission row does not record which transport carried the send (`transport` in `scanner_json`). Decide whether R4's 21 whole-row comparisons in tests/test_native_client.py drop the key, and confirm the value comes from `native.transport_for(dest)`. See RUST-SESSION-HANDOVER.md. | tests/test_gateway_native.py (10 strict xfails, `TRANSPORT_FIELD_PENDING`) |
 
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
 
