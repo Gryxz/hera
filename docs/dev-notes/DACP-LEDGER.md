@@ -1,5 +1,8 @@
 # DACP ledger
 
+Convergence carries integration's T15 and T20–T24 implementations. The loop's C01–C06 implementations
+were superseded. Its T15 and T20 hardening is tracked in the work queue.
+
 | Ticket | Status | Commit | Notes |
 |---|---|---|---|
 | T01 | done | f910806 | boundary tests pass vacuously for third-party/pure rules, as the ticket says |

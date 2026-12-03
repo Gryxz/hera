@@ -1,6 +1,6 @@
 # Codex progress
 
-Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under Questions)
+Phase: B (DACP and convergence)
 
 ## Done
 
@@ -22,11 +22,6 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 | T36 | Documents the supported DACP workflow and its current limits; adds the three design findings to OPEN-BUGS. | `tests/test_docs_paths.py`: 3 passed; all 11 source/test paths named in `docs/DACP.md` exist. |
 | UX-T05 | Read-only watch panel and per-job HTML report with DACP counts and ledger charts. | 206 passed across UI, DACP workflow and store, network and authority isolation. |
 
-## Skipped / refuted
-
-- DATASET-1 | SKIPPED-UNCLEAR | The approved recipe's old-class-unrecognized branch would replace an unknown repo_policy.class (which existing export tests treat as unlabelled) with a current public class. Its SELECT and UPDATE are separate autocommit statements and can overwrite a concurrent stricter class with a weaker one. Existing xfail reproduction remains unchanged.
-- PROMO-1 | SKIPPED-UNCLEAR | The approved recipe leaves `_rate` counting disputed verdicts in the rates recorded by `rollback_result`. It also leaves human promotion overrides for a disputed HOLD and human rollbacks during an open dispute, though the approved behavior says to block both actions. Existing xfail reproduction remains unchanged.
-
 ## Owner decisions
 
 - 2026-12-02, AGENTTOOLS-5: automatically escalate to the configured strong provider when no alternate is configured, subject to the existing checks.
@@ -42,11 +37,11 @@ Phase: B (integration handover queue, with DATASET-1 and PROMO-1 recorded under 
 - T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
 
 - T31 | What approved dependency path can connect the worker monitor to the capability sampler and DACP eligibility policy while preserving the worker import allowlist? T31 requires both dependencies, which the existing allowlist excludes.
-- DATASET-1 | Can the recipe preserve unknown existing classes as blocked and perform the stricter-only repo_policy update atomically? Concurrent writers can both read public, then a sensitive update can commit before a personal update that lowers it. The current recipe does not define these cases, so implementation is skipped until clarified.
-- PROMO-1 | Should the implementation change the recipe to filter disputed verdicts from reported rates and block human promotion overrides and human rollbacks while a dispute is open? The recipe's rollback guard only blocks rule-triggered rollback, and its rate fields still treat disputes as failures.
+- PROMO-1 | Should an open dispute also block a human rollback or a human override of a disputed HOLD?
 
 ## Log
 
+- Convergence carries DATASET-1 from loop B1, including the atomic stricter-only policy write and attempt-classification evidence in `b5fe0d6`. Loop B2 (`223a424`) closes PROMO-1's rate question and blocks rule-based actions during an open dispute.
 - 2026-12-02, T30: takeover simulation tests were written and failed before implementation. Verified the honest, corrupted-state and poisoned-tail cases, with B proceeding only from an adopted head. A and B use elapsed round numbers; verified rounds count committed checkpoints.
 - 2026-12-02, T24: seven tests failed and the no-draw control passed before implementation. Verified a fresh driver can recover the same original slot tree, and a v15 database migrates with prior results, artifact foreign keys and append-only protections intact. The known macOS CUDA mock was deselected in the broader check.
 

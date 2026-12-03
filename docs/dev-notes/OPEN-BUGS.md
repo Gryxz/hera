@@ -58,7 +58,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 |---|---|---|
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
-| B3 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
+| NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
 | SCANNERS-5 | Fix SCANNERS-5: card number followed by expiry/CVV is now matched by digit-group windows | src/hera/privacy/scanners/pii.py:68 _CARD / _has_card |
 | ARTIFACTS-3 | Fix ARTIFACTS-3: refuse trees with a manifest over the limit at put time; gc fails closed on an oversize manifest | src/hera/artifacts/manifest.py:139 put_tree / src/hera/artifacts/gc.py:65 _members |
 | DECIDE-1 | Fix DECIDE-1: parse interpreter options with values (--check-hash-based-pycs, clustered -uX) so the runtime is found | src/hera/modelpolicy.py:666 _python_target (used by _program / check_command / raw_runtime / escape_hatch) |
