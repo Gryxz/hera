@@ -130,7 +130,8 @@ extra_headers = { "anthropic-version" = "2023-06-01" }
 # tier = "cheap"
 
 # Subscription-CLI fallback (docs/dev-notes/DR-CLI-PROVIDERS.md). NOT AVAILABLE IN THIS VERSION: an
-# entry of kind "cli" is accepted but always shown as absent by `hera providers list`. When it lands
+# entry of kind "cli" is accepted but reported absent wherever providers are built (run, check, ...).
+# `hera providers list` does not build them yet and shows its key as "n/a" (ticket P6). When it lands
 # it serves only the implementer, only for public repositories, only when no API key and no local
 # model can be used. It has no url, no key_env, no headers: the vendor's own CLI holds its own
 # sign-in (in HERA_HOME/cli/<name>/store/, which HERA never opens) and runs in a jail whose only way

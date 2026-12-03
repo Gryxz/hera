@@ -245,7 +245,7 @@ def test_the_state_round_trips_and_is_written_private(tmp_path):
     cs.save(s, p)
     assert cs.load(p) == s
     assert stat.S_IMODE(p.stat().st_mode) == 0o600 and stat.S_IMODE(p.parent.stat().st_mode) == 0o700
-    assert not p.with_name(p.name + ".tmp").exists()
+    assert [x.name for x in p.parent.iterdir()] == ["cli-state.json"]     # no temporary file left
     doc = json.loads(p.read_text())
     assert doc["format"] == cs.FORMAT and doc["providers"]["fallback"]["cooldown_until"] == 1000
 
@@ -272,6 +272,16 @@ def test_the_default_state_path_is_under_hera_home(tmp_path, monkeypatch):
     ('{"format":"hera-cli-state/1","providers":{},"nonconformant":{},"upload_trips":{"%s":5}}' % SHA).encode(),
     ('{"format":"hera-cli-state/1","providers":{},"nonconformant":{},"upload_trips":{"%s":["x"]}}' % SHA).encode(),
     b'{"format":"hera-cli-state/1","providers":{"f":{"cooldown_until":NaN}},"nonconformant":{},"upload_trips":{}}',
+    # review of P1: each of these once raised something other than CliStateError
+    ('{"format":"hera-cli-state/1","providers":{},"nonconformant":{"%s":[]},"upload_trips":{}}' % SHA).encode(),
+    ('{"format":"hera-cli-state/1","providers":{},"nonconformant":{"%s":{}},"upload_trips":{}}' % SHA).encode(),
+    ('{"format":"hera-cli-state/1","providers":{"f":{"cooldown_until":1%s}},"nonconformant":{},'
+     '"upload_trips":{}}' % ("0" * 400)).encode(),
+    ('{"format":"hera-cli-state/1","providers":{"f":{"last_ok":1%s}},"nonconformant":{},'
+     '"upload_trips":{}}' % ("0" * 400)).encode(),
+    ('{"format":"hera-cli-state/1","providers":{},"nonconformant":{},"upload_trips":{"%s":[1%s]}}'
+     % (SHA, "0" * 400)).encode(),
+    b'{"format":' + b"[" * 100000 + b"]" * 100000 + b"}",
 ])
 def test_a_malformed_state_file_is_refused_not_ignored(tmp_path, content):
     p = tmp_path / "cli-state.json"
@@ -288,6 +298,10 @@ def test_marks_only_take_known_kinds_and_valid_hashes():
         cs.mark_nonconformant(cs.CliState(), "abc", "upload")
     with pytest.raises(cs.CliStateError):
         cs.set_cooldown(cs.CliState(), "../x", 5)
+    with pytest.raises(cs.CliStateError):
+        cs.set_cooldown(cs.CliState(), "fallback", 10 ** 400)
+    with pytest.raises(cs.CliStateError):
+        cs.mark_nonconformant(cs.CliState(), SHA, [])            # type: ignore[arg-type]
     with pytest.raises(cs.CliStateError):
         cs.save(cs.CliState(nonconformant={SHA: "free text"}), Path("/nonexistent/never-written.json"))
 

@@ -52,7 +52,16 @@ def valid_sha256(sha: object) -> bool:
 
 
 def _time(v: object) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v) and v >= 0
+    except OverflowError:                # an int too large for a float is not a time
+        return False
+
+
+def _kind(kind: object) -> bool:
+    return isinstance(kind, str) and kind in MARK_KINDS
 
 
 @dataclass(frozen=True)
@@ -87,7 +96,7 @@ def check(state: CliState) -> CliState:
             raise CliStateError("CLI state: provider entries must be ProviderState")
         _check_provider(name, ps)
     for sha, kind in state.nonconformant.items():
-        if not valid_sha256(sha) or kind not in MARK_KINDS:
+        if not valid_sha256(sha) or not _kind(kind):
             raise CliStateError("CLI state: a non-conformant mark has a bad hash or kind")
     for sha, times in state.upload_trips.items():
         if not valid_sha256(sha) or not isinstance(times, tuple) or not all(_time(t) for t in times):
@@ -110,8 +119,18 @@ _PROVIDER_FIELDS = frozenset(f.name for f in dataclasses.fields(ProviderState))
 
 def from_json(data: bytes) -> CliState:
     try:
+        return _from_json(data)
+    except CliStateError:
+        raise
+    except (RecursionError, TypeError, OverflowError, ValueError):
+        # anything else a hostile or damaged file can provoke is still a refusal of the promised kind
+        raise CliStateError("the CLI state file is not of the expected shape") from None
+
+
+def _from_json(data: bytes) -> CliState:
+    try:
         doc = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise CliStateError("the CLI state file is not valid JSON") from None
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise CliStateError(f"the CLI state file is not of format {FORMAT}")
@@ -146,12 +165,15 @@ def load(path: Path | None = None) -> CliState:
 
 
 def save(state: CliState, path: Path | None = None) -> None:
-    """Write ``state`` atomically (a temporary file, then a rename), file mode 0600, folder 0700."""
+    """Write ``state`` atomically (a fresh temporary file, then a rename), file mode 0600. A folder
+    it creates gets mode 0700; an existing folder keeps its mode. Two writers should go through
+    ``update``, which holds the lock, or the later rename wins."""
     path = Path(path) if path is not None else paths.cli_state_path()
     data = to_json(state)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # a fresh name, created with O_EXCL and mode 0600: a planted file or link there is never followed
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -219,7 +241,7 @@ def record_ok(state: CliState, name: str, now: float) -> CliState:
 
 
 def mark_nonconformant(state: CliState, sha: str, kind: str) -> CliState:
-    if not valid_sha256(sha) or kind not in MARK_KINDS:
+    if not valid_sha256(sha) or not _kind(kind):
         raise CliStateError("a non-conformant mark needs a sha256 and a known tripwire kind")
     return dataclasses.replace(state, nonconformant={**state.nonconformant, sha: kind})
 
