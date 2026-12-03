@@ -18,8 +18,9 @@ This replaces [HANDOVER-ALEX.md](HANDOVER-ALEX.md) of Dec 2 as the current hando
    test jobs until this lands.
    - `claude/happy-maxwell-l62nng` already contains PR 20 (merge b26cdec). You could close PR 20 and merge only that
      branch, but merging PR 20 first keeps the second review small. Do that.
-2. **Push `claude/happy-maxwell-l62nng`** (this handover commit is on top of b26cdec and is not pushed yet). Open its
-   PR to `main`. Against converge it changes 30 files: Rust R1A-R8, the R1 audit, R7-A, CLI P1 and the design docs.
+2. **Push `claude/happy-maxwell-l62nng`** (the two handover commits on top of b26cdec are not pushed yet). Open its
+   PR to `main`. Against converge it changes 36 files: the 30 of b26cdec (Rust R1A-R8, the R1 audit, R7-A, CLI P1
+   and the design docs) plus 6 handover docs from the two handover commits on top.
    - Review the hunks in files gryxz used to own: `.github/workflows/ci.yml` (new jobs `rust`, `native-parity`,
      `no-go`), `scripts/setup-*.sh`, `scripts/setup-windows.ps1`, `pyproject.toml` (package data; still
      `dependencies = []`), `.gitignore`, `docs/COMPATIBILITY.md`.
@@ -35,7 +36,7 @@ This replaces [HANDOVER-ALEX.md](HANDOVER-ALEX.md) of Dec 2 as the current hando
    pointer lines in AGENTS.md itself is human step H7, for you and Connor to approve.
 6. **Delete dead branches** (human step H6; timing is Q2: now, or after the first full run on both machines):
    - remote: `integration`, `integration-1202`, `loop/20261202`, `converge/20261203`, `diag-macos-start`, and the
-     17 old feature branches already in `main` (`s2-*` to `s11-*`, `hardening-1`, `handover`,
+     20 old feature branches already in `main` (`s2-*` to `s11-*`, `hardening-1`, `handover`,
      `docs-status-refresh`, `transport-error-ledger`, `macos-mlx-fixes`, `research-decision-models`);
    - local (if you have them): `ticket/R1A`..`R8`, `ticket/R7A`, `ticket/P1`, `audit/R1`, `audit/R5`, `audit/C`,
      `fix/SANDBOX-3`, `wip/r2-netcheck`, `wip/r6-tensor`, `design/*`, and the `worktree-wf_*` branches after
@@ -49,13 +50,15 @@ This replaces [HANDOVER-ALEX.md](HANDOVER-ALEX.md) of Dec 2 as the current hando
 git fetch origin && git switch -c loop/$(date +%Y%m%d) origin/main     # after step 0 items 1-2
 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'          # first time only
 (cd rust && cargo fetch)                                               # if Rust is installed; Codex has no network
+cargo install cargo-deny --locked --version 0.22.2 && (cd rust && cargo deny fetch)   # for HW6 and HW8
 tmux new -s hera 'HW=mac scripts/agent-loop.sh codex'
 ```
 - The script runs `codex exec --full-auto "<prompt>"` once per item. Each run reads AGENTS.md, follows AGENT-LOOP.md,
   does the first `[ ]` item in WORK-QUEUE.md, commits it, and stops. The script pushes the branch every 3 commits
   and stops on `ALL-DONE`, `BLOCKED` or 3 runs without a commit.
-- `HW=mac` lets it also take `[HW=mac]` items. On the Linux machine use `HW=wsl`; for the two-machine checks,
-  `HW=both`. Run one loop at a time on a branch, or give each machine its own branch.
+- `HW=mac` lets it also take `[HW=mac]` items. On the Linux machine use `HW=wsl`. The two-machine checks (L4, L5,
+  L8) are human step H14, not loop items. Run one loop at a time on a branch, or give each machine its own branch.
+- An item whose live checks end `WAITING-OWNER` becomes `[?]` with the owner step under "Questions", never `[x]`.
 - Set the Codex model in Codex's own configuration, or with the model option that `codex exec --help` lists. Do not
   edit `scripts/agent-loop.sh` for it.
 - On the Mac, `--full-auto` can break nested `sandbox-exec` and loopback-server tests (CODEX-LOOP.md). Those items
@@ -66,14 +69,16 @@ tmux new -s hera 'HW=mac scripts/agent-loop.sh codex'
 
 ## How the queue is ordered
 A (red tests) → B (docs) → C (DACP, fake backend) → R (gateway and Rust follow-ups) → D (bug hunts) → P (CLI
-fallback, after HW-P3) → HW (`[HW=mac]`, `[HW=wsl]`, `[HW=both]`) → W (`[?]`, waiting) → human steps → questions.
+fallback, after HW-P3) → HW (`[HW=mac]`, `[HW=wsl]`) → W (`[?]`, waiting) → human steps → questions.
 `after: X` on an item means the loop skips it until X is `[x]`. Every open item names its files, the spec to read
 first and its acceptance commands.
 
 Order constraints worth knowing:
 - HW1 (SANDBOX-1) comes before HW3 (T14b), HW-P2b (P2's `sandbox.py` line) and P10.
 - C18 and C19 (T15 and T20 hardening) come before any real-hardware DACP job.
+- HW9 (L3, bwrap) is the first `[HW=wsl]` item; HW7, HW-P2 and HW4w wait for it.
 - HW-P2, HW-P3 and HW-P4 need Linux with bwrap as a normal user; P5, P6, P7 and P9 wait for HW-P3.
+- T37 (C21) lands before either real-hardware DACP job (HW4m, HW4w) and gate 2.
 - D-DEFAULT (flip to `rust`) needs HW6 on the Mac and HW8 on Linux.
 
 ## What is on the branch

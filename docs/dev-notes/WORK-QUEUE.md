@@ -20,6 +20,8 @@ Conventions for the items below:
 - "Isolation set" means `tests/test_network_isolation.py tests/test_authority_isolation.py
   tests/test_dacp_boundaries.py tests/test_ui_boundaries.py`. Run it with every item (AGENT-LOOP step 5).
 - `after: X, Y` means: skip this item, the same way as an HW line, until X and Y are `[x]`.
+- An item whose checks end `WAITING-OWNER` (CODEX-LIVE-DEVICE-LOOP.md) is marked `[?]`, with the owner step under
+  "Questions", never `[x]`.
 - **Read** is the spec to read first, **Files** the only files the item may change, **Accept** the commands that must
   pass, and **Source** where the item comes from.
 - Never edit `tests/test_network_isolation.py` or the import allow-list tests (AGENTS.md rule 3). Never weaken a
@@ -33,8 +35,10 @@ the handover. Two items follow from it.
     (line 29).
   - Files: `tests/test_doctor.py` (the `healthy` fixture only: `monkeypatch.delenv` of `HTTPS_PROXY`,
     `https_proxy`, `ALL_PROXY`, `all_proxy`, with `raising=False`). Do not change `doctor.py` or its warning.
-  - Accept: `HTTPS_PROXY=http://127.0.0.1:9 pytest tests/test_doctor.py` gives 0 failures. The test that asserts the
-    ambient-proxy WARN is unchanged and still passes.
+  - Accept: `pytest tests/test_doctor.py tests/test_final_review_cli_setup.py tests/test_open_doctor.py
+    tests/test_review_followups.py` gives 0 failures twice: with `HTTPS_PROXY=http://127.0.0.1:9` set and with the
+    proxy variables unset. The tests that assert the proxy WARN and OK (`tests/test_final_review_cli_setup.py` lines
+    60-74, `tests/test_review_followups.py` line 93 on) are unchanged and still pass.
   - Source: integration report 2026-12-03 (failures 4 and 5); RUST-SESSION-HANDOVER.md "Known failures now".
 - [ ] A4 Teacher-review flake: try to reproduce, refute first.
   - Read: `tests/test_teacher_review_recording.py` line 61 (`7 == 8` on `model_calls`); `docs/HANDOVER-NEXT.md` line
@@ -52,10 +56,12 @@ the handover. Two items follow from it.
     (last paragraph) and section 13 rows P6 and P9; MERGE-PLAYBOOK-GRYXZ.md section 3.
   - Files: `docs/dev-notes/RUST-SESSION-HANDOVER.md`, `docs/dev-notes/DR-CLI-PROVIDERS.md`,
     `docs/dev-notes/MERGE-PLAYBOOK-GRYXZ.md`.
-  - Do: RUST-SESSION-HANDOVER no longer says `python -m hera.cli` crashes (B3 fixed it) or that `test_continue.py`
-    has 2 known failures (A1, 23c28ed). DR-CLI-PROVIDERS section 12 and the P6 and P9 acceptance say
-    "`tests/test_continue.py` with no failures". MERGE-PLAYBOOK-GRYXZ gets a top line: executed (F1 1c5494c, F2
-    13eadfc, F3 a2f3868; PR 20 plus the claude-branch merge b26cdec).
+  - Do: RUST-SESSION-HANDOVER no longer says `python -m hera.cli` crashes (B3, 14b9baf fixed it) or that
+    `test_continue.py` has 2 known failures (A1, 51fdd44). In its "Still open" list, decisions 1, 2, 5 and 8 are
+    marked taken, naming D-SIGN, D-DEFAULT, D-C1 and D-DISPATCH (OWNER-DECISIONS-2026-12-02.md).
+    DR-CLI-PROVIDERS section 12 and the P6 and P9 acceptance say "`tests/test_continue.py` with no failures".
+    MERGE-PLAYBOOK-GRYXZ gets a top line: executed (F1 1c5494c, F2 13eadfc, F3 a2f3868; PR 20 plus the
+    claude-branch merge b26cdec).
   - Accept: `.venv/bin/python -m hera.cli --help` and `pytest tests/test_continue.py` exit 0; `grep -n "known A1"
     docs/dev-notes/DR-CLI-PROVIDERS.md` prints nothing; `pytest tests/test_docs_paths.py` passes.
   - Source: inventory HANDOVER-DOCS and I6 (2026-12-03).
@@ -64,12 +70,12 @@ the handover. Two items follow from it.
   - Files: `docs/dev-notes/DACP-LEDGER.md`, `DACP-TASKS.md`, `DACP-MILESTONE-1.md`, `CLEANUP-LATER.md`,
     `CODEX-PROGRESS.md`, `docs/DACP.md`.
   - Do: the T31, T33 and T34 rows no longer say SKIPPED-UNCLEAR and point at answers sections 1-3. Replace the
-    refs ef6fddd, 52b2d96 and 2132855 (they do not exist in the repository) with the real commit, or 15ac087 for
-    T31. T09, T17, T08, T11, T12 and T18 drop "with questions". The T03 note says "design wins, 1..9". The
-    "Questions for the architect" bullets are marked answered. CLEANUP-LATER.md gets the reliability-estimator
-    limit (section 9). DM1 6.1, 6.3 and 7.2 and TASKS T23, T28, T29, T31 and T33 carry the sentences the answers
-    quote. CODEX-PROGRESS "Questions" on T31, T33, T34 and zero SGD momentum are marked answered (sections 1, 2,
-    3, 10).
+    refs ef6fddd, 52b2d96 and 2132855 (they do not exist in the repository) with 5414805 (T31), e480cad (T33) and
+    df18f96 (T34), the same patches as they landed on this branch. T09, T17, T08, T11, T12 and T18 drop "with
+    questions". The T03 note says "design wins, 1..9". The "Questions for the architect" bullets are marked
+    answered. CLEANUP-LATER.md gets the reliability-estimator limit (section 9). DM1 6.1, 6.3 and 7.2 and TASKS T23,
+    T28, T29, T31 and T33 carry the sentences the answers quote. CODEX-PROGRESS "Questions" on T31, T33, T34 and zero
+    SGD momentum are marked answered (sections 1, 2, 3, 10).
   - Accept: `grep -n "SKIPPED-UNCLEAR\|ef6fddd\|52b2d96\|2132855" docs/dev-notes/DACP-LEDGER.md` prints nothing;
     `pytest tests/test_docs_paths.py` passes.
   - Source: inventory I8 and DACP-LEDGER-DOCS.
@@ -358,7 +364,7 @@ credential (OD-4).
     $30 per day, 90 calls per hour, 300 per day).
   - Files: `src/hera/config.py`, `src/hera/ledger.py`, the report views (`src/hera/report.py`, a separate hunk), new
     `tests/test_cli_budget.py`.
-  - Accept: `pytest tests/test_cli_budget.py tests/test_ledger*.py tests/test_config*.py tests/test_cli_config.py`
+  - Accept: `pytest tests/test_cli_budget.py tests/test_ledger*.py tests/test_cli_config.py tests/test_budget_guards.py`
     plus the isolation set. Shadow spend is excluded from real-money totals; no existing budget check is loosened.
   - Source: inventory C-P7 / P7.
 - [ ] P9 Mid-task hop to FALLBACK and first-call `LocalUnavailable`, off by default (`[fallback]
@@ -400,11 +406,12 @@ record "needs a run outside Codex" under Questions and mark `[?]`; never edit a 
   - Read: RUST-SESSION-HANDOVER.md "Remaining" item 6; `.github/workflows/ci.yml` jobs `rust` and `native-parity`.
   - Files: `docs/dev-notes/LIVE-DEVICE-LEDGER.md`, `docs/dev-notes/RUST-SESSION-HANDOVER.md` (results only).
   - Accept: `cd rust && cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
-    cargo test --workspace --locked && cargo deny check`; then build as ci.yml does (`cargo build --locked -p
-    hera-gateway -p hera-gpu -p hera-nvml-stub` and `cargo build --locked -p hera-gateway --features test-seams
-    --target-dir target/seams`) and run ci.yml's two `native-parity` pytest lines with `HERA_REQUIRE_NATIVE=1`
-    and the three `HERA_*_BIN` paths, under `HERA_GATEWAY=rust` and `python`, with no skip. Run `cargo fetch`
-    before the loop (no network in Codex's sandbox). The fresh `setup-mac.sh` run is human step H9.
+    cargo test --workspace --locked && cargo deny check --disable-fetch`; then build as ci.yml does (`cargo build
+    --locked -p hera-gateway -p hera-gpu -p hera-nvml-stub` and `cargo build --locked -p hera-gateway --features
+    test-seams --target-dir target/seams`) and run ci.yml's two `native-parity` pytest lines with `HERA_REQUIRE_NATIVE=1`
+    and the three `HERA_*_BIN` paths, under `HERA_GATEWAY=rust` and `python`, with no skip. Codex's sandbox has no
+    network, so before the loop run `cargo install cargo-deny --locked --version 0.22.2` (the version ci.yml
+    installs) and, in `rust/`, `cargo fetch && cargo deny fetch`. The fresh `setup-mac.sh` run is human step H9.
   - Source: inventory HW-RUST-MAC / R-MAC. Half of D-DEFAULT.
 - [ ] HW3 [HW=mac] T14b: the two Seatbelt lines for Metal (`gpu='metal'`). after: HW1
   - Read: DACP-TASKS.md "## T14b"; CODEX-LIVE-DEVICE-LOOP.md L6.
@@ -421,14 +428,20 @@ record "needs a run outside Codex" under Questions and mark `[?]`; never edit a 
     Ubuntu green. New test: a `sandbox.run` candidate cannot read `HERA_HOME/cli`. Its own small PR.
   - Source: inventory P2b.
 - [ ] HW4m [HW=mac] Mac half of HW4: Metal in `sandbox-exec`, the T33 live check, `hera bench --json`.
-  after: HW3, C16, C18, C19
+  after: HW3, C16, C18, C19, C21
   - Read: DACP-TASKS.md T33 "Live-device check"; CODEX-LIVE-DEVICE-LOOP.md L6.
   - Files: `docs/dev-notes/LIVE-DEVICE-LEDGER.md`, `docs/dev-notes/DACP-TASKS.md` ("## Live results").
   - Accept: `HERA_TEST_REAL_GPU=1 pytest tests/test_dacp_mlx_backend.py` passes; `hera dacp preflight` runs through
     the sandbox (steps_per_ks and peak_mem_mb recorded); `hera bench --json` output in the ledger; the `pip freeze`
     versions raised as a pin question (Q18).
   - Source: old queue HW4; inventory HW4.
+- [ ] HW9 [HW=wsl] L3: bwrap under WSL2. First of the `HW=wsl` items: HW7, HW-P2 and HW4w need it.
+  - Read: CODEX-LIVE-DEVICE-LOOP.md L3.
+  - Files: LIVE-DEVICE-LEDGER.md.
+  - Accept: L3 holds PASS or FAIL-* with date and commit. If L3 is WAITING-OWNER, mark this item `[?]` (header).
+  - Source: inventory HW-LAN.
 - [ ] HW7 [HW=wsl] Full suite as a normal user with working bwrap, default and under `HERA_GATEWAY=python`.
+  after: HW9
   - Read: MERGE-PLAYBOOK-GRYXZ.md section 6 (no run so far had bwrap or a non-root user).
   - Files: WORK-QUEUE.md (Log only), RUST-SESSION-HANDOVER.md (test baseline).
   - Accept: `pytest` and `HERA_GATEWAY=python pytest`, proxy variables unset: 0 failures expected apart from the
@@ -440,7 +453,7 @@ record "needs a run outside Codex" under Questions and mark `[?]`; never edit a 
   - Accept: the same commands as HW6 pass under `rust` and `python` with `HERA_REQUIRE_NATIVE=1`. Which machine
     counts is Q7.
   - Source: inventory R-LINUX-MEMBER.
-- [ ] HW-P2 [HW=wsl] CLI P2 without the `sandbox.py` line: bwrap jail and runner with no network.
+- [ ] HW-P2 [HW=wsl] CLI P2 without the `sandbox.py` line: bwrap jail and runner with no network. after: HW9
   - Read: AGENTS.md rule 3 (D-CLI exception); DR-CLI-PROVIDERS.md sections 6.2, 7.2, 7.3, 12 ("Jail" and "Store"
     rows), 13 row P2, 15 row P2.
   - Files: new `src/hera/privacy/vendorcli.py`, new `tests/test_cli_jail.py`, new `tests/fixtures/fake_cli*`. Not
@@ -482,23 +495,12 @@ record "needs a run outside Codex" under Questions and mark `[?]`; never edit a 
     route; `translog.verify` passes with concurrent model and CLI sends; refused under `rust` (OD-9).
   - Source: inventory C-P4 / P4.
 - [ ] HW4w [HW=wsl] WSL2 half of HW4: CUDA in bwrap (L7), the T34 live check, `hera bench --json`.
-  after: C17, C18, C19
+  after: HW9, C17, C18, C19, C21
   - Read: DACP-TASKS.md T34 "Live-device check"; CODEX-LIVE-DEVICE-LOOP.md L7.
   - Files: LIVE-DEVICE-LEDGER.md, DACP-TASKS.md ("## Live results").
   - Accept: the torch opt-in GPU tests pass; `hera dacp preflight` runs through bwrap with `wsl-cuda`; L7 = PASS;
     `hera bench --json` output in the ledger; `pip freeze` versions raised as a pin question (Q18).
   - Source: old queue HW4; inventory HW4. Needs the GPU machine (Q7).
-- [ ] HW9 [HW=wsl] L3: bwrap under WSL2.
-  - Read: CODEX-LIVE-DEVICE-LOOP.md L3.
-  - Files: LIVE-DEVICE-LEDGER.md.
-  - Accept: L3 holds PASS, FAIL-* or WAITING-OWNER with date and commit.
-  - Source: inventory HW-LAN.
-- [ ] HW10 [HW=both] Two-machine checks L4a-d, L5, L8a/b (pairing, a job across the LAN, throughput, sleep).
-  - Read: CODEX-LIVE-DEVICE-LOOP.md L4, L5, L8.
-  - Files: LIVE-DEVICE-LEDGER.md.
-  - Accept: every remaining Status row holds PASS, FAIL-* or WAITING-OWNER with date and commit, plus the measured
-    T1, the MiB/s figure and the sleep timings.
-  - Source: inventory HW-LAN.
 
 ## W. Waiting on the owner or a human step (the loop skips `[?]`)
 - [?] P10 [HW=mac] macOS Seatbelt jail for the CLI, loopback relay with a per-run token. Waits for H13 (P8) and HW1.
@@ -540,10 +542,16 @@ Not loop items; Alex or Connor does them by hand. Step 0 order is in HANDOVER-AL
 - H11 Gate 1 (D-OPERATIONAL): a real end-to-end `hera run` on a second toy task with the local model, summary
   approved by a person; record date, commit, task, outcome. Source: OWNER-DECISIONS D-OPERATIONAL.
 - H12 Gate 2 (D-OPERATIONAL): one DACP job on real hardware (HW4m or HW4w) with SANDBOX-1 fixed (HW1), using the
-  T35 runbook (C29); `report` prints PASS for M2-M10 or the failing rows. Source: D-OPERATIONAL; DACP-TASKS T35.
+  T35 runbook (C29), after T37 (C21: a negating delta poisons the shared genesis label); `report` prints PASS for
+  M2-M10 or the failing rows. Source: D-OPERATIONAL; DACP-TASKS T35.
 - H13 P8: live acceptance of the Claude Code fallback on Linux with the owner's own sign-in, after P4, P6 and P7.
   `hera cli check fallback` passes with only allow-listed hosts and no tool event; settle section 15's P8 items;
   set `exercised`; full suite. HERA never reads the credential. Source: DR-CLI-PROVIDERS P8; OD-4, OD-8.
+- H14 Two-machine checks L4a-d, L5, L8a/b (pairing, a job across the LAN, throughput, sleep), formerly HW10. They
+  need owner actions between steps on both machines (pairing, the Windows firewall rule, putting the PC to sleep),
+  so one loop on one machine cannot do them. Run them by hand, one L-check at a time, after L2 (HW2) and L3 (HW9)
+  PASS. LIVE-DEVICE-LEDGER gets PASS or FAIL-* with date and commit, plus the measured T1, the MiB/s figure and the
+  sleep timings. Source: CODEX-LIVE-DEVICE-LOOP.md L4, L5, L8; inventory HW-LAN.
 
 ## Questions (for the owner)
 - Q1 Merge authority: confirm Alex now merges every PR to `main` (LANES.md rule 4 named gryxz). Source: LANES.md.
@@ -601,8 +609,8 @@ Not loop items; Alex or Connor does them by hand. Step 0 order is in HANDOVER-AL
 <details>
 <summary>Done before 2026-12-03 (do not redo)</summary>
 
-- A1 (23c28ed) `test_continue.py` escalation tests. A2 (670f402) rechecked the handover failures.
-- B1 (3a24706) DATASET-1. B2 (223a424) PROMO-1. B3 `python -m hera.cli` starts (NEW-8).
+- A1 (51fdd44) `test_continue.py` escalation tests. A2 (cf6001a, 2a2d22c) rechecked the handover failures.
+- B1 (4614011, dd6b843, 562f8a6) DATASET-1. B2 (fe81527) PROMO-1. B3 (14b9baf) `python -m hera.cli` starts (NEW-8).
 - F1 (1c5494c) T21 layout validation. F2 (13eadfc) T23 periodic held-out evaluation. F3 (a2f3868) certificate
   cross-check.
 - C01 T21 (54395d0), C02 T15 (e0fad4d), C03 T20 (49e9dd0), C04 T22 (f90362c), C05 T23 (31049a4), C06 T24 (aabed15),
