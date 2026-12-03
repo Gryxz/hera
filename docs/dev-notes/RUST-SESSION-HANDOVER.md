@@ -2,7 +2,8 @@
 
 This replaces the 2026-12-02 handover. The session that imported the bundle (`hera-rust-2026-12.bundle`) ran seven
 tickets on Connor's machine: R1A, R2, R4, R3, R6, R8 and R7. All seven are merged into `claude/happy-maxwell-l62nng`.
-R7 is merged with one part still open (R7-A, below). Nothing was pushed, and `main` was not touched.
+R7 is merged; its open part R7-A was done on 2026-12-03 (`ticket/R7A`, below). Nothing was pushed, and `main` was
+not touched.
 
 Read DR-RUST-2 first. Section 6 is the quality bar, section 9 the tickets and file ownership, and section 12 is the
 new amendment A1.
@@ -53,9 +54,11 @@ This session, per ticket:
 - **R4** (`src/hera/privacy/native.py`, `tests/test_native_client.py`). Merged. `gateway.py` changed only at the two
   allowed points (+9 lines). `HERA_GATEWAY=auto|rust|python`, with `auto` the default. Under `auto`, a proxied send
   uses Python (D-PROXY). The module docstring lists every known difference under "Not reproducible exactly".
-- **R7** (parity suite `tests/test_gateway_native.py`, `hera doctor` line in `src/hera/doctor.py`). Merged, **but
-  part A is open**: the `transport` field is not in the transmission row yet (R7-A). Ten strict xfails mark it. The
-  merge commit c1d6fda is titled "transport field in the transmission row"; that title is wrong.
+- **R7** (parity suite `tests/test_gateway_native.py`, `hera doctor` line in `src/hera/doctor.py`). Merged. Part A
+  (R7-A, the `transport` field in the transmission row) was left open at the merge, although the merge commit
+  c1d6fda is titled "transport field in the transmission row". **Done 2026-12-03** on `ticket/R7A`, after decision 9
+  (see "Owner decisions"): every row's `scanner_json` has `transport: rust|python`, and the ten strict xfails are
+  gone.
 - **R8** (CI jobs `rust`, `native-parity`, `no-go`; setup scripts; `src/hera/_native` as ignored package data;
   `docs/COMPATIBILITY.md`). Merged. Build from source only. The four Python CI jobs stay toolchain-free.
 - **R1 audit** (aa472f3, directly on the integration branch):
@@ -69,10 +72,11 @@ This session, per ticket:
 
 ## Remaining, in order
 
-1. **R7-A**, after owner or architect decision 9 below. Then put `transport` into the `scanner` dict in `_log` and
-   `_log_seq` (`gateway.py`), using `self.native.transport_for(dest)` (`native.py:862`), not
-   `self.native is not None`. Remove the 10 `TRANSPORT_FIELD_PENDING` xfails in the same commit, and update
-   `docs/COMPATIBILITY.md:75`.
+1. **Done 2026-12-03 (`ticket/R7A`).** ~~**R7-A**, after owner or architect decision 9 below. Then put
+   `transport` into the `scanner` dict in `_log` and `_log_seq` (`gateway.py`), using
+   `self.native.transport_for(dest)` (`native.py:862`), not `self.native is not None`. Remove the 10
+   `TRANSPORT_FIELD_PENDING` xfails in the same commit, and update `docs/COMPATIBILITY.md:75`.~~ Decision 9 is
+   recorded in DR-RUST-2 section 12 (note of 2026-12-03).
 2. **Architect decisions on the open protocol questions**, before more gateway work (list under "Questions from the
    builders"). The most urgent: an `exchange` whose id names an earlier `open` while nothing is held silently takes
    the one-shot path.
@@ -93,7 +97,7 @@ This session, per ticket:
 
 ## Unresolved review findings
 
-- **R7, blocking finding 1 (R7-A).** Not implemented; waits on decision 9.
+- ~~**R7, blocking finding 1 (R7-A).** Not implemented; waits on decision 9.~~ Done 2026-12-03 (`ticket/R7A`).
 - **R2, finding 3.** Chunk sizes below -2^63: Python raises `OverflowError`, the child reports the `ValueError`
   code. Documented in `hera-http1` (lib.rs "Known differences") and pinned by a unit test, not fixed. Both
   transports fail; only the reason string differs.
@@ -107,7 +111,7 @@ This session, per ticket:
   - (c) `_REFUSED` caches a transient hello failure for the life of the process.
   - (d) Seam guessing in `_choose` and `_most_permissive` can pick the wrong destination when tools share a host and
     port. Needs a protocol or seam fix.
-  - (e) The transport field (now R7-A).
+  - (e) The transport field (now R7-A). Done 2026-12-03 (`ticket/R7A`).
 
 ## Questions from the builders
 
@@ -160,7 +164,8 @@ None of these are recorded elsewhere in the repo. There is no `CODEX-PROGRESS.md
 
 The critic checked the branch read-only at aa472f3. Everything listed under "Test baseline" passed. These gaps remain:
 
-- R7-A is not done, its decision is not recorded, and the R7 merge title says otherwise (see above).
+- ~~R7-A is not done, its decision is not recorded, and the R7 merge title says otherwise (see above).~~ Done and
+  recorded 2026-12-03 (`ticket/R7A`, DR-RUST-2 section 12); the merge title c1d6fda stays wrong in history.
 - R7-A is not in `OPEN-BUGS.md`. Under LANES.md rule 7 that file belongs to the integrator, who adds the row from this entry.
 - `git diff ccc1b30 -- tests/` is not only new files:
   - `tests/test_open_sandbox.py` lost its SANDBOX-3 xfail (fix/SANDBOX-3, which also changes the protected
@@ -205,6 +210,9 @@ the difference is R5's new test file.
   `HERA_GATEWAY=rust` and `python`. The six existing gateway test files are unchanged since ccc1b30.
 - `tests/test_network_isolation.py` and `tests/test_doctor.py`: 117 passed, plus the 2 known `test_doctor` failures.
 - `tests/test_open_sandbox.py`: 2 passed, 2 skipped.
+- After R7-A (2026-12-03, `ticket/R7A`): CI's `native-parity` lines with both builds and `HERA_REQUIRE_NATIVE=1`,
+  567 passed under `HERA_GATEWAY=rust` (with `tests/test_capability*.py`) and 519 passed under `python`; no xfail
+  is left.
 
 ## Owner decisions
 
@@ -212,6 +220,11 @@ the difference is R5's new test file.
 - **D-PROXY**: proxied sends use Python under `auto` and are refused under `rust`. Proxy support in the child is R10,
   phase 2.
 - **D-REDIRECT**: never follow a redirect; a 3xx goes back as an ordinary response through the scanners and the log.
+
+**Taken (planner as architect, 2026-12-03), recorded in DR-RUST-2 section 12:**
+- **Decision 9 (R7-A)**: `transport` goes into `scanner_json` (no schema change), its value comes from
+  `native.transport_for(dest)` (else `python`), and R4's whole-row comparisons drop only that key on both sides
+  while checking each side's value. Implemented on `ticket/R7A`.
 
 **Still open:**
 1. Isa's countersignature on DR-RUST-2, or a written statement that Connor signs alone. Confirm amendment A1
@@ -227,9 +240,9 @@ the difference is R5's new test file.
    also says C2 removed 6 imports, not 7.
 7. From C3: whether `dispatch.py` should use the shared `_canonical` (that means moving the call into the `try`).
 8. `audit/C`: whether to revert C1's dict dispatch in `cli.py`. C1 said "move code; do not rewrite it".
-9. R7-A: (a) adding `transport` to `scanner_json` breaks 21 whole-row comparisons in R4's
+9. ~~R7-A: (a) adding `transport` to `scanner_json` breaks 21 whole-row comparisons in R4's
    `tests/test_native_client.py`. Drop the key from those comparisons, or put the field elsewhere? (b) Confirm the
-   value comes from `native.transport_for(dest)`.
+   value comes from `native.transport_for(dest)`.~~ Taken 2026-12-03 (see above).
 10. The clippy test exemptions for panic and indexing (section 6 item 3).
 11. Whether PyYAML goes into the dev extra (R8).
 

@@ -438,18 +438,10 @@ def test_both_transports_give_the_same_outcome(scenario, certificates, seams_bin
     assert not any(SECRET in line for line in rust.stderr)
 
 
-# Waits for an owner decision: R4's tests/test_native_client.py compares whole rows of the two
-# transports (scanner_json included), so adding the field there breaks 21 of its tests.
-TRANSPORT_FIELD_PENDING = pytest.mark.xfail(
-    strict=True, reason="OPEN BUG R7-A: the transport field is not in the row yet (owner decision "
-                        "pending: tests/test_native_client.py compares whole rows)")
-
-
 def transport_of(row: dict) -> str | None:
     return json.loads(row["scanner_json"]).get("transport")
 
 
-@TRANSPORT_FIELD_PENDING
 @pytest.mark.parametrize("scenario", [s for s in SCENARIOS if s.name in (
     "success", "wrong pin", "non-global address", "TLS 1.2 worker")], ids=lambda s: s.id)
 def test_every_row_names_the_transport_that_carried_it(scenario, certificates, seams_binary):
@@ -551,7 +543,6 @@ def test_under_rust_a_proxied_send_is_refused_before_any_byte(conn, certificates
     assert proxy.connections == 0
 
 
-@TRANSPORT_FIELD_PENDING
 @pytest.mark.parametrize("mode, transport", [("auto", "python"), ("rust", "rust")])
 def test_a_proxied_send_names_its_transport_in_the_row(conn, certificates, seams_binary,
                                                        monkeypatch, mode, transport):

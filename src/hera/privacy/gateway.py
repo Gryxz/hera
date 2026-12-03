@@ -1000,8 +1000,19 @@ class Gateway:
             raise _Blocked("oversize payload")
         return payload
 
+    def _transport(self, name: str) -> str:
+        """`rust` or `python`: the transport that carries a send to `name`, for its row (DR-RUST-2
+        section 4.5, decision 9). Without the child it is Python; with it, the child's own answer
+        (`native.transport_for`), which says python for a proxied send under auto (D-PROXY). An
+        unknown destination reaches no transport; its row names the child's, as no proxy applies."""
+        if self.native is None:
+            return "python"
+        dest = self.destinations.get(name)
+        return self.native.transport_for(dest) if dest is not None else "rust"
+
     def _log(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
              scanner: dict, reason: str, payload: bytes) -> None:
+        scanner = {**scanner, "transport": self._transport(name)}
         translog.append(self.conn, destination=name, purpose=purpose, decision=decision,
                         payload=payload, task_id=task_id, artefacts=artefacts,
                         grant_ids=grant_ids, scanner=scanner, reason=reason, at=self.clock())
@@ -1016,6 +1027,7 @@ class Gateway:
 
     def _log_seq(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
                  scanner: dict, reason: str, payload: bytes) -> int:
+        scanner = {**scanner, "transport": self._transport(name)}
         this = translog.append(self.conn, destination=name, purpose=purpose, decision=decision,
                                payload=payload, task_id=task_id, artefacts=artefacts,
                                grant_ids=grant_ids, scanner=scanner, reason=reason, at=self.clock())

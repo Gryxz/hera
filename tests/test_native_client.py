@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from hera.privacy import native
+from hera.privacy import native, translog
 from hera.privacy.gateway import (NOT_DELIVERED, OVERSIZE_RESPONSE, PIN_MISMATCH, TOOL_TIMEOUT,
                                   Destination, Gateway, Segment, ToolEndpoint, WorkerEndpoint)
 from hera.privacy.grants import GrantStore
@@ -185,6 +185,23 @@ def send_worker(gw):
 
 def rows(conn) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM transmissions ORDER BY seq")]
+
+
+def without_transport(written: list[dict], transport: str) -> list[dict]:
+    """`written` as the log would hold it without the `transport` key of `scanner_json` (R7-A,
+    decision 9). Every row must name `transport` and the chain must verify as written; the hashes
+    are then recomputed without the key, so comparing two results still covers every other field,
+    `prev_hash` and `this_hash` included."""
+    bare_rows, prev, bare_prev = [], translog.GENESIS, translog.GENESIS
+    for row in written:
+        assert (row["prev_hash"], row["this_hash"]) == (prev, translog._digest(prev, row))
+        prev = row["this_hash"]
+        scanner = json.loads(row["scanner_json"])
+        assert scanner.pop("transport", None) == transport
+        bare = {**row, "scanner_json": json.dumps(scanner, sort_keys=True), "prev_hash": bare_prev}
+        bare["this_hash"] = bare_prev = translog._digest(bare_prev, bare)
+        bare_rows.append(bare)
+    return bare_rows
 
 
 # ---- Python-transport seams for the parity tests ----------------------------------------------
@@ -794,7 +811,7 @@ def test_tools_sharing_a_url_give_the_python_result(tmp_path, clients, other_hea
     dests = {"tool:aaa": tool_at("tool:aaa", other_headers, other_cap),
              "tool:pkgdocs": tool_dest(cap=40)}
     py, py_rows, rust, rust_rows, log = send_tool_both(tmp_path, clients, dests, 50)
-    assert rust == py and rust_rows == py_rows
+    assert rust == py and without_transport(rust_rows, "rust") == without_transport(py_rows, "python")
     assert rust.truncated and rust.body == b"x" * 40
     for e in entries(log):
         if e["header"]["type"] != "configure":
@@ -838,7 +855,8 @@ def test_a_worker_beside_one_with_another_pin_sends_as_python_does(tmp_path, cli
         "exchange": [{"status": 200, "body": "ok"}]})
     rust_conn = db.connect(":memory:")
     rust = send_worker(native_gateway(rust_conn, client, dests))
-    assert rust == py and rows(rust_conn) == rows(py_conn) and rust.sent
+    assert rust == py and rust.sent
+    assert without_transport(rows(rust_conn), "rust") == without_transport(rows(py_conn), "python")
     assert [e["header"]["dest"] for e in frames_of(log, "open")] == ["a-other", "w"]
     exchange, = frames_of(log, "exchange")
     assert exchange["header"]["dest"] == "w" and exchange["held"] is True
@@ -875,7 +893,7 @@ def run_both(tmp_path, clients, dests, send, scenario, answers):
 def test_send_tool_matches_the_python_transport(tmp_path, clients, scenario):
     py, py_rows, rust, rust_rows, _ = run_both(tmp_path, clients, {"tool:pkgdocs": tool_dest(cap=10)},
                                                send_tool, scenario, [PUBLIC_IP])
-    assert rust == py and rust_rows == py_rows
+    assert rust == py and without_transport(rust_rows, "rust") == without_transport(py_rows, "python")
     expected = {"success": ("sent", ""),
                 "connect refused": ("sent", f"transport error: ConnectionRefusedError; {NOT_DELIVERED}"),
                 "timeout": ("sent", ""), "oversized body": ("sent", "")}[scenario]
@@ -891,7 +909,7 @@ def test_send_tool_matches_the_python_transport(tmp_path, clients, scenario):
 def test_a_worker_send_matches_the_python_transport(tmp_path, clients, scenario):
     py, py_rows, rust, rust_rows, _ = run_both(tmp_path, clients, {"w": worker_dest(tmp_path, cap=10)},
                                                send_worker, scenario, [LAN])
-    assert rust == py and rust_rows == py_rows
+    assert rust == py and without_transport(rust_rows, "rust") == without_transport(py_rows, "python")
     expected = {"success": ("sent", ""),
                 "connect refused": ("sent", f"transport error: ConnectionRefusedError; {NOT_DELIVERED}"),
                 "wrong pin": ("blocked", PIN_MISMATCH), "timeout": ("sent", ""),
@@ -940,7 +958,8 @@ def test_a_model_send_matches_the_python_transport(tmp_path, clients, model_serv
     py = send_model(gateway(py_conn, dests))
     client, _ = clients(tmp_path, replies={"exchange": [script]})
     rust = send_model(native_gateway(rust_conn, client, dests))
-    assert rust == py and rows(rust_conn) == rows(py_conn)
+    assert rust == py
+    assert without_transport(rows(rust_conn), "rust") == without_transport(rows(py_conn), "python")
     assert {"success": "", "connect refused": "transport error: URLError",
             "timeout": TOOL_TIMEOUT}[scenario] == rust.reason
 
@@ -998,7 +1017,8 @@ def test_the_real_binary_matches_the_python_transport_on_a_model_send(model_serv
     try:
         py = send_model(gateway(py_conn, dests))
         rust = send_model(native_gateway(rust_conn, client, dests))
-        assert rust == py and rows(rust_conn) == rows(py_conn)
+        assert rust == py
+        assert without_transport(rows(rust_conn), "rust") == without_transport(rows(py_conn), "python")
         assert not any(s in line for s in SECRETS for line in client.stderr_tail())
     finally:
         client.close()
