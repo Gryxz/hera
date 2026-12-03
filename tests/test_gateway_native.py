@@ -56,8 +56,12 @@ SEAMS_BINARY = Path(os.environ.get("HERA_GATEWAY_SEAMS_BIN")
                     or ROOT / "rust" / "target" / "seams" / "debug" / "hera-gateway")
 PLAIN_BINARY = os.environ.get("HERA_GATEWAY_BIN")   # read before the autouse fixture clears it
 
-# A global address: the tool check refuses every non-global one, documentation ranges included
-# (amendment A1, section 12.1 item 6). Nothing connects to it: both sides redirect it locally.
+# A global address, because the tool check refuses every non-global one, documentation ranges
+# included (amendment A1, section 12.1 item 6). It is a real third-party address, so nothing may
+# connect to it: the child's `test_connect` sends it to the local server, and the Python
+# connectors (`python_gateway`) fail the test on any address they were not told to redirect.
+# Were a seam to fail anyway, the secret header still could not leave: both sides send it only
+# after the TLS handshake has verified the server against the invented CA.
 PUBLIC = "93.184.216.34"
 TOOL_HOST = "pkgindex.parity.test"
 WORKER_HOST = "worker-1.parity.test"
@@ -68,7 +72,7 @@ MODEL, TOOL_GET, TOOL_POST, WORKER = "model", "tool GET", "tool POST", "worker"
 ROW_FIELDS = ("at", "destination", "purpose", "task_id", "artefacts_json", "bytes",
               "grant_ids_json", "decision", "reason", "payload_hash")
 UNCOMPARED_HEADERS = {"user-agent", "accept-encoding", "connection"}
-STALL_TIMEOUT_S = 0.5
+STALL_TIMEOUT_S = 1.5        # also covers a debug build's TLS handshake on a busy machine
 
 
 def native_unavailable(why: str):
@@ -207,13 +211,14 @@ SCENARIOS = (
 # ---- running one scenario through both transports -----------------------------------------------
 @dataclass
 class Outcome:
-    """One transport's send: its result, its rows, what the server received, and the child's
-    stderr (empty for the Python transport)."""
+    """One transport's send: its result, its rows, what the server received, the child's stderr,
+    and the requests the gateway made of the child (both empty for the Python transport)."""
     result: SendResult
     rows: list[dict]
     received: list[Received] = field(default_factory=list)
     connections: int = 0
     stderr: list[str] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
 
 
 def server_for(scenario: Scenario, certificates: Certificates, location: str) -> Server:
@@ -255,7 +260,9 @@ def python_gateway(conn, dest: Destination, scenario: Scenario, port: int,
     """The Python transport, reaching the local server through the gateway's seams. A connection
     to `PUBLIC` goes to the server, as `test_connect` makes the child do."""
     def where(address: str, wanted_port: int) -> tuple[str, int]:
-        return ("127.0.0.1", port) if address == PUBLIC else (address, wanted_port)
+        if address != PUBLIC:     # pytest's Failed is not an Exception: the gateway cannot catch it
+            pytest.fail(f"the Python transport tried to connect to {address}:{wanted_port}")
+        return "127.0.0.1", port
 
     def connector(address, wanted_port, host, timeout):
         return G._PinnedHTTPSConnection(*where(address, wanted_port), host, timeout,
@@ -268,12 +275,38 @@ def python_gateway(conn, dest: Destination, scenario: Scenario, port: int,
                          connector=connector, worker_connector=worker_connector)
 
 
+class AskedClient(native.Client):
+    """A `native.Client` that records each request the gateway makes of the child (`resolve`,
+    `open`, `exchange`, `held_exchange`), so a run can show that the child carried the send and
+    not the Python transport behind it."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.asked: list[str] = []
+
+    def resolve(self, *args, **kwargs):
+        self.asked.append("resolve")
+        return super().resolve(*args, **kwargs)
+
+    def open(self, *args, **kwargs):
+        self.asked.append("open")
+        return super().open(*args, **kwargs)
+
+    def exchange(self, *args, **kwargs):
+        self.asked.append("exchange")
+        return super().exchange(*args, **kwargs)
+
+    def held_exchange(self, *args, **kwargs):
+        self.asked.append("held_exchange")
+        return super().held_exchange(*args, **kwargs)
+
+
 def seams_client(binary: str, port: int, certificates: Certificates,
-                 resolves_to: str = PUBLIC) -> native.Client:
-    return native.Client([binary], allow_test_binary=True,
-                         test_resolve=[(TOOL_HOST, resolves_to), (WORKER_HOST, resolves_to)],
-                         test_connect=[(PUBLIC, f"127.0.0.1:{port}")],
-                         extra_env={"SSL_CERT_FILE": str(certificates.ca)})
+                 resolves_to: str = PUBLIC) -> AskedClient:
+    return AskedClient([binary], allow_test_binary=True,
+                       test_resolve=[(TOOL_HOST, resolves_to), (WORKER_HOST, resolves_to)],
+                       test_connect=[(PUBLIC, f"127.0.0.1:{port}")],
+                       extra_env={"SSL_CERT_FILE": str(certificates.ca)})
 
 
 def rust_gateway(conn, dest: Destination, client: native.Client) -> Gateway:
@@ -302,8 +335,9 @@ def rows(conn) -> list[dict]:
 def through_python(scenario: Scenario, dest: Destination, port: int,
                    certificates: Certificates) -> Outcome:
     conn = db.connect(":memory:")
-    result = send(python_gateway(conn, dest, scenario, port, certificates), scenario)
-    return Outcome(result, rows(conn))
+    gw = python_gateway(conn, dest, scenario, port, certificates)
+    assert gw.native is None, "HERA_GATEWAY=python must leave the Python transport in place"
+    return Outcome(send(gw, scenario), rows(conn))
 
 
 def through_rust(scenario: Scenario, dest: Destination, port: int, certificates: Certificates,
@@ -312,7 +346,7 @@ def through_rust(scenario: Scenario, dest: Destination, port: int, certificates:
     client = seams_client(binary, port, certificates, scenario.resolves_to)
     try:
         result = send(rust_gateway(conn, dest, client), scenario)
-        return Outcome(result, rows(conn), stderr=client.stderr_tail())
+        return Outcome(result, rows(conn), stderr=client.stderr_tail(), asked=client.asked)
     finally:
         client.close()
 
@@ -352,8 +386,7 @@ def comparable(request: Received) -> tuple:
 
 
 def assert_same_rows(py_rows: list[dict], rust_rows: list[dict]) -> None:
-    assert len(rust_rows) == len(py_rows)
-    for py_row, rust_row in zip(py_rows, rust_rows):
+    for py_row, rust_row in zip(py_rows, rust_rows, strict=True):
         for name in ROW_FIELDS:
             assert rust_row[name] == py_row[name], name
         assert scanner_without_transport(rust_row) == scanner_without_transport(py_row)
@@ -368,10 +401,32 @@ def assert_expected(outcome: Outcome, expect: Expect) -> None:
         assert ("authorization", SECRET) in comparable(request)[3]
 
 
+def user_agent(request: Received) -> str:
+    return next(value for name, value in request.headers if name.lower() == "user-agent")
+
+
+def assert_each_transport_ran(scenario: Scenario, py: Outcome, rust: Outcome) -> None:
+    """The child carried the Rust run and did not carry the Python one. Until the row names its
+    transport (OPEN BUG R7-A) this is the proof, and the model path needs it most: its URL is
+    loopback http, which urllib would post just as well if the child were skipped."""
+    assert py.asked == []
+    if scenario.path == MODEL:
+        assert rust.asked == ["exchange"]
+        # native.py, "Not reproducible exactly": the User-Agent tells the two apart on the wire.
+        assert [user_agent(r) for r in rust.received] == ["hera-gateway/1"] * len(rust.received)
+        assert all(user_agent(r).startswith("Python-urllib/") for r in py.received)
+    else:
+        # The Rust gateway has no resolver seam of the test's, so the child resolves, and every
+        # request the server received came through a connection the child held.
+        assert rust.asked[:1] == ["resolve"]
+        assert rust.asked.count("held_exchange") == len(rust.received)
+
+
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s.id)
 def test_both_transports_give_the_same_outcome(scenario, certificates, seams_binary):
     py, rust, redirected = run_both(scenario, certificates, seams_binary)
 
+    assert_each_transport_ran(scenario, py, rust)
     assert rust.result == py.result
     assert_same_rows(py.rows, rust.rows)
     assert [comparable(r) for r in rust.received] == [comparable(r) for r in py.received]
@@ -386,7 +441,7 @@ def test_both_transports_give_the_same_outcome(scenario, certificates, seams_bin
 # Waits for an owner decision: R4's tests/test_native_client.py compares whole rows of the two
 # transports (scanner_json included), so adding the field there breaks 21 of its tests.
 TRANSPORT_FIELD_PENDING = pytest.mark.xfail(
-    strict=True, reason="OPEN R7-A: the transport field is not in the row yet (owner decision "
+    strict=True, reason="OPEN BUG R7-A: the transport field is not in the row yet (owner decision "
                         "pending: tests/test_native_client.py compares whole rows)")
 
 
@@ -395,8 +450,8 @@ def transport_of(row: dict) -> str | None:
 
 
 @TRANSPORT_FIELD_PENDING
-@pytest.mark.parametrize("scenario", [s for s in SCENARIOS if s.name in ("success", "wrong pin")],
-                         ids=lambda s: s.id)
+@pytest.mark.parametrize("scenario", [s for s in SCENARIOS if s.name in (
+    "success", "wrong pin", "non-global address", "TLS 1.2 worker")], ids=lambda s: s.id)
 def test_every_row_names_the_transport_that_carried_it(scenario, certificates, seams_binary):
     """Section 4.5: sent and blocked rows alike say `transport: rust` or `transport: python`."""
     py, rust, _ = run_both(scenario, certificates, seams_binary)
@@ -450,7 +505,8 @@ def test_a_plain_build_refuses_the_test_fields(certificates):
     wanted = [native.child_destination("tool:pkgdocs", dest, 5.0)]
     seamed = native.Client([plain_binary()], test_resolve=[(TOOL_HOST, PUBLIC)])
     try:
-        with pytest.raises(native.NativeGatewayError):
+        # The plain child answers a `configure` that carries test fields with a failure.
+        with pytest.raises(native.NativeGatewayError, match="answered a configure out of turn"):
             seamed.resolve(wanted, "tool:pkgdocs")
     finally:
         seamed.close()
@@ -544,6 +600,12 @@ def test_doctor_warns_about_a_test_build_under_auto(monkeypatch, seams_binary):
     line = doctor_line(monkeypatch, "auto", seams_binary)
     assert line.status == "WARN" and "transport: python" in line.summary
     assert "test-seams" in line.summary and "test-seams" in line.fix
+
+
+def test_doctor_fails_on_a_test_build_under_rust(monkeypatch, seams_binary):
+    line = doctor_line(monkeypatch, "rust", seams_binary)
+    assert line.status == "FAIL" and "transport: rust" in line.summary
+    assert "test-seams" in line.fix and "HERA_GATEWAY=auto" in line.fix
 
 
 @pytest.mark.parametrize("mode", ["auto", "rust"])

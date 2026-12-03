@@ -240,6 +240,8 @@ def check_gateway() -> Check:
     info = native.describe()
     mode, binary = info["mode"], _tilde(info["binary"])
     why = info.get("reason", "").replace(info["binary"], binary)
+    rebuild = ("rebuild it without `--features test-seams`: that build is for tests only"
+               if native.TEST_SEAMS in why else build_fix)
     if info["transport"] == "rust":
         summary = f"transport: rust (hera-gateway {info['version']}, HERA_GATEWAY={mode})"
         if "proxy" not in info:
@@ -254,13 +256,11 @@ def check_gateway() -> Check:
                      "is not auto, rust or python", "set HERA_GATEWAY to auto, rust or python")
     if mode == "rust":
         return Check("gateway", FAIL, f"transport: rust, but the hera-gateway child cannot be used, so every "
-                     f"send is refused: {why}", f"{build_fix}, or set HERA_GATEWAY=auto")
+                     f"send is refused: {why}", f"{rebuild}, or set HERA_GATEWAY=auto")
     if not os.path.isfile(info["binary"]):
         return Check("gateway", OK, "transport: python (no hera-gateway binary; it is optional for now)")
-    fix = ("rebuild it without `--features test-seams`: that build is for tests only"
-           if native.TEST_SEAMS in why else build_fix)
     return Check("gateway", WARN, f"transport: python, because hera-gateway at {binary} cannot be used: "
-                 f"{why}", fix)
+                 f"{why}", rebuild)
 
 
 def check_filesystem(label: str, directory: Path, info: compat.PlatformInfo) -> Check:
