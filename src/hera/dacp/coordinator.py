@@ -205,6 +205,15 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
     """Validate the inputs and atomically write the manifest, experiment, job and genesis checkpoint."""
     supplied = _manifest_params(params)
     with dstore._atomic(conn):
+        if not math.isfinite(at):
+            raise ValueError("at must be finite")
+        for layout in (a_layout, b_layout):
+            if len({name for name, _ in layout}) != len(layout):
+                raise ValueError("duplicate tensor name in layout")
+            if tensorfile.expected_size(tuple(sorted(layout)), salt=0) > tensorfile.MAX_BYTES:
+                raise ValueError("tensor layout exceeds the file size limit")
+        if any(not name.endswith(".b") for name, _ in b_layout):
+            raise ValueError("state tensor name must end in .b")
         labels.require_public(conn, [base_model, train_set, eval_sets, heldout_list])
         _workers(conn, participants, mirrors)
 
