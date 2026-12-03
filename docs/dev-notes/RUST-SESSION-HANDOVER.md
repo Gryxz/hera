@@ -1,5 +1,7 @@
 # Rust session handover (2026-12-03)
 
+> **This session ended on 2026-12-03.** Its remaining items moved to [WORK-QUEUE.md](WORK-QUEUE.md) (sections R, P, HW, W and Questions); Alex owns them.
+
 This replaces the 2026-12-02 handover. The session that imported the bundle (`hera-rust-2026-12.bundle`) ran seven
 tickets on Connor's machine: R1A, R2, R4, R3, R6, R8 and R7. All seven are merged into `claude/happy-maxwell-l62nng`.
 R7 is merged; its open part R7-A was done on 2026-12-03 (`ticket/R7A`, below). Nothing was pushed, and `main` was
