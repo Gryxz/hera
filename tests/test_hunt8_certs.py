@@ -58,4 +58,11 @@ def test_fingerprint_matches_the_certificate_ssl_loads(tmp_path):
     assert der in ctx.get_ca_certs(binary_form=True)
     # HERA ignores a mid-line marker. OpenSSL versions differ in how they enumerate malformed PEM.
     crt.write_text("note: -----BEGIN CERTIFICATE-----AAAA-----END CERTIFICATE-----\n" + pem)
+    ctx2 = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        ctx2.load_verify_locations(cafile=str(crt))
+    except ssl.SSLError:
+        pass
+    else:
+        assert ctx2.get_ca_certs(binary_form=True) == [der]
     assert certs.fingerprint(crt) == hashlib.sha256(der).hexdigest()
