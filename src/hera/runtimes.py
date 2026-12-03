@@ -20,7 +20,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Mapping
 
 from .capability import BACKEND_ORDER, CapabilityRecord, LocalCapabilityProvider
 from .modelhost import LOOPBACK

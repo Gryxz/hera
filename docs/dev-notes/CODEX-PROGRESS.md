@@ -41,6 +41,15 @@ Phase: B (DACP and convergence)
 
 ## Log
 
+- Convergence replay on macOS: 1,117 targeted tests passed and 6 skipped before the Claude merge. F1
+  passed 47 checks, F2 passed 22, and F3 passed 8. The two Claude merge conflicts were resolved and 64
+  CLI, DACP, and isolation checks passed on the combined tree.
+- On the Claude source snapshot, the literal workspace command with `hera-ipc/test-seams` failed the
+  gateway's release-field refusal test. Dependency-only feature unification makes the IPC parser accept
+  test fields while the gateway still builds in release mode. The default workspace suite passed, including
+  the release-field refusal test. The workspace suite with `hera-gateway/test-seams`, which also enables
+  the IPC feature and runs the gateway's seam tests, passed. The Rust source and tests were identical to
+  the Claude branch.
 - Convergence carries DATASET-1 from loop B1, including the atomic stricter-only policy write and attempt-classification evidence in `b5fe0d6`. Loop B2 (`223a424`) closes PROMO-1's rate question and blocks rule-based actions during an open dispute.
 - 2026-12-02, T30: takeover simulation tests were written and failed before implementation. Verified the honest, corrupted-state and poisoned-tail cases, with B proceeding only from an adopted head. A and B use elapsed round numbers; verified rounds count committed checkpoints.
 - 2026-12-02, T24: seven tests failed and the no-draw control passed before implementation. Verified a fresh driver can recover the same original slot tree, and a v15 database migrates with prior results, artifact foreign keys and append-only protections intact. The known macOS CUDA mock was deselected in the broader check.

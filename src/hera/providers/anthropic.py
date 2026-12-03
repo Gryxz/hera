@@ -9,9 +9,9 @@ Tested against a mock server only; it has not been exercised against the real se
 from __future__ import annotations
 import json
 from typing import Sequence
-from ..types import ModelReply, ToolCall, Usage
+from ..types import ModelReply, ToolCall
 from . import normalise
-from .base import BaseProvider, Message, args_text
+from .base import BaseProvider, Message
 
 _ALLOWED = ("temperature", "top_p", "stop_sequences", "tool_choice", "thinking", "parallel_tool_calls")
 

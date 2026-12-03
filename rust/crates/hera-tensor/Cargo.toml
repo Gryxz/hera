@@ -1,0 +1,21 @@
+[package]
+name = "hera-tensor"
+description = "DACP tensor file codec, aggregation and digests (port of the Python reference)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The vector tests read the JSON files written by tests/gen_dacp_vectors.py. The library itself
+# reads headers with its own strict reader and has no JSON dependency.
+proptest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "hera-http1"
+description = "HTTP/1.1 request writer and response reader for the HERA gateway (pure, no sockets)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

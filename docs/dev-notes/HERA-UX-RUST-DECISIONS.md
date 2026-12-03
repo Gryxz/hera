@@ -154,6 +154,10 @@ members' exact OS versions.
 
 Owner decision: Approved as recommended (Connor, 2026-12-02 00:22 EST, "approve all").
 
+**Superseded in part, 2026-12-02 11:26 EST.** For the gateway and the GPU path this record is replaced by
+`docs/dev-notes/DR-RUST-2.md` (Connor, executive order; Isa countersign pending). Rust is adopted there; Go is
+excluded. The bar above still applies to every other component.
+
 ---
 
 # Tickets
