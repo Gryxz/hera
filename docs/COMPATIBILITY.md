@@ -45,8 +45,62 @@ scripts are tested with stand-ins that record what would run, or (Windows) with 
 | Windows 10 (19041+) / 11 | double-click `Setup-Windows.cmd` (run twice) | WSL2 + Ubuntu via `wsl.exe --install -d Ubuntu`, then the Linux script inside | text checks only, never a real Windows PC |
 
 All of them accept a dry run (`--check-only`; Windows `-CheckOnly`) and `--no-install` (Windows `-NoInstall`).
-Never installed by any script: Homebrew, Ollama, LM Studio, Node.js, models. Windows model servers are not at
-`127.0.0.1` inside WSL2 unless Windows 11 22H2+ mirrored networking is on (`docs/SETUP-WINDOWS.md`).
+Never installed by any script: Homebrew, Ollama, LM Studio, Node.js, Rust, models. Windows model servers are
+not at `127.0.0.1` inside WSL2 unless Windows 11 22H2+ mirrored networking is on (`docs/SETUP-WINDOWS.md`).
+
+## Native binaries (Rust)
+
+Two optional programs are built from `rust/` (design: `docs/dev-notes/DR-RUST-2.md`):
+
+- `hera-gateway` is the gateway's transport. It holds the keys, opens every outbound connection, refuses
+  redirects and proxies, and never parses a response. Labels, grants, scanners and the transmission log stay in
+  Python.
+- `hera-gpu` reads each GPU's name, driver and memory through NVML. Without it, or when it fails, the capability
+  probe uses `nvidia-smi` as before. macOS does not use it (GPUs come from `system_profiler` there).
+
+Both are optional: without them HERA works as before, on its Python transport. HERA looks in exactly two places:
+the path in `HERA_GATEWAY_BIN` or `HERA_GPU_BIN` when set, otherwise `src/hera/_native/hera-gateway` and
+`src/hera/_native/hera-gpu` (`.exe` on Windows). `PATH` is never searched, because a binary found there could be
+planted.
+
+`HERA_GATEWAY` chooses the gateway's transport:
+
+| Value | Behaviour |
+|---|---|
+| `auto` (default) | `hera-gateway` when it is there and answers; otherwise the Python transport |
+| `rust` | `hera-gateway` only: when it is missing or does not answer, nothing is sent |
+| `python` | the Python transport |
+
+`hera doctor` shows the transport in use on its `gateway` line (`transport: rust` or `transport: python`). The
+transmission-log rows do not record the transport yet (open bug R7-A).
+
+**Building.** When `cargo` is already on `PATH`, `setup-linux.sh` and `setup-mac.sh` run
+`cargo build --release --locked -p hera-gateway -p hera-gpu` in `rust/` (toolchain 1.97.0, pinned in
+`rust/rust-toolchain.toml`) and copy both binaries into `src/hera/_native/` with mode 755; that folder is in
+`.gitignore`. They never install Rust, and they tell rustup not to download the pinned toolchain. Without cargo
+they print one line and HERA uses its Python transport; a failed build prints one line naming the file with
+cargo's output, and setup goes on. Each run removes the old copies first, so a stale binary is never left
+behind. `Setup-Windows.cmd` runs `setup-linux.sh` inside Ubuntu, so on Windows the Linux binaries are built there
+(when cargo is installed in Ubuntu); no Windows `.exe` is built. By hand:
+
+```
+cd rust
+cargo build --release --locked -p hera-gateway -p hera-gpu
+mkdir -p ../src/hera/_native && cp target/release/hera-gateway target/release/hera-gpu ../src/hera/_native/
+```
+
+**Tested how.** The CI job `rust` (macOS and Linux) runs `cargo fmt`, `cargo clippy`, the Rust tests and
+`cargo deny`. `native-parity` (macOS and Linux, Python 3.13) runs the gateway and capability tests against the
+built binaries with `HERA_GATEWAY=rust`, and the gateway tests again with `HERA_GATEWAY=python`.
+`windows-experimental` only builds the workspace, as information.
+
+**Not tested:**
+- Whether `hera-gateway` trusts exactly the same certificate authorities as Python. On macOS the two read
+  different stores (`rustls-native-certs` reads the system trust store; Python reads its OpenSSL certificate
+  file). The parity tests use private certificates only.
+- Windows: no native binary has run there.
+- Real NVIDIA drivers: `hera-gpu` is tested against `hera-nvml-stub`, a library that imitates NVML.
+- The native step of the setup scripts: their tests have no cargo, and the step was run by hand on Linux only.
 
 ## Limits and assumptions
 
