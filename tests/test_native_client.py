@@ -551,6 +551,30 @@ def test_a_send_the_proxy_applies_to(conn, tmp_path, monkeypatch, mode):
     assert [e["header"]["dest"] for e in frames_of(log, "exchange")] == ["prov"]
 
 
+def test_an_unusable_child_is_named_even_when_a_proxy_applies(conn):
+    gw = gateway(conn, {"prov": model_dest()})
+    native.NativeTransport(None).attach(gw)
+    r = gw.native.post(gw, gw.destinations["prov"], b"x", {"https": "http://127.0.0.1:1"})
+    assert (r.reason, r.may_have_arrived) == ("transport error: NativeGatewayUnavailable", False)
+
+
+# Python's results checked by hand with urllib: http.client takes `user:pw@127.0.0.1` as the host
+# and refuses the non-numeric port `pw@127.0.0.1`; `user:pw@127.0.0.1` with port 9 does not resolve.
+@pytest.mark.parametrize("netloc, reason, arrived", [
+    ("user:URLPASS123@127.0.0.1", "transport error: InvalidURL", True),
+    ("user:URLPASS123@127.0.0.1:9", "transport error: URLError", False),
+    ("URLPASS123@127.0.0.1:9", "transport error: URLError", False),
+])
+def test_a_model_url_with_user_information_never_reaches_a_frame(
+        tmp_path, conn, clients, netloc, reason, arrived):
+    client, log = clients(tmp_path)
+    gw = native_gateway(conn, client, {"prov": model_dest(url=f"http://{netloc}/v1/chat")})
+    r = send_model(gw)
+    assert (r.reason, r.may_have_arrived) == (reason, arrived)
+    assert frames_of(log, "exchange") == []
+    assert "URLPASS123" not in json.dumps(entries(log))
+
+
 # ==== restart and resend =======================================================================
 def test_a_lost_resolve_is_restarted_once(tmp_path, conn, clients):
     client, log = clients(tmp_path, crash=[{"spawn": 1, "on": "resolve", "when": "before_reply"}])
@@ -624,18 +648,21 @@ def test_the_code_and_stage_lists_are_those_of_hera_ipc():
     assert native.STAGES == tuple(rust_names("Stage"))
 
 
-# Written out by hand from DR-RUST-2 section 12 and codes.rs, not computed from native.py.
+# Written out by hand from DR-RUST-2 section 12, codes.rs and hera-gateway's failure.rs (which
+# classifies an I/O error at whatever stage it happened), not computed from native.py.
+TRANSPORT = ("connect", "handshake", "write", "read")
 EXPECTED_NAMES = {
     ("resolve_failed", "resolve"): "gaierror",
-    **{("deadline", s): "TimeoutError" for s in ("resolve", "connect", "handshake", "write", "read")},
-    ("connect_refused", "connect"): "ConnectionRefusedError",
+    **{("deadline", s): "TimeoutError" for s in ("resolve", *TRANSPORT)},
+    **{("connect_refused", s): "ConnectionRefusedError" for s in TRANSPORT},
     ("connect_failed", "connect"): "OSError",
-    **{("connection_reset", s): "ConnectionResetError" for s in ("connect", "handshake", "write", "read")},
+    ("connect_failed", "handshake"): "OSError",
+    **{("connection_reset", s): "ConnectionResetError" for s in TRANSPORT},
+    **{("broken_pipe", s): "BrokenPipeError" for s in TRANSPORT},
     **{("tls_failed", s): "SSLError" for s in ("handshake", "write", "read")},
-    ("certificate_invalid", "handshake"): "SSLCertVerificationError",
+    **{("certificate_invalid", s): "SSLCertVerificationError" for s in ("handshake", "write", "read")},
     ("connection_closed", "handshake"): "SSLEOFError",
     ("connection_closed", "read"): "RemoteDisconnected",
-    ("broken_pipe", "write"): "BrokenPipeError",
     ("write_failed", "write"): "OSError",
     ("read_failed", "read"): "OSError",
     ("malformed_response", "read"): "BadStatusLine",

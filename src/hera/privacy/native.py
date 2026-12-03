@@ -25,8 +25,9 @@ Not reproducible exactly
 ------------------------
 These differences from the Python transport are known and accepted by the plan:
 
-- `connect_failed`: Python may raise an `OSError` subclass other than `ConnectionRefusedError`
-  (for example `ConnectionAbortedError`); the reason here says `OSError`.
+- `connect_failed`, at the connect or at the handshake: Python may raise an `OSError` subclass
+  other than `ConnectionRefusedError` (for example `ConnectionAbortedError`); the reason here says
+  `OSError`. On the model path both are `transport error: URLError`, as in Python.
 - `connection_closed` at the handshake: Python raises `SSLEOFError` or `ConnectionResetError`
   depending on how the peer hung up; the reason here says `SSLEOFError`.
 - `tls_failed`: Python names the `SSLError` subclass; the reason here says `SSLError`.
@@ -52,7 +53,15 @@ These differences from the Python transport are known and accepted by the plan:
   that may have arrived, with no `NOT_DELIVERED`. Destinations on one host and path that `_choose`
   cannot tell apart and that differ in more than cap and timeout (a pin, a client certificate),
   or of which none has both the largest cap and the largest timeout, end with
-  `transport error: NativeGatewayError` where Python would have sent.
+  `transport error: NativeGatewayError` where Python would have sent. A second worker at the same
+  URL whose own headers add exactly `User-Agent` or `Content-Type` as `_post_worker` sends them
+  is taken for the sending one, with its cap and timeout.
+- A model destination whose own headers name `Host`: Python sends it; the child refuses the
+  exchange (`invalid_request` at `check`), so the send ends with
+  `transport error: NativeGatewayError`, before any byte leaves the machine.
+- A response head whose JSON form does not fit a frame header (64 KiB: a few very long headers)
+  is `response_too_large` from the child: `OVERSIZE_RESPONSE` on the model path and
+  `transport error: NativeGatewayError` on the tool and worker paths. Python reads it.
 - Under `HERA_GATEWAY=rust` with the child unusable, a tool send, or a worker send to a host
   name, is blocked as "... did not resolve": the gateway rewrites every resolver exception
   (GW:803, GW:1156). Nothing falls back; `describe` names the cause.
@@ -181,7 +190,7 @@ _EXCEPTIONS: dict[str, type[BaseException]] = {cls.__name__: cls for cls in (
 
 
 # ---- the one (code, stage) table --------------------------------------------------------------
-_TRANSPORT_STAGES = "connect handshake write read"
+_TRANSPORT_STAGES = ("connect", "handshake", "write", "read")
 
 # The class name of the Python exception each failure stands for, keyed by (code, stage). It is
 # the name the gateway puts in `transport error: <name>` on the tool and worker paths, and on the
@@ -189,29 +198,35 @@ _TRANSPORT_STAGES = "connect handshake write read"
 # means the child and this client disagree: NativeGatewayError. `pin_mismatch` at the handshake is
 # not an exception at all (`NativeConnection.connect`), and `response_too_large` only ends a model
 # exchange (`_model_failure`).
+#
+# The rows cover every pair hera-gateway can send. `Failure::from_io` (failure.rs) classifies an
+# I/O error at whatever stage it happened, so refused, reset, broken pipe and the two TLS codes
+# can come at any transport stage where the socket or TLS is in use, and the fallback for any
+# other OSError is `connect_failed` at both `connect` and `handshake` (`fallback_code`). Python
+# names the same exception class whatever the stage.
 _EXCEPTION_NAMES: dict[tuple[str, str], str] = {
     (code, stage): name
     for code, stages, name in (
-        ("resolve_failed", "resolve", "gaierror"),
-        ("deadline", "resolve " + _TRANSPORT_STAGES, "TimeoutError"),
-        ("connect_refused", "connect", "ConnectionRefusedError"),
-        ("connect_failed", "connect", "OSError"),
+        ("resolve_failed", ("resolve",), "gaierror"),
+        ("deadline", ("resolve", *_TRANSPORT_STAGES), "TimeoutError"),
+        ("connect_refused", _TRANSPORT_STAGES, "ConnectionRefusedError"),
+        ("connect_failed", ("connect", "handshake"), "OSError"),
         ("connection_reset", _TRANSPORT_STAGES, "ConnectionResetError"),
-        ("tls_failed", "handshake write read", "SSLError"),
-        ("certificate_invalid", "handshake", "SSLCertVerificationError"),
-        ("connection_closed", "handshake", "SSLEOFError"),
-        ("connection_closed", "read", "RemoteDisconnected"),
-        ("broken_pipe", "write", "BrokenPipeError"),
-        ("write_failed", "write", "OSError"),
-        ("read_failed", "read", "OSError"),
-        ("malformed_response", "read", "BadStatusLine"),
-        ("unknown_protocol", "read", "UnknownProtocol"),
-        ("line_too_long", "read", "LineTooLong"),
-        ("too_many_headers", "read", "HTTPException"),
-        ("incomplete_body", "read", "IncompleteRead"),
-        ("invalid_chunk_size", "read", "ValueError"),
+        ("broken_pipe", _TRANSPORT_STAGES, "BrokenPipeError"),
+        ("tls_failed", ("handshake", "write", "read"), "SSLError"),
+        ("certificate_invalid", ("handshake", "write", "read"), "SSLCertVerificationError"),
+        ("connection_closed", ("handshake",), "SSLEOFError"),
+        ("connection_closed", ("read",), "RemoteDisconnected"),
+        ("write_failed", ("write",), "OSError"),
+        ("read_failed", ("read",), "OSError"),
+        ("malformed_response", ("read",), "BadStatusLine"),
+        ("unknown_protocol", ("read",), "UnknownProtocol"),
+        ("line_too_long", ("read",), "LineTooLong"),
+        ("too_many_headers", ("read",), "HTTPException"),
+        ("incomplete_body", ("read",), "IncompleteRead"),
+        ("invalid_chunk_size", ("read",), "ValueError"),
     )
-    for stage in stages.split()
+    for stage in stages
 }
 
 
@@ -875,15 +890,17 @@ class NativeTransport:
             return _transport_failure("NativeGatewayError", may_have_arrived=True)
 
     def _post(self, gateway, dest: Destination, payload: bytes, proxies: Mapping) -> SendResult:
+        client = self.require_client()
         if proxies:
             return SendResult(sent=False, reason=PROXY_NEEDS_PYTHON, transport_error=True,
                               may_have_arrived=False)
-        client = self.require_client()
         wanted = child_destinations(gateway)
         key = _key_of(gateway, dest)
         if key is None or key not in (d["name"] for d in wanted):
             raise NativeGatewayError("the destination is not configured in the gateway child")
         parts = urllib.parse.urlsplit(dest.url)
+        if "@" in parts.netloc:
+            return _userinfo_failure(parts.netloc)
         target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         headers = _model_headers(dest, parts.netloc)
         try:
@@ -934,6 +951,19 @@ def _key_of(gateway, dest: Destination) -> str | None:
             if same(gateway.destinations[key]):
                 return key
     return None
+
+
+def _userinfo_failure(netloc: str) -> SendResult:
+    """The result of `_post` for a model URL with user information (`user:pass@host`), which
+    urllib passes on as part of the host. Mirrors http.client's `_get_hostport`: text after the
+    last `:` that is not a port number is `InvalidURL`, raised unwrapped before any byte is sent;
+    otherwise the name `user@host` does not resolve and urllib wraps the error in `URLError`.
+    Nothing is sent to the child, so the user information never leaves `dest.url`."""
+    colon, bracket = netloc.rfind(":"), netloc.rfind("]")
+    port = netloc[colon + 1:] if colon > bracket else ""
+    if port and not port.isdigit():
+        return _transport_failure("InvalidURL", may_have_arrived=True)
+    return _transport_failure("URLError", may_have_arrived=False)
 
 
 def _model_headers(dest: Destination, netloc: str) -> list[tuple[str, str]]:
@@ -1107,13 +1137,16 @@ def _choose(candidates: list[dict], target: str, headers: Mapping) -> dict:
     """The destination among `candidates` (one kind, one host and port) a request is for.
 
     A match has the target's path and all its own headers among `headers`. Of the matches only
-    those with the most own headers are kept: a tool or worker destination may not name a header
-    the gateway sets itself (GW:129, GW:171), so that is the sending destination's own set, and
-    none of its headers is left in the exchange. Matches still tied may differ in cap and timeout
-    only. The one with the largest of both is taken: the gateway reads its own cap plus one byte
-    (GW:1091, GW:1236) and passes its own time left as `deadline_ms`, so the most permissive one
-    gives Python's result. Ties that differ in anything else, or where no one is the most
-    permissive in both, raise `NativeGatewayError`."""
+    those with the most own headers are kept: a tool destination may not name a header the
+    gateway sets itself (GW:129), so for tools that is the sending destination's own set, and
+    none of its headers is left in the exchange. A worker may name `User-Agent` or `Content-Type`
+    (GW:171 does not list them), so a second worker at the same URL whose own headers add exactly
+    the pair `_post_worker` sends would be taken instead; this needs a contrived configuration and
+    is one of the seam guesses listed under "Not reproducible exactly". Matches still tied may
+    differ in cap and timeout only. The one with the largest of both is taken: the gateway reads
+    its own cap plus one byte (GW:1091, GW:1236) and passes its own time left as `deadline_ms`, so
+    the most permissive one gives Python's result. Ties that differ in anything else, or where no
+    one is the most permissive in both, raise `NativeGatewayError`."""
     path = target.split("?", 1)[0]
     given = set(headers.items())
     matches = [d for d in candidates if d["path_prefix"] == path and _secrets(d) <= given]
