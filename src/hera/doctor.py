@@ -228,6 +228,41 @@ def check_proxy() -> Check:
     return Check("proxy", OK, "no proxy configured (HERA connects directly)")
 
 
+def check_gateway() -> Check:
+    """Which transport the privacy gateway uses (DR-RUST-2 section 4.5): the ``hera-gateway`` child
+    (``transport: rust``) or the Python one (``transport: python``). Under ``HERA_GATEWAY=auto`` a
+    missing binary is fine; a binary that is there but cannot be used is worth a look, because sends
+    then fall back to Python. Under ``HERA_GATEWAY=rust`` an unusable child refuses every send. May start
+    the child to ask its version; opens no connection."""
+    from .privacy import native
+    build_fix = ("build it from the HERA folder with `cd rust && cargo build --release --locked -p hera-gateway` "
+                 "and set HERA_GATEWAY_BIN to rust/target/release/hera-gateway")
+    info = native.describe()
+    mode, binary = info["mode"], _tilde(info["binary"])
+    why = info.get("reason", "").replace(info["binary"], binary)
+    if info["transport"] == "rust":
+        summary = f"transport: rust (hera-gateway {info['version']}, HERA_GATEWAY={mode})"
+        if "proxy" not in info:
+            return Check("gateway", OK, summary)
+        return Check("gateway", WARN if mode == "rust" else OK,
+                     f"{summary}; with {native.PROXY_ENV} set, {info['proxy']}",
+                     "set HERA_GATEWAY=auto or HERA_GATEWAY=python")
+    if mode == "python":
+        return Check("gateway", OK, "transport: python (HERA_GATEWAY=python)")
+    if mode not in native.MODES:
+        return Check("gateway", FAIL, f"transport: rust, refusing every send: HERA_GATEWAY={mode[:40]!r} "
+                     "is not auto, rust or python", "set HERA_GATEWAY to auto, rust or python")
+    if mode == "rust":
+        return Check("gateway", FAIL, f"transport: rust, but the hera-gateway child cannot be used, so every "
+                     f"send is refused: {why}", f"{build_fix}, or set HERA_GATEWAY=auto")
+    if not os.path.isfile(info["binary"]):
+        return Check("gateway", OK, "transport: python (no hera-gateway binary; it is optional for now)")
+    fix = ("rebuild it without `--features test-seams`: that build is for tests only"
+           if native.TEST_SEAMS in why else build_fix)
+    return Check("gateway", WARN, f"transport: python, because hera-gateway at {binary} cannot be used: "
+                 f"{why}", fix)
+
+
 def check_filesystem(label: str, directory: Path, info: compat.PlatformInfo) -> Check:
     mount = compat.is_windows_mount(directory, info.is_wsl2)
     if mount:
@@ -741,7 +776,7 @@ GROUPS = ((FAIL, "Needs fixing"), (WARN, "Worth a look"), (OK, "Good"))
 def collect() -> list[Check]:
     info = compat.platform_info()
     return [check_os(info), check_arch(info), check_python(info), check_install(info), check_git(),
-            check_sandbox(info), check_node(), check_pytest(), check_openssl(), check_proxy(),
+            check_sandbox(info), check_node(), check_pytest(), check_openssl(), check_proxy(), check_gateway(),
             check_filesystem("HERA_HOME", paths.hera_home(), info),
             check_filesystem("current directory", Path.cwd(), info),
             check_home(), check_store(), check_labels(), check_disk(), check_memory(info),
