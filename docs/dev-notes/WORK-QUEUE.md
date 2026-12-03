@@ -28,22 +28,26 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] B3 `python -m hera.cli` now starts after all command parsers are defined. Verified in a subprocess.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
-- [ ] C01 T21 Job creation. First confirm the `created_ms` question in DACP-LEDGER.md. If it is unanswered, mark this
-  `[?]`.
-- [ ] C02 T15 Worker: run `train` jobs
-- [ ] C03 T20 Local sandboxed runs on the coordinator
-- [ ] C04 T22 Round driver, part 1
-- [ ] C05 T23 Round driver, part 2
-- [ ] C06 T24 Spot-check recompute
-- [ ] C07 T25 Run loop, restart, lock, metrics
-- [ ] C08 T26 Replicate to mirrors
-- [ ] C09 T27 Import and takeover
-- [ ] C10 T28 `hera dacp` commands
-- [ ] C11 UX-T05 DACP page in the HTML report (needs T28)
-- [ ] C12 T30 Simulated coordinator takeover
-- [ ] C13 T31 Capability additions and the worker's yield monitor
-- [ ] C14 T32 Dataset preparation
-- [ ] C15 T36 Documentation
+- [ ] T15 hardening from loop C02. Follow section 3, step 4 of the convergence playbook.
+- [ ] T20 validation from loop C03. Follow the same step and retain `--model-dir` for tokenization.
+- [x] F1 (1c5494c) T21 layout validation.
+- [x] F2 (13eadfc) T23 disabled periodic held-out evaluation.
+- [x] F3 (a2f3868) Restore the malformed certificate cross-check.
+- [x] C01 T21 (54395d0) Job creation.
+- [x] C02 T15 (e0fad4d) Worker training jobs.
+- [x] C03 T20 (49e9dd0) Local sandboxed coordinator runs.
+- [x] C04 T22 (f90362c) Round driver, part 1.
+- [x] C05 T23 (31049a4) Round driver, part 2.
+- [x] C06 T24 (aabed15) Spot-check recomputation.
+- [x] C07 T25 (848765a) Restartable run loop and metrics.
+- [x] C08 T26 (4b5ebbe) Replicate to mirrors.
+- [x] C09 T27 (dae2950) Import and takeover.
+- [x] C10 T28 (086ed29) `hera dacp` commands.
+- [x] C11 UX-T05 (f99720f) DACP watch and HTML report.
+- [x] C12 T30 (135d66f) Simulated coordinator takeover.
+- [ ] C13 T31 Capability additions and the worker's yield monitor. Read the architect answers first.
+- [x] C14 T32 (a847fdb) Dataset preparation.
+- [x] C15 T36 (247b61f) Documentation.
 - [ ] C16 T33 MLX backend: code and fake-backed tests only; the live checks are HW4.
 - [ ] C17 T34 PyTorch CUDA backend: code and fake-backed tests only; the live checks are HW4.
 
