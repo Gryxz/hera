@@ -861,10 +861,11 @@ class NativeTransport:
 
     def transport_for(self, dest: Destination) -> str:
         """`rust` or `python`: the transport a `send` to `dest` uses, for `hera doctor` and the
-        transmission row (section 4.5)."""
+        transmission row (section 4.5). Never raises: an https:// proxy (`ProxyUnsupported`) or
+        a URL `urlsplit` rejects counts as no proxy, so the row is still written (R7-A)."""
         try:
             proxies = remote_proxy_for(dest) if dest.tool is None and dest.worker is None else {}
-        except ProxyUnsupported:
+        except ValueError:                  # ProxyUnsupported is a ValueError
             proxies = {}
         return "rust" if self.carries(proxies) else "python"
 

@@ -668,3 +668,29 @@ IPv4-mapped `::ffff:127.0.0.0/104` as loopback.
   with `--features test-seams` and run every gateway test file against that build. The six existing test files of
   section 4.6 item 1 run against a plain build, because they cannot pass `allow_test_binary=True` and may not be
   edited. Only `tests/test_gateway_native.py` uses a `test-seams` build.
+
+**Note (2026-12-03, decision 9 (R7-A)).** Taken by the planner as architect; D-PROXY already requires the row to
+show the transport (section 4.5).
+
+- (a) The transport goes into the `scanner` dict that `Gateway._log` and `Gateway._log_seq` pass to
+  `translog.append`, so it lands in `scanner_json` under the key `transport`, with the value `python` or `rust`.
+  Every row carries it, sent and blocked alike. No schema change and no new column; the row is still written
+  before any request byte.
+- (b) The value is `native.transport_for(dest)` when the gateway has a native transport attached, and `python`
+  otherwise. It never comes from `self.native is not None` alone, so a send that `HERA_HTTPS_PROXY` applies to
+  under `auto` says `python`. A row for an unknown destination, which reaches no transport, says `rust` when the
+  native transport is attached.
+- (c) R4's 21 whole-row comparisons in `tests/test_native_client.py` compare the rows of the two transports with
+  only the `transport` key removed from `scanner_json` on both sides. Each comparison also checks the transport
+  value on each side, and that each side's hash chain verifies as written; `prev_hash` and `this_hash` are then
+  recomputed without the key, so every other field, hashes included, is still compared. The tests are stricter,
+  not looser.
+- (d) The ten strict xfails `TRANSPORT_FIELD_PENDING` in `tests/test_gateway_native.py` are removed; those tests
+  pass.
+- (e) Rows that reach no transport name the child's when a native transport is attached: a send to an unknown
+  destination (`carries({})`, so `rust`), an `https://` `HERA_HTTPS_PROXY` under `auto` (`ProxyUnsupported`, which
+  `_post` refuses before either transport is chosen; no byte is sent), and a remote URL that `urlsplit` rejects
+  while `HERA_HTTPS_PROXY` is set. `transport_for` treats each of these as "no proxy" and never raises, so the row
+  is always written (integration review of R7-A). Under `HERA_GATEWAY=rust` with no usable child, and under an
+  unknown `HERA_GATEWAY` value, the unavailable `NativeTransport(None)` is attached and rows say `rust`: nothing
+  falls back to Python. "When a native client exists" in (b) means "when a native transport is attached".
