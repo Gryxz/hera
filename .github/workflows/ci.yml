@@ -27,7 +27,19 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - name: Sandbox mechanism on this runner
         run: python -c "from hera import sandbox; print('sandbox mechanism:', sandbox.detect_mechanism())"
-      - run: python -m pytest -q -rs
+      - name: Run pytest
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/hera-pytest.log"
+          if python -m pytest -q -rs -r fEsxX | tee "$log"; then
+            exit 0
+          fi
+          while IFS= read -r line; do
+            case "$line" in
+              'FAILED '*|'ERROR '*) printf '::error title=pytest::%s\n' "${line//%/%25}" ;;
+            esac
+          done < "$log"
+          exit 1
 
   # Experimental: native Windows is not a supported platform for running candidate code (no sandbox
   # mechanism). This job only shows whether the offline, portable part still works there. It never

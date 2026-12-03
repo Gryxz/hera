@@ -68,3 +68,7 @@ For each area below, look for new bugs.
   live checks, then T35 calibration.
 
 ## Questions (for the owner)
+
+## Log
+
+- Full Linux suite at `9aa7266` reported 5,520 passed, 43 skipped, 1 xfailed and 3 failed. The failures involved an OpenSSL trust-store enumeration assumption, an unreaped but exited grandchild, and the expected refusal when this container blocks Bubblewrap. The corrected checks and dispatcher hooks then passed together (94 tests).
