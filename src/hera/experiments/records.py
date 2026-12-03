@@ -330,6 +330,8 @@ def _rollback_values(conn, *, actor, experiment_id, target, override, thresholds
     live_prev, prev_ids = live_results(conn, to)
     result = promotion.rollback_result(live_new, live_prev, thresholds)
     if kind == "rule" and not result["rollback_due"]:
+        if result["open_disputes"]:
+            raise LedgerError("refused: an open dispute in a live rollback window; resolve and re-verify first")
         raise LedgerError("refused: rollback_due is false (the live pass rate did not drop beyond the margin)")
     return {"target": target, "experiment_id": to, "previous_id": current,
             "rule_result_json": store._canon(result), "evidence_json": store._canon(sorted(new_ids + prev_ids)),

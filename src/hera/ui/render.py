@@ -14,9 +14,31 @@ def clean(value: object) -> str:
                    for c in str(value))
 
 
+def _dacp_lines(detail) -> list[str]:
+    lines = [f"== DACP {detail.job_id} ==",
+             f"{detail.status}  head round: {value_or_dash(detail.head_round)}  "
+             f"lineage: {value_or_dash(detail.head_lineage)}",
+             f"steps: {value_or_dash(detail.steps_total)}  wire bytes: {detail.wire_bytes_total}  "
+             f"bytes per step: {value_or_dash(detail.bytes_per_step)}"]
+    for worker in detail.workers:
+        rejects = ", ".join(f"{reason}={count}" for reason, count in worker.rejected_by_reason) or "-"
+        lines.append(f"  {worker.worker_id} delivered={worker.delivered} accepted={worker.accepted} "
+                     f"dropped={worker.dropped} rejected: {rejects}")
+    for rnd in detail.rounds:
+        reason = f" ({rnd.reason})" if rnd.reason else ""
+        lines.append(f"  round {rnd.round} lineage {rnd.lineage} {rnd.state}{reason}  "
+                     f"accepted={rnd.accepted} rejected={rnd.rejected}")
+    return lines
+
+
+def value_or_dash(value: object) -> str:
+    return "-" if value is None else str(value)
+
+
 def sections(v: Mapping[str, object]) -> list[str]:
     """Every line of the screen, uncut."""
-    out: list[str] = []
+    detail = v.get("dacp_detail")
+    out = _dacp_lines(detail) if detail else []
     ov = v.get("overview")
     out.append("== overview ==" + ("" if v.get("generated_at") is None else
                                    "  " + time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(v["generated_at"]))))
@@ -39,7 +61,7 @@ def sections(v: Mapping[str, object]) -> list[str]:
     out += [f"  {w.worker_id}  {'on' if w.enabled else 'off'}  {w.url}  {w.fingerprint_prefix}...  "
             f"{','.join(w.labels) or '-'}  running={w.jobs_running}" for w in (v.get("workers") or ())] or ["  (none)"]
     djobs, drounds = v.get("dacp_jobs") or (), v.get("dacp_rounds") or ()
-    if djobs or drounds:
+    if detail is None and (djobs or drounds):
         out.append("== dacp ==")
         for j in djobs:
             out.append(f"  job {j.job_id}  {j.status}  head={'-' if j.head_round is None else j.head_round}  "

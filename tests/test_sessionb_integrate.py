@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # ---- 26: setup-linux.sh always installs pytest; doctor names a missing pytest ----------------------------
 def test_setup_linux_always_installs_the_dev_extra():
     text = (ROOT / "scripts" / "setup-linux.sh").read_text(encoding="utf-8")
-    assert 'target="$REPO[dev]"' in text
+    assert 'target="${REPO}[dev]"' in text
     assert 'DEV=1' not in text and '"$DEV"' not in text
     assert "--dev) ;;" in text
 

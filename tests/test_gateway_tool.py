@@ -421,6 +421,9 @@ def test_pinned_connection_connects_to_the_address_and_verifies_the_hostname(mon
         raise AssertionError("the connection must not resolve the name again")
 
     class Ctx:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, sock, server_hostname=None):
             seen["server_hostname"] = server_hostname
             return sock
@@ -444,6 +447,9 @@ def test_pinned_connection_closes_the_socket_when_tls_fails(monkeypatch):
             closed.append(True)
 
     class Ctx:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, sock, server_hostname=None):
             raise ssl.SSLCertVerificationError("certificate verify failed")
     monkeypatch.setattr(socket, "create_connection", lambda addr, timeout=None, *a, **kw: Sock())
@@ -584,6 +590,9 @@ def pinned_rig(conn, monkeypatch, body_len, content_length=None, handshake_wants
         return sock
 
     class Ctx:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, s, server_hostname=None, do_handshake_on_connect=True):
             seen["server_hostname"], seen["handshake_on_connect"] = server_hostname, do_handshake_on_connect
             return s

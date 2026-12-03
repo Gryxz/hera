@@ -117,7 +117,8 @@ Around that loop:
 | `src/hera/doctor.py` | `hera doctor`: OS row, Python, git, sandbox, Node, file system, store schema, provider; OK / WARN / FAIL with the fix, `--json`, offline | done |
 | `src/hera/types.py` | Shared data types and enums | done |
 | `src/hera/interfaces.py` | The replaceable boundaries: model provider, test adapter, gateway, worker, artefact store | defined, mostly unimplemented |
-| `src/hera/cli.py` | `hera init`, `hera status`, `hera verify`, `hera providers list`, `hera providers check <name> [--full]`, `hera summary import/show/approve/reject/list`, `hera checks freeze`, `hera run [--tools a,b]`, `hera tool draft/import/show/approve/reject/list`, `hera task status`, `hera task continue`, `hera task judge`, `hera dispute list`, `hera dispute resolve`, `hera report`, `hera host status/start/stop/reset/runtimes/check`, `hera doctor [--json]` | done |
+| `src/hera/dacp/` | DACP records, coordinator, local evaluator, fake trainer, checkpoint and mirror verification; see `docs/DACP.md` | core and fake backend tested; real MLX/CUDA backends and live hardware remain unverified |
+| `src/hera/cli.py` | `hera init`, `hera status`, `hera verify`, `hera providers list`, `hera providers check <name> [--full]`, `hera summary import/show/approve/reject/list`, `hera checks freeze`, `hera run [--tools a,b]`, `hera tool draft/import/show/approve/reject/list`, `hera task status`, `hera task continue`, `hera task judge`, `hera dispute list`, `hera dispute resolve`, `hera report`, `hera host status/start/stop/reset/runtimes/check`, `hera doctor [--json]`, `hera dacp ...` (see `docs/DACP.md`) | done; DACP's fake path is tested, hardware support is not |
 | `config/*.example.toml` | Example settings and privacy policy | done |
 | `tests/` | One test file per module, plus portability checks, an invented toy project (`toyrepo.py`), an invented JavaScript toy project for the node adapter (`toyrepo_js.py`; those tests skip without Node 22.6+, and fail on CI if it is missing) and a fake model server (`fake_model_server.py`) | about 4,900; `pytest --collect-only -q` gives the exact count (some need a sandbox mechanism) |
 | `docs/BUILD_PLAN.md` | Order of work with "done when" for each step | current |
@@ -135,7 +136,7 @@ Not built yet: the real local model worker and its Mac memory measurement (S5; t
 7. **Hitting a budget cap is not a failure.** The task ends as "budget-censored".
 8. **Nothing private in the repository.** No API keys, no `hera.toml`, no `policy/`, no deny-list terms, no customer names, no real repository content in tests. Use invented data. `.gitignore` covers the usual files; check your diff anyway.
 9. **Every change comes with tests** and runs on macOS and Linux in CI.
-10. **Each member runs their own coordinator** with their own keys, budget and policy. Do not add a shared server or shared key.
+10. **Each member runs their own coordinator** with their own keys, budget and policy. Do not add a shared server or shared key. A mirror is a worker that stores checkpoints for another member's coordinator and runs no job.
 
 ## Conventions
 

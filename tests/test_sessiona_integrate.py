@@ -218,7 +218,7 @@ def test_transmissions_refuse_update_and_delete(conn):
     import sqlite3
     from hera.privacy import translog
     from hera.store import db
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == db.SCHEMA_VERSION
     translog.append(conn, destination="d", purpose="p", decision="sent", payload=b"x")
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         conn.execute("UPDATE transmissions SET decision='blocked' WHERE seq=1")

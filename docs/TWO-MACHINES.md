@@ -168,6 +168,15 @@ From then on every connection is checked both ways.
 The code is never stored on the PC (only a scrambled form, deleted when the worker program reads it) and is never written to
 any HERA log. Treat the line like a one-time password anyway: do not post it anywhere.
 
+## 10. DACP training status
+
+Pairing proves only that the coordinator can identify a worker; it does not prove training works on these machines.
+The current `hera dacp` commands and the fake-backend workflow are described in [DACP.md](DACP.md). No live Mac or
+Windows/WSL2 training run has been verified. Real MLX and CUDA/PyTorch trainer backends, worker capability/yield
+scheduling, and `hera dacp preflight --emit-layout` remain open. Use the fake backend only to exercise CI plumbing;
+it does not measure GPU performance or model quality. Record any future Mac, WSL2, or GPU checks in
+`docs/dev-notes/LIVE-DEVICE-LEDGER.md`.
+
 ## Unconfirmed list (everything to watch)
 
 1. A WSL2 listener is reachable through the host's Tailscale address (check 1).

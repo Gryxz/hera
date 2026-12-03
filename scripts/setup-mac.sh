@@ -198,7 +198,7 @@ if [ ! -x "$VENV/bin/python" ]; then
   "$PY" -m venv "$VENV" || fail "Could not create the .venv folder." "$PY -m venv $VENV"
 fi
 # pytest is always installed: native checks run with HERA's own Python, so without it no check can run.
-target="$REPO[dev]"
+target="${REPO}[dev]"
 echo "Installing HERA (this can take a few minutes)..."
 PIPLOG="$(mktemp "${TMPDIR:-/tmp}/hera-pip.XXXXXX")"
 if ! "$VENV/bin/python" -m pip install -q -e "$target" >/dev/null 2>"$PIPLOG"; then

@@ -98,7 +98,7 @@ def test_populated_v10_store_migrates_to_v11_with_every_old_row_intact(tmp_path)
     assert all(before[t] for t in tables)                               # every v10 table has a row
     raw.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == db.SCHEMA_VERSION
     assert {t: sorted(tuple(r) for r in conn.execute(f"SELECT * FROM {t}")) for t in tables} == before
     assert _tables(conn) == set(tables[:-1]) | _V11_TABLES | _V12_TABLES | _V15_TABLES
     triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
@@ -114,7 +114,7 @@ def test_populated_v10_store_migrates_to_v11_with_every_old_row_intact(tmp_path)
 
 
 def test_fresh_store_is_v11_with_both_tables(c):
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 15
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 16
     assert [r[1] for r in c.execute("PRAGMA table_info(decision_log)")] == list(D._LOG_COLUMNS)
     assert [r[1] for r in c.execute("PRAGMA table_info(decision_outcomes)")] == ["id", *D._OUTCOME_COLUMNS]
     assert "decisions" in _tables(c)                                    # the v9 ledger table keeps its name

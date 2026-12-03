@@ -16,14 +16,15 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-**Needs a design decision** (ask the user before fixing):
-- `DATASET-1` (tests/test_hunt7_dataset.py)
-- `PROMO-1` (tests/test_hunt8_promotion.py)
+## Found while designing DACP
 
-| ID | Where | Bug | Test |
-|---|---|---|---|
-| DATASET-1 | dataset.py `_repo_class` | Real runs never write `repo_policy`, so `hera dataset build` exports nothing. Decide whether to use the class at run time or the stricter of then and now. | tests/test_hunt7_dataset.py |
-| PROMO-1 | experiments/promotion.py `_rate` | Open `ORACLE_DISPUTED` verdicts count as failures in the rollback rate. Is that intended? | tests/test_hunt8_promotion.py |
+These three appendix findings have no test yet and are not in the xfail inventory.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DACP-F1 | medium | `dhca/transfer.py:283-305` `scan_artifact` with `privacy/gate.py:22`; contrast `privacy/control_scan.py:39-49` | A stored artifact that *names* SHA-256 hashes in hex (a `hera-tree/1` manifest, a job spec's `inputs`) is scanned as raw bytes. About 1 random hash in 500 holds a digit run the card or tracking rule reads as personal data (measured: 40 of 20,000 single hashes; 47 of 3,000 eight-member manifests). The finding goes into the artifact's label and the gate then permits nothing remote, so that tree or spec can never be sent to a worker, and no grant overrides it. W4.G solved the same problem for control headers only. Content-derived, so retrying does not help. **No test yet.** | any `Dispatcher.run_job` whose input tree manifest or job spec holds such a hash (`hera verify --worker`) |
+| DACP-F2 | low | `worker/runtime.py:300-303` (`put_tree`, `put`), `worker/server.py` (no collection anywhere) | Every job stores its whole workspace tree, stdout and stderr in the worker's `store_root`, and nothing ever removes them: the worker program has no index and no gc. A long-lived worker fills its disk. **No test yet.** | every job a worker runs |
+| DACP-F3 | low | `dhca/leases.py:39`, `201-204`; `worker/server.py:127` | `max_lease_total_ms` (30 min) equals the worker's default `max_wall_s` (1800 s), and the total-time expiry also applies in COLLECTING. A job that legitimately runs close to its allowed wall time is expired on the tick after `started + 30 min` and its result is lost, although the worker accepted that wall time. Unproven by test. **No test yet.** | a `command` job with `wall_s` near 1800 |
 
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
 
@@ -54,6 +55,9 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 
 | ID | Commit | Summary |
 |---|---|---|
+| DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
+| PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
+| NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
 | SCANNERS-5 | Fix SCANNERS-5: card number followed by expiry/CVV is now matched by digit-group windows | src/hera/privacy/scanners/pii.py:68 _CARD / _has_card |
 | ARTIFACTS-3 | Fix ARTIFACTS-3: refuse trees with a manifest over the limit at put time; gc fails closed on an oversize manifest | src/hera/artifacts/manifest.py:139 put_tree / src/hera/artifacts/gc.py:65 _members |
 | DECIDE-1 | Fix DECIDE-1: parse interpreter options with values (--check-hash-based-pycs, clustered -uX) so the runtime is found | src/hera/modelpolicy.py:666 _python_target (used by _program / check_command / raw_runtime / escape_hatch) |
@@ -114,7 +118,12 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | TOOLPACKS-4 | Fix TOOLPACKS-4: hera tool import and approve refuse readable paths that readable_path_problem rejects (no separate approve test added) | src/hera/toolpacks/store.py:87-119 import_pack (and cli.py:2176 _tool import) |
 | SANDBOX-3 | Fix SANDBOX-3: open up directories the child locked before removing a run's private temp dir | src/hera/sandbox.py:656 run (finally), now via _remove_private:347 (the _open_up approach of worker/runtime.py) |
 
+The AGENTTOOLS-5 integration test follow-up is complete. On 2026-12-02 the owner confirmed automatic escalation
+through the existing checks when no alternate is configured. The continuation tests now reach a genuine stop
+by failing both default providers, and a separate regression test covers automatic escalation.
+Commit subject: `AGENTTOOLS-5: Cover automatic escalation and provider-error continuation`.
+
 ## Left open (not fixed in this pass)
 
 - SANDBOX-1, SANDBOX-4, TOOLPACKS-3: left for owner/Mac (macOS-only).
-- DATASET-1, PROMO-1: owner approved 2026-12-02 (DATASET-1: stricter of run-time and current class, write repo_policy at run time; PROMO-1: open disputes excluded from the rollback rate, promotion and rollback blocked while one is open). Recipes not yet applied (out of budget).
+- DATASET-1 and PROMO-1 were approved 2026-12-02. Both fixes are listed above.

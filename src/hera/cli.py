@@ -240,8 +240,11 @@ def main(argv: list[str] | None = None) -> int:
     bench_mod.add_parser(sub)
     from . import setup_wizard
     setup_wizard.add_parser(sub)
+    from .dacp import cli as dacp_cli
+    dacp_cli.add_parser(sub)
     a = ap.parse_args(argv)
-    early = {"doctor": _doctor, "setup": setup_wizard.run, "watch": ui_watch.run, "bench": bench_mod.main}
+    early = {"doctor": _doctor, "dacp": dacp_cli.run, "setup": setup_wizard.run, "watch": ui_watch.run,
+             "bench": bench_mod.main}
     if a.cmd in early:
         return early[a.cmd](a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
@@ -1544,10 +1547,6 @@ def _verify_on_worker(conn, repo, cs, a):
     return results
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 # -- hera artifact (docs/ARTIFACTS.md sections 4, 6, 8) ---------------------------------------------------
 def _artifact_parser(sub) -> None:
     from .artifacts import index
@@ -1664,25 +1663,37 @@ def _artifact(a) -> int:
                 print(f"{h} {state}")
             return 1 if bad else 0
         if a.acmd == "gc":
+            from contextlib import nullcontext
+            from .dacp.coordinator import try_run_lock
+
             try:
-                p = agc.plan(conn, store)
-            except agc.GcError as exc:
+                lock = try_run_lock() if a.apply else nullcontext()
+            except compat.LockBusy:
+                print("error: a DACP run is active; artifact gc --apply is refused until it stops", file=sys.stderr)
+                return 3
+            except (OSError, RuntimeError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
-            verb = "removing" if a.apply else "would remove"
-            for c in p.candidates:
-                print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
-            print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
-            if a.apply:
+            with lock:
                 try:
-                    removed, skipped = agc.apply(conn, p)
+                    p = agc.plan(conn, store)
                 except agc.GcError as exc:
                     print(f"error: {exc}", file=sys.stderr)
                     return 2
-                for c, why in skipped:
-                    print(f"skipped {c.ident}: {why}")
-                print(f"removed {len(removed)}, skipped {len(skipped)}")
-            return 0
+                verb = "removing" if a.apply else "would remove"
+                for c in p.candidates:
+                    print(f"{verb} {c.kind} {c.ident} {c.size} bytes")
+                print(f"{len(p.candidates)} candidates, {p.total_bytes} bytes" + ("" if a.apply else " (dry run; use --apply)"))
+                if a.apply:
+                    try:
+                        removed, skipped = agc.apply(conn, p)
+                    except agc.GcError as exc:
+                        print(f"error: {exc}", file=sys.stderr)
+                        return 2
+                    for c, why in skipped:
+                        print(f"skipped {c.ident}: {why}")
+                    print(f"removed {len(removed)}, skipped {len(skipped)}")
+                return 0
         return 1
     finally:
         conn.close()
@@ -1711,6 +1722,7 @@ def _dataset(a) -> int:
     from .artifacts import index, manifest
     from .artifacts.store import ArtifactNotFound, LocalArtifactStore
     from .experiments import store as xstore
+    from .privacy.policy import load_policy, record_repo_class
     from .types import RepoClass
     if not paths.db_path().exists():
         print("not initialised; run `hera init`", file=sys.stderr)
@@ -1724,9 +1736,23 @@ def _dataset(a) -> int:
             try:
                 if not xstore._is_hex(a.commit, (40, 64)):
                     raise ValueError("--commit must be 40 or 64 lower-case hex characters")
+                dsmod._check_fraction(fraction)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            try:
+                policy = load_policy(paths.policy_dir() / "policy.toml")
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                print(f"error loading policy: {exc}", file=sys.stderr)
+                return 2
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    for (repo_id,) in conn.execute("SELECT repo_id FROM repo_policy").fetchall():
+                        record_repo_class(conn, repo_id, policy.repo_class(repo_id))
                 res = dsmod.export_dataset(conn, store, allow_classes=allow, heldout_fraction=fraction,
                                            include_in_process_only=a.include_in_process_only,
-                                           code_commit=a.commit)
+                                           code_commit=a.commit, policy=policy)
                 members = {e["path"]: e["sha256"] for e in manifest.load_tree(store, res.dataset_hash)}
                 meta = json.loads(store.get(members[dsmod.MANIFEST_FILE]))
                 cfg = store.put(dsmod.canonical(meta["filters"]))
@@ -2938,3 +2964,7 @@ def _model(a) -> int:
         return 2
     print(f"Removed {name}. HERA will no longer run it.")
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -177,7 +177,7 @@ def checkpoints(conn: sqlite3.Connection, job_id: str) -> list[dict]:
 
 
 def insert_spot_check(conn: sqlite3.Connection, job_id: str, lineage: int, round_no: int, slot: int,
-                      evaluator_delta: str, rel_l2_e6: int, verdict: str) -> None:
+                      evaluator_delta: str | None, rel_l2_e6: int | None, verdict: str) -> None:
     conn.execute("INSERT INTO dacp_spot_checks(job_id,lineage,round,slot,evaluator_delta,rel_l2_e6,verdict) "
                  "VALUES(?,?,?,?,?,?,?)", (job_id, lineage, round_no, slot, evaluator_delta, rel_l2_e6, verdict))
 
@@ -187,3 +187,12 @@ def canonical_head(conn: sqlite3.Connection, job_id: str) -> str | None:
     r = conn.execute("SELECT checkpoint_hash FROM dacp_checkpoints WHERE job_id = ? AND verified = 1 "
                      "ORDER BY round DESC, lineage DESC, checkpoint_hash ASC LIMIT 1", (job_id,)).fetchone()
     return None if r is None else r[0]
+
+
+def wire_bytes(conn: sqlite3.Connection, job_id: str, task_id: str) -> int:
+    sent = conn.execute("SELECT COALESCE(SUM(bytes),0) FROM transmissions WHERE task_id=? AND decision='sent'",
+                        (task_id,)).fetchone()[0]
+    downloaded = conn.execute(
+        "SELECT COALESCE(SUM(s.delta_bytes),0) + COALESCE(SUM(a.size),0) FROM dacp_slots s "
+        "LEFT JOIN artifacts a ON a.hash=s.receipt_hash WHERE s.job_id=?", (job_id,)).fetchone()[0]
+    return sent + downloaded

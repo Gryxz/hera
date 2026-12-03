@@ -16,9 +16,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from hera.dacp import aggregate, gate, records, rounds, seeds, tensorfile, verify
+from hera.artifacts.store import ArtifactCorrupt, ArtifactNotFound
+from hera.dacp import aggregate, checkpoints, gate, records, rounds, seeds, tensorfile, verify
 from hera.dacp.aggregate import fl32
 from hera.dacp.rounds import REv, RoundEvent, RoundState, SlotState
 from hera.dacp.trainer import fake_backend
@@ -60,6 +61,17 @@ class Result:
     abandoned: int
     final_decision: object
     state_sha256: str
+
+
+@dataclass(frozen=True)
+class Result2:
+    verified_rounds: int
+    adopted_head: str | None
+    adopted_round: int | None
+    initial_loss_e6: int
+    final_loss_e6: int | None
+    continued_rounds: int
+    lineage: int | None
 
 
 def _speed(profile, t: int) -> int:
@@ -107,6 +119,7 @@ class _Run:
         self.rejected: list[tuple[int, str, str]] = []
         self.spots: list[tuple[int, str, int, int, bool]] = []
         self.counts = {"committed": 0, "rolled_back": 0, "abandoned": 0}
+        self.on_commit = None
 
     # ---- scoring (the fake backend measures the state itself)
     def score(self, candidates, sets=("probe", "canary", "regress")):
@@ -277,6 +290,8 @@ class _Run:
         if state == RoundState.COMMITTED:
             self.head, self.velocity = theta, vel
             self.counts["committed"] += 1
+            if self.on_commit is not None:
+                self.on_commit(accepted, reset)
         else:
             self.counts["rolled_back"] += 1
 
@@ -320,6 +335,106 @@ def simulate(sc: Scenario, *, restart_rule: bool = True, no_verification: bool =
                   rejected=tuple(run.rejected), spots=tuple(run.spots), committed=run.counts["committed"],
                   rolled_back=run.counts["rolled_back"], abandoned=run.counts["abandoned"], final_decision=decision,
                   state_sha256=_sha(tensorfile.encode(run.head)))
+
+
+class _MemoryStore:
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+
+    def put(self, data: bytes) -> str:
+        key = _sha(data)
+        self.objects[key] = data
+        return key
+
+    def get(self, key: str) -> bytes:
+        if key not in self.objects:
+            raise ArtifactNotFound(key)
+        data = self.objects[key]
+        if _sha(data) != key:
+            raise ArtifactCorrupt(key)
+        return data
+
+    def has(self, key: str) -> bool:
+        return key in self.objects
+
+
+def simulate_takeover(sc: Scenario, *, takeover_round: int, tamper: str = "none") -> Result2:
+    if type(takeover_round) is not int or not 2 <= takeover_round <= sc.rounds:
+        raise ValueError("takeover_round must be between 2 and the scenario round count")
+    if tamper not in ("none", "state", "poison"):
+        raise ValueError("unknown takeover tampering")
+    if tamper == "poison" and takeover_round < 3:
+        raise ValueError("poison needs a prior honest round")
+    objects = _MemoryStore()
+    initial_state = objects.put(tensorfile.encode(tensorfile.zeros_like(sc.layout)))
+    a_file = objects.put(tensorfile.encode(seeds.make_a(bytes.fromhex(sc.manifest.seed), sc.layout)))
+    manifest = replace(sc.manifest, genesis_state=initial_state, a_file=a_file)
+    sc = replace(sc, manifest=manifest)
+    job_hash = objects.put(records.encode(manifest))
+    initial = records.CheckpointManifest(job=job_hash, state=initial_state, momentum=initial_state,
+        round=0, lineage=0, steps_total=0, wire_bytes_total=0, probe_loss_e6=0, momentum_reset=False,
+        accepted_slots=(), rejected_slots=(), coordinator_id=manifest.coordinator_id, salt=0)
+    heads = [objects.put(records.encode(initial))]
+    evaluator = _Run(sc, True, False, False)
+    genesis_score = evaluator.score([evaluator.genesis])[0]
+    evaluator.genesis_regress = genesis_score.regress_loss_e6
+    report = objects.put(b"simulated evaluation")
+    first_window = seeds.slot_window(evaluator.seed, N_TRAIN, round=1, slot=0, slots=manifest.slots,
+                                     steps_h=manifest.steps_h, batch=manifest.batch)
+    first_examples = tensorfile.select(evaluator.train, sorted(first_window))
+    first_run = evaluator.run_train(evaluator.genesis, first_examples)
+    poison_delta = aggregate.scale(aggregate.sub(first_run["b"], evaluator.genesis), -10.0)
+
+    def save(run, accepted, reset, lineage):
+        bundle = objects.put(tensorfile.encode(checkpoints.bundle_encode(accepted)))
+        state = objects.put(tensorfile.encode(run.head))
+        momentum = objects.put(tensorfile.encode(run.velocity))
+        checkpoint = records.CheckpointManifest(job=job_hash, state=state, momentum=momentum,
+            predecessor=heads[-1], bundle=bundle, eval_report=report,
+            round=checkpoints.load(objects, heads[-1]).round + 1, lineage=lineage,
+            steps_total=0, wire_bytes_total=0, probe_loss_e6=0, momentum_reset=reset,
+            accepted_slots=tuple(sorted(accepted)), rejected_slots=(),
+            coordinator_id=manifest.coordinator_id if lineage == 0 else "coord-b",
+            salt=0)
+        heads.append(objects.put(records.encode(checkpoint)))
+
+    evaluator.on_commit = lambda accepted, reset: save(evaluator, accepted, reset, 0)
+    honest_rounds = takeover_round - 2 if tamper == "poison" else takeover_round
+    for r in range(1, honest_rounds + 1):
+        evaluator.play(r)
+    if tamper == "poison":
+        for _ in range(2):
+            poisoned = {0: poison_delta}
+            evaluator.head, evaluator.velocity, _ = aggregate.aggregate_round(
+                evaluator.head, evaluator.velocity, poisoned, manifest)
+            save(evaluator, poisoned, False, 0)
+    if tamper == "state":
+        rec = checkpoints.load(objects, heads[len(heads) // 2])
+        changed = aggregate.scale(tensorfile.decode(objects.get(rec.state))[0], -1.0)
+        objects.objects[rec.state] = tensorfile.encode(changed)
+
+    def local_gate(state_hash):
+        state = tensorfile.decode(objects.get(state_hash))[0]
+        score = evaluator.score([state])[0]
+        return gate.round_gate(score, genesis_score, genesis_score.regress_loss_e6,
+                               aggregate.to_e6(aggregate.norm(state)), manifest)
+
+    adopted, matched = checkpoints.verify_chain(objects, heads[-1], manifest, evaluate=local_gate)
+    if adopted is None:
+        return Result2(matched, None, None, genesis_score.probe_loss_e6, None, 0, None)
+    record = checkpoints.load(objects, adopted)
+    b_sc = replace(sc, workers=(SimTrainWorker("b1"), SimTrainWorker("b2")), enforce_spot_all=False)
+    b = _Run(b_sc, True, False, False)
+    b.head = tensorfile.decode(objects.get(record.state))[0]
+    b.velocity = tensorfile.decode(objects.get(record.momentum))[0]
+    b.genesis_regress = genesis_score.regress_loss_e6
+    heads.append(adopted)
+    b.on_commit = lambda accepted, reset: save(b, accepted, reset, 1)
+    for r in range(takeover_round + 1, sc.rounds + 1):
+        b.play(r)
+    final_loss = b.score([b.head])[0].probe_loss_e6
+    return Result2(matched, adopted, record.round, genesis_score.probe_loss_e6, final_loss,
+                   sc.rounds - takeover_round, 1)
 
 
 def _cycle(worker_id: str, rounds_: int) -> tuple[SimTrainWorker, ...]:
