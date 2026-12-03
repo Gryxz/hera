@@ -1058,7 +1058,7 @@ class RoundDriver:
             parents=[index.label_id(head.state), *(index.label_id(delta_hashes[n]) for n in deltas)],
             scan=False)  # local candidate only; checkpoints.commit scans committed state and momentum
 
-        measure_heldout = no % m.eval_every == 0 or no == m.rounds_max
+        measure_heldout = (m.eval_every and no % m.eval_every == 0) or no == m.rounds_max
         sets = ("probe", "canary", "regress") + (("heldout",) if measure_heldout else ())
         eval2, report2 = evaluate([head.state, new_state_hash], sets)
         old_score, new_score = report2.scores
