@@ -1,5 +1,7 @@
 # Run a HERA workflow with Dot
 
+See the [Alex handover](HANDOVER-ALEX.md) for the first real model task.
+
 Start with the sandboxed coding workflow below. It exercises HERA’s normal CLI from requirements approval and
 frozen checks through a model-shaped implementation, a verifier verdict, task status, and a report. The rehearsal
 uses an invented repository and a scripted loopback provider. It accepts the correct implementation and rejects
