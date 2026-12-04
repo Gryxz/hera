@@ -26,6 +26,7 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | ARTIFACTS-6 | low | `artifacts/gc.py` `plan` | A temporary file can disappear when a normal write finishes between directory listing and stat. The missing file aborts the entire plan. | `hera artifact gc` |
 | CLI-7 | low | `cli.py` `_report_html` | An unwritable report destination produces a traceback instead of a command error. | `hera report --html` |
 | DACP-1 | low | `dacp/tensorfile.py` `encode` | An out-of-budget tensor layout is copied and serialized before the file-size cap refuses it. | Local tensor serialization |
+| UI-1 | low | `ui/views.py` `dacp_jobs` | The DACP overview shows the largest round after an explicit rollback instead of the pinned head shown in the job detail. | Watch and HTML reports |
 
 ## Found while designing DACP
 

@@ -61,8 +61,8 @@ For each area below, look for new bugs.
 - [x] D3 (5f604f7) toolpacks. Recorded TOOLPACKS-6 for command result accounting.
 - [x] D4 (b70a6dd) artifacts. Recorded ARTIFACTS-6 for a temporary-file race during planning.
 - [x] D5 (efbbcc8) CLI. Recorded CLI-7 for HTML report write errors.
-- [x] D6 DACP records, tensorfile, rounds, aggregate, checkpoints and labels. Recorded DACP-1 for an allocation before size validation.
-- [ ] D7 the new `src/hera/ui/` code and `hera bench`
+- [x] D6 (33c93f0) DACP records, tensorfile, rounds, aggregate, checkpoints and labels. Recorded DACP-1 for an allocation before size validation.
+- [x] D7 UI and benchmark. Recorded UI-1 for overview head selection after rollback.
 
 - [ ] D8 Fix SCANNERS-7 without changing the scanned windows.
 
@@ -75,6 +75,8 @@ For each area below, look for new bugs.
 - [ ] D12 Fix CLI-7 with a controlled report write error.
 
 - [ ] D13 Fix DACP-1 by enforcing the tensor byte cap before serializing values.
+
+- [ ] D14 Fix UI-1 by sharing the pinned-head read query.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
