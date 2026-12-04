@@ -24,6 +24,7 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | PROVIDERS-7 | low | `providers/check.py` `plain_results` | A reported prompt entirely served from cache is marked as a billing failure even though its input tokens were reported in the cache fields. | `hera providers check` |
 | TOOLPACKS-6 | low | `toolpacks/runtime.py` `call_command` | Command use records say output is complete even when the result text reports omission at either output limit. | Command tool packs |
 | ARTIFACTS-6 | low | `artifacts/gc.py` `plan` | A temporary file can disappear when a normal write finishes between directory listing and stat. The missing file aborts the entire plan. | `hera artifact gc` |
+| CLI-7 | low | `cli.py` `_report_html` | An unwritable report destination produces a traceback instead of a command error. | `hera report --html` |
 
 ## Found while designing DACP
 
