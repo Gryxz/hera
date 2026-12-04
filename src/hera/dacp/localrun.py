@@ -13,6 +13,7 @@ from typing import Sequence
 from hera import sandbox
 from hera.artifacts import index
 from hera.dacp import labels, records
+from hera.inference import TRAIN_BACKENDS, TRAIN_ENTRIES
 
 
 class LocalRunError(ValueError):
@@ -30,6 +31,12 @@ class LocalConfig:
     def __post_init__(self):
         if self.gpu not in sandbox.GPU_MODES:
             raise ValueError("unknown GPU mode")
+        if self.backend not in TRAIN_BACKENDS:
+            raise ValueError("unknown trainer backend")
+        if type(self.wall_s) is not int or not 1 <= self.wall_s <= 86_400:
+            raise ValueError("wall_s must be an integer between 1 and 86400")
+        if type(self.allow_unsandboxed) is not bool:
+            raise ValueError("allow_unsandboxed must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -72,7 +79,7 @@ def _outputs(cwd: str) -> dict[str, bytes]:
         for name in names:
             path = os.path.join(root, name)
             st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 64 * 1024 * 1024:
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 64 * 1024 * 1024:
                 raise LocalRunError("invalid or oversized output")
             if len(files) >= 16:
                 raise LocalRunError("too many output files")
@@ -85,6 +92,8 @@ def _outputs(cwd: str) -> dict[str, bytes]:
 
 
 def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, dataset_build: bool = False) -> dict:
+    if entry not in TRAIN_ENTRIES:
+        raise ValueError("unknown trainer entry")
     work = tempfile.mkdtemp(prefix="hera-dacp-", dir=work_root)
     try:
         cwd = os.path.join(work, "cwd")
@@ -92,13 +101,14 @@ def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, d
         argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", entry, "--backend", cfg.backend]
         if dataset_build:
             argv.append("--dataset-build")
-        if cfg.model_dir:
-            argv += ["--model-dir", cfg.model_dir]
+        model_dir = os.path.realpath(cfg.model_dir) if cfg.model_dir else None
+        if model_dir:
+            argv += ["--model-dir", model_dir]
         limits = sandbox.Limits(wall_s=cfg.wall_s, cpu_s=min(cfg.wall_s * (os.cpu_count() or 1), 2**31 - 1),
                                 memory_mb=None, max_procs=512, max_file_mb=4096)
         read_only = [os.path.dirname(os.path.realpath(sandbox.__file__))]
-        if cfg.model_dir:
-            read_only.append(cfg.model_dir)
+        if model_dir:
+            read_only.append(model_dir)
         result = sandbox.run(argv, cwd=cwd, limits=limits, read_only=read_only,
                              gpu=None if cfg.backend == "fake" else cfg.gpu,
                              allow_unsandboxed=cfg.allow_unsandboxed, env={"PYTHONSAFEPATH": "1"})
@@ -109,6 +119,9 @@ def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, d
 
 def evaluate(conn, store, gateway, job_hash, manifest, candidates: Sequence[str], sets: Sequence[str],
              cfg: LocalConfig, *, work_root):
+    if records.encode(manifest) != store.get(job_hash):
+        raise LocalRunError("evaluation manifest does not match the stored job")
+    labels.require_public(conn, [manifest.a_file, manifest.eval_sets])
     parents = [index.label_id(job_hash), *(index.label_id(h) for h in candidates)]
     request = records.EvalRequest(job=job_hash, n_candidates=len(candidates), sets=tuple(sets), salt=0)
     request_hash, _ = labels.put_record(conn, store, gateway, request, kind="config", parents=parents)

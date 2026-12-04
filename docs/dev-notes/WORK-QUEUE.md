@@ -28,8 +28,8 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] B3 `python -m hera.cli` now starts after all command parsers are defined. Verified in a subprocess.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
-- [x] T15 hardening from loop C02. Followed section 3, step 4 of the convergence playbook. 261 focused checks passed.
-- [ ] T20 validation from loop C03. Follow the same step and retain `--model-dir` for tokenization.
+- [x] T15 hardening from loop C02 (d706265). Followed section 3, step 4 of the convergence playbook. 261 focused checks passed.
+- [x] T20 validation from loop C03. Retained `--model-dir` for tokenization. 89 focused checks passed.
 - [x] F1 (1c5494c) T21 layout validation.
 - [x] F2 (13eadfc) T23 disabled periodic held-out evaluation.
 - [x] F3 (a2f3868) Restore the malformed certificate cross-check.

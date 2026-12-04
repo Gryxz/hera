@@ -18,6 +18,12 @@ from test_dacp_worker import service, spec, result
 from test_worker_server import call, offer
 
 
+def local_cfg():
+    from hera.dacp import localrun
+
+    return localrun.LocalConfig("fake", None, None, allow_unsandboxed=sandbox.detect_mechanism() == "none")
+
+
 @pytest.fixture
 def world(conn, tmp_path):
     store = LocalArtifactStore(tmp_path / "objects")
@@ -35,7 +41,7 @@ def world(conn, tmp_path):
 def test_evaluate_returns_scores_for_each_candidate(world, tmp_path):
     from hera.dacp import localrun
     conn, store, gateway, job_hash, job, state = world
-    cfg = localrun.LocalConfig("fake", None, None, allow_unsandboxed=True)
+    cfg = local_cfg()
     h, report = localrun.evaluate(conn, store, gateway, job_hash, job, [state, state], ["probe"],
                                   cfg, work_root=tmp_path)
     assert report.job == job_hash and len(report.scores) == 2
@@ -46,7 +52,7 @@ def test_evaluate_returns_scores_for_each_candidate(world, tmp_path):
 def test_report_for_another_job_is_refused(world, tmp_path, monkeypatch):
     from hera.dacp import localrun
     conn, store, gateway, job_hash, job, state = world
-    cfg = localrun.LocalConfig("fake", None, None, allow_unsandboxed=True)
+    cfg = local_cfg()
     monkeypatch.setattr(localrun, "run_entry", lambda *a, **kw: {
         "exit": 0, "timed_out": False, "files": {"out/eval-report.json": records.encode(
             records.EvalReport(job="a" * 64, request="b" * 64, backend="fake", scores=()))}})
@@ -57,7 +63,7 @@ def test_report_for_another_job_is_refused(world, tmp_path, monkeypatch):
 def test_nonzero_exit_raises_local_run_error(world, tmp_path, monkeypatch):
     from hera.dacp import localrun
     conn, store, gateway, job_hash, job, state = world
-    cfg = localrun.LocalConfig("fake", None, None, allow_unsandboxed=True)
+    cfg = local_cfg()
     monkeypatch.setattr(localrun, "run_entry", lambda *a, **kw: {"exit": 2, "timed_out": False, "files": {}})
     with pytest.raises(localrun.LocalRunError):
         localrun.evaluate(conn, store, gateway, job_hash, job, [state], ["probe"], cfg, work_root=tmp_path)
@@ -72,7 +78,7 @@ def test_recompute_slot_matches_fake_trainer(tmp_path):
     assert call(svc, offer(spec=spec_hash))[0].status == "accepted"
     reply = result(svc)
     expected = svc.store.get(reply.outputs[3].hash)
-    cfg = localrun.LocalConfig("fake", None, None, allow_unsandboxed=True)
+    cfg = local_cfg()
     assert localrun.recompute_slot(None, svc.store, None, tree, cfg, work_root=tmp_path) == expected
 
 
@@ -138,3 +144,67 @@ def test_trainer_uses_safe_python_path(world, tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "run", run)
     localrun.run_entry(store, "train", tree, localrun.LocalConfig("fake", None, None), work_root=tmp_path)
     assert seen == [{"PYTHONSAFEPATH": "1"}]
+
+
+@pytest.mark.parametrize("options", [{"backend": "unknown"}, {"wall_s": 0}, {"wall_s": 86401},
+                                     {"wall_s": True}, {"allow_unsandboxed": 1}])
+def test_local_config_rejects_invalid_values(options):
+    from hera.dacp import localrun
+
+    with pytest.raises(ValueError):
+        localrun.LocalConfig(**(dict(backend="fake", gpu=None, model_dir=None) | options))
+
+
+def test_evaluation_rejects_a_different_manifest(world, tmp_path):
+    from hera.dacp import localrun
+
+    conn, store, gateway, job_hash, job, state = world
+    with pytest.raises(localrun.LocalRunError, match="manifest"):
+        localrun.evaluate(conn, store, gateway, job_hash, dataclasses.replace(job, steps_h=job.steps_h + 1),
+                          [state], ["probe"], localrun.LocalConfig("fake", None, None, True), work_root=tmp_path)
+
+
+@pytest.mark.parametrize("field", ["a_file", "eval_sets"])
+def test_evaluation_checks_referenced_input_labels(world, tmp_path, field):
+    from hera.dacp import localrun
+
+    conn, store, gateway, job_hash, job, state = world
+    index.record(conn, store, getattr(job, field), kind="config", label="personal", origin="local:test")
+    with pytest.raises(labels.LabelRefused):
+        localrun.evaluate(conn, store, gateway, job_hash, job, [state], ["probe"],
+                          localrun.LocalConfig("fake", None, None, True), work_root=tmp_path)
+
+
+def test_output_collection_requires_single_link(tmp_path):
+    from hera.dacp import localrun
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a").write_bytes(b"fixture")
+    (out / "b").hardlink_to(out / "a")
+    with pytest.raises(localrun.LocalRunError):
+        localrun._outputs(tmp_path)
+
+
+def test_tokenization_keeps_canonical_model_dir_and_checks_entry(world, tmp_path, monkeypatch):
+    from hera.dacp import localrun
+
+    _, store, _, _, _, _ = world
+    source = tmp_path / "input"
+    source.mkdir()
+    tree = store.put_tree(source)
+    model = tmp_path / "model"
+    model.mkdir()
+    cfg = localrun.LocalConfig("torch", None, str(source / ".." / "model"))
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs["read_only"]))
+        return type("Result", (), {"returncode": 0, "timed_out": False})()
+
+    monkeypatch.setattr(sandbox, "run", run)
+    with pytest.raises(ValueError, match="entry"):
+        localrun.run_entry(store, "other", tree, cfg, work_root=tmp_path)
+    localrun.run_entry(store, "tokenize", tree, cfg, work_root=tmp_path)
+    assert len(calls) == 1
+    assert calls[0][0][-2:] == ["--model-dir", str(model)] and str(model) in calls[0][1]

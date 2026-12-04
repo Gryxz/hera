@@ -345,3 +345,12 @@ future change must preserve the prohibition on transmitting worker-origin output
   fork contract.
 - The run fixture uses one fake worker, no mirrors, and compatible Nesterov settings. All existing provenance,
   privacy, scanner, and worker-origin checks remain enabled.
+
+## T20 convergence validation (2026-12-04)
+
+- Validate local runner backend, entry, sandbox flag and wall time before launch. Resolve the configured model
+  directory and retain the tokenizer's model-directory argument.
+- Evaluation verifies canonical manifest bytes and public input labels before starting the subprocess.
+  Both local runners accept only single-link regular output files.
+- Ten regression cases reproduced the gaps. The 89 focused local runner, takeover, coordinator, boundary,
+  network isolation and authority isolation tests passed after the fixes.
