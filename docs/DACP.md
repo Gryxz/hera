@@ -112,9 +112,10 @@ Mac/Seatbelt/Metal or Windows/WSL2/bwrap/CUDA training check has been run. Cross
 throughput, memory use, and training quality are not measured by the fake backend.
 
 Training workers need a sibling monitor running as the same user. Start the worker to initialize its
-owner-only control directory, then run `python -m hera.dacp.yieldmon --control-dir DIR` with the same
+control directory with owner-only write access, then run `python -m hera.dacp.yieldmon --control-dir DIR` with the same
 configured `control_dir`. Supervise both processes with launchd or systemd. Train offers return `busy` when
-the heartbeat is missing or stale, or a yield or throttle flag is present.
+the heartbeat is missing or stale, or a yield or throttle flag is present. Publishing a new control
+state briefly withdraws the heartbeat. Restarting the worker preserves the monitor’s control flags.
 
 T35's real-device calibration and tolerance setting are also still open. Until those items are resolved and the live
 checks run, treat hardware use and cross-backend results as unverified. See `docs/dev-notes/CODEX-HANDOVER.md`,

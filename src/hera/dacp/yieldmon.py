@@ -48,21 +48,23 @@ def write_control(control_dir: str | Path, control: str) -> None:
     if control not in ("", "yield", "throttle"):
         raise ValueError("unknown control state")
     root = Path(control_dir)
-    if control:
-        try:
-            fd = os.open(root / control, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
-    for name in ("yield", "throttle"):
-        if name != control:
-            (root / name).unlink(missing_ok=True)
-    # Publish a new heartbeat inode without following any existing file or link.
+    heartbeat = root / "monitor"
+    # Stage before withdrawing the heartbeat so its inode differs from the current one.
     fd, temporary = tempfile.mkstemp(prefix=".monitor-", dir=root)
     try:
         os.close(fd)
-        os.replace(temporary, root / "monitor")
+        heartbeat.unlink(missing_ok=True)
+        if control:
+            try:
+                flag = os.open(root / control, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(flag)
+        for name in ("yield", "throttle"):
+            if name != control:
+                (root / name).unlink(missing_ok=True)
+        os.replace(temporary, heartbeat)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -82,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 write_control(args.control_dir, control)
             except OSError:
-                pass  # The listener expires the heartbeat if publication keeps failing.
+                pass  # Retry on the next tick.
             time.sleep(max(0, now + _TICK_NS - time.monotonic_ns()) / 1_000_000_000)
     except KeyboardInterrupt:
         return 0

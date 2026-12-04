@@ -142,3 +142,49 @@ def test_yieldmon_imports_only_capability_and_eligibility():
 def test_process_import_boundaries(module, forbidden):
     script = f"import {module}; import sys; assert not any(n.startswith({forbidden!r}) for n in sys.modules)"
     subprocess.run([sys.executable, "-c", script], check=True)
+
+
+def test_train_worker_restart_preserves_the_active_monitor_pause(tmp_path, certs):
+    from hera.dacp import yieldmon
+
+    control = tmp_path / "control"
+    control.mkdir(mode=0o700)
+    yieldmon.write_control(control, "yield")
+    cfg = config(tmp_path, certs, train_enabled=True, train_backends=("fake",),
+                 models_root=str(tmp_path / "models"), control_dir=str(control))
+    listener = server.WorkerServer(cfg)
+    try:
+        assert (control / "yield").exists()
+        assert not listener.service.eligible()
+    finally:
+        listener.close()
+
+
+def test_monitor_withdraws_heartbeat_while_changing_control(tmp_path, monkeypatch):
+    from hera.dacp import yieldmon
+
+    yieldmon.write_control(tmp_path, "throttle")
+    calls = []
+    unlink = Path.unlink
+
+    def check_unlink(path, *args, **kwargs):
+        if path.name == "throttle":
+            calls.append(not (tmp_path / "monitor").exists())
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", check_unlink)
+    yieldmon.write_control(tmp_path, "yield")
+    assert calls == [True]
+    assert (tmp_path / "monitor").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory modes")
+def test_train_worker_requires_a_control_directory_only_its_owner_can_write(tmp_path, certs):
+    control = tmp_path / "control"
+    control.mkdir()
+    control.chmod(0o770)
+    cfg = config(tmp_path, certs, train_enabled=True, train_backends=("fake",),
+                 models_root=str(tmp_path / "models"), control_dir=str(control))
+    with pytest.raises(ValueError, match="control_dir"):
+        listener = server.WorkerServer(cfg)
+        listener.close()

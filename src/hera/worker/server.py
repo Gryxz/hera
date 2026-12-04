@@ -367,7 +367,8 @@ class WorkerService:
                  probe: Callable[[], P.ProbeReply], mode: str = "jobs",
                  train_enabled: bool = False, train_backends: tuple = (), train_gpu: str = "",
                  models_root: str = "", control_dir: str = "",
-                 eligible: Callable[[], bool] = lambda: True) -> None:
+                 eligible: Callable[[], bool] = lambda: True,
+                 clear_control_on_start: bool = True) -> None:
         if runtime.lease is not slot:
             raise ValueError("the runtime must run under the service's lease slot")
         if mode not in ("jobs", "serve", "mirror"):
@@ -382,7 +383,8 @@ class WorkerService:
         self._control_lock = threading.Lock()
         if control_dir:
             os.makedirs(control_dir, mode=0o700, exist_ok=True)
-            self.set_control("")
+            if clear_control_on_start:
+                self.set_control("")
         self.worker_id = worker_id
         self.store = store
         self.runtime = runtime
@@ -1177,7 +1179,8 @@ class _Pairing:
 
 def _train_eligible(control_dir: str, now_s: float) -> bool:
     try:
-        monitor = os.stat(os.path.join(control_dir, "monitor"), follow_symlinks=False)
+        heartbeat = os.path.join(control_dir, "monitor")
+        monitor = os.stat(heartbeat, follow_symlinks=False)
         if not stat.S_ISREG(monitor.st_mode) or abs(now_s - monitor.st_mtime) > 30:
             return False
         for flag in ("yield", "throttle"):
@@ -1186,7 +1189,10 @@ def _train_eligible(control_dir: str, now_s: float) -> bool:
             except FileNotFoundError:
                 continue
             return False
-        return True
+        # A publisher withdraws the previous heartbeat before touching the flags.
+        current = os.stat(heartbeat, follow_symlinks=False)
+        return (monitor.st_dev, monitor.st_ino, monitor.st_mtime_ns) == (
+            current.st_dev, current.st_ino, current.st_mtime_ns)
     except OSError:
         return False
 
@@ -1221,7 +1227,13 @@ class WorkerServer:
                                      max_wall_s=cfg.max_wall_s, max_blob_bytes=cfg.max_blob_bytes,
                                      probe=probe, mode=cfg.mode, train_enabled=cfg.train_enabled,
                                      train_backends=cfg.train_backends, train_gpu=cfg.train_gpu,
-                                     models_root=cfg.models_root, control_dir=cfg.control_dir, eligible=eligible)
+                                     models_root=cfg.models_root, control_dir=cfg.control_dir, eligible=eligible,
+                                     clear_control_on_start=False)
+        if cfg.train_enabled:
+            control = os.lstat(cfg.control_dir)
+            if (not stat.S_ISDIR(control.st_mode) or control.st_mode & 0o022
+                    or (hasattr(os, "geteuid") and control.st_uid != os.geteuid())):
+                raise ValueError("control_dir must be a directory owned by this account and writable only by it")
         if cfg.pairing_file:
             pairing = _Pairing(cfg, pair_clock or time.time, self.service.lease_held)
         self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, pin,
