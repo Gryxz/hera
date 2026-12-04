@@ -66,9 +66,9 @@ For each area below, look for new bugs.
 
 - [x] D8 (ff62b9b) SCANNERS-7. Bounded digit group reads preserve the existing scan windows.
 
-- [x] D9 PROVIDERS-7. Provider diagnostics count cached prompt tokens.
+- [x] D9 (2f0171e) PROVIDERS-7. Provider diagnostics count cached prompt tokens.
 
-- [ ] D10 Fix TOOLPACKS-6 by carrying the existing truncation indicators into the tool-use record.
+- [x] D10 TOOLPACKS-6. Command use records carry the existing truncation indicators.
 
 - [ ] D11 Fix ARTIFACTS-6 by handling temporary files that disappear during GC planning.
 

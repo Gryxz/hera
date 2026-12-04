@@ -571,7 +571,6 @@ def test_the_wrong_kind_is_a_programming_error(rig):
 
 
 @pytest.mark.parametrize(("output", "sandbox_cut"), [(b"hello", True), (b"x" * (16 * 1024 + 1), False)])
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-6: command pack omits truncation from the use ledger")
 def test_command_pack_records_both_output_truncation_limits(rig, monkeypatch, output, sandbox_cut):
     from types import SimpleNamespace
 
