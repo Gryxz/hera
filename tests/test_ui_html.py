@@ -157,3 +157,22 @@ def test_report_text_output_unchanged_without_html(hera_home, capsys):
 def test_html_module_starts_no_server_and_has_no_network_import():
     src = open(H.__file__, encoding="utf-8").read()
     assert "http.server" not in src and "socket" not in src and "<script" not in src
+
+
+def test_report_without_force_opens_new_file_exclusively(hera_home, tmp_path, monkeypatch, capsys):
+    import os
+
+    from hera.ui import html
+
+    assert cli.main(["init"]) == 0
+    target = tmp_path / "report.html"
+    render = html.render
+
+    def publish_concurrent_report(*args, **kwargs):
+        target.write_text("other process's report", encoding="utf-8")
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(html, "render", publish_concurrent_report)
+    assert cli.main(["report", "--html", os.fspath(target)]) == 2
+    assert target.read_text(encoding="utf-8") == "other process's report"
+    assert "--force" in capsys.readouterr().err
