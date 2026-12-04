@@ -215,7 +215,6 @@ def test_select_keeps_the_given_order():
         T.select(ex, [-1])
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DACP-1: HDT cap is checked after copying the payload")
 def test_encode_refuses_oversize_layout_before_copying_payload(monkeypatch):
     class OneRead(dict):
         def __getitem__(self, name):

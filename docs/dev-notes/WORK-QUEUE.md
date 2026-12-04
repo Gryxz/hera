@@ -72,9 +72,9 @@ For each area below, look for new bugs.
 
 - [x] D11 (3d7681e) ARTIFACTS-6. GC planning skips vanished temporary files.
 
-- [x] D12 CLI-7. Report write errors use exit 2 and a diagnostic.
+- [x] D12 (50dd816) CLI-7. Report write errors use exit 2 and a diagnostic.
 
-- [ ] D13 Fix DACP-1 by enforcing the tensor byte cap before serializing values.
+- [x] D13 DACP-1. Oversized tensor files are refused before serializing values.
 
 - [ ] D14 Fix UI-1 by sharing the pinned-head read query.
 

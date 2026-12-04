@@ -20,7 +20,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
-| DACP-1 | low | `dacp/tensorfile.py` `encode` | An out-of-budget tensor layout is copied and serialized before the file-size cap refuses it. | Local tensor serialization |
 | UI-1 | low | `ui/views.py` `dacp_jobs` | The DACP overview shows the largest round after an explicit rollback instead of the pinned head shown in the job detail. | Watch and HTML reports |
 
 ## Found while designing DACP
@@ -67,6 +66,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | TOOLPACKS-6 | D10 | Persist both kinds of command output truncation in tool-use records. |
 | ARTIFACTS-6 | D11 | Skip temporary paths removed after the planning directory scan. |
 | CLI-7 | D12 | Return a command error when HTML report output cannot be written. |
+| DACP-1 | D13 | Enforce the existing HDT byte cap before assembling tensor data. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
