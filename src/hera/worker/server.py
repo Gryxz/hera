@@ -1175,6 +1175,22 @@ class _Pairing:
         return pin, context
 
 
+def _train_eligible(control_dir: str, now_s: float) -> bool:
+    try:
+        monitor = os.stat(os.path.join(control_dir, "monitor"), follow_symlinks=False)
+        if not stat.S_ISREG(monitor.st_mode) or abs(now_s - monitor.st_mtime) > 30:
+            return False
+        for flag in ("yield", "throttle"):
+            try:
+                os.lstat(os.path.join(control_dir, flag))
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+    except OSError:
+        return False
+
+
 class WorkerServer:
     """The worker program: service + listener, built from a `WorkerConfig`."""
 
@@ -1198,11 +1214,14 @@ class WorkerServer:
                 return local_probe(cfg.worker_id, mechanism, sandbox_ok=mechanism != "none", mode=cfg.mode)
         self.config = cfg
         self.forwarder = forwarder
+        def eligible() -> bool:
+            return not cfg.train_enabled or _train_eligible(cfg.control_dir, time.time())
+
         self.service = WorkerService(worker_id=cfg.worker_id, store=store, runtime=runtime, slot=slot,
                                      max_wall_s=cfg.max_wall_s, max_blob_bytes=cfg.max_blob_bytes,
                                      probe=probe, mode=cfg.mode, train_enabled=cfg.train_enabled,
                                      train_backends=cfg.train_backends, train_gpu=cfg.train_gpu,
-                                     models_root=cfg.models_root, control_dir=cfg.control_dir)
+                                     models_root=cfg.models_root, control_dir=cfg.control_dir, eligible=eligible)
         if cfg.pairing_file:
             pairing = _Pairing(cfg, pair_clock or time.time, self.service.lease_held)
         self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, pin,

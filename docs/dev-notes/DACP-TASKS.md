@@ -1417,7 +1417,8 @@ Must not: give B access to A's `spot_key`.
 
 ## T31 — Capability additions and the worker's yield monitor
 Depends on: T15, T19
-Files: src/hera/capability.py, src/hera/worker/server.py, docs/CAPABILITY.md, tests/test_dacp_yield.py (new)
+Files: src/hera/capability.py, src/hera/dacp/yieldmon.py (new), src/hera/worker/server.py,
+docs/CAPABILITY.md, tests/test_dacp_yield.py (new)
 Do:
   1. `capability.py`: add `parse_pmset_therm(text: str) -> str | None` mapping the `CPU_Speed_Limit` value of
      `pmset -g therm` output: 100 -> `"nominal"`, 80..99 -> `"fair"`, 50..79 -> `"serious"`, below 50 ->
@@ -1427,10 +1428,10 @@ Do:
      `unknown` when null. `SCHEMA_VERSION` of the capability record becomes 2. Add
      `LocalCapabilityProvider.sample_load() -> dict` returning only `on_battery`, `thermal_state`, `cpu_load_1m`,
      `cores_logical`, `ram_available_gb` without running the other detectors.
-  2. `worker/server.py`: when `train_enabled`, start a daemon thread that every 10 s builds an
-     `eligibility.Sample` from `sample_load()`, calls `eligibility.decide`, and calls
-     `service.set_control(eligibility.control_for(mode))`; `eligible()` for T15 step 7 returns `mode == "RUN"`. The
-     thread reads time with `time.monotonic_ns` and never raises (any exception -> treat every field as None).
+  2. Start a sibling process with `python -m hera.dacp.yieldmon --control-dir DIR`. Every 10 s it applies
+     `eligibility.decide` to `sample_load()`, updates the yield/throttle flags, and publishes a `monitor`
+     heartbeat. Sampling exceptions give an all-unknown sample. Train offers are eligible only if the
+     heartbeat is within 30 s and neither flag exists. Keep the listener's import allowlist intact.
   3. Document the two fields and the unverified thermal mapping in `docs/CAPABILITY.md`.
 Tests:
   - test_parse_pmset_therm_samples: three invented sample texts (limit 100, 70, absent) -> `nominal`, `serious`,

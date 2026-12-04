@@ -36,7 +36,7 @@ No replacement is taken from an unavailable local recomputation.
 | T27 | done | this commit | Finds local mirror heads, re-hashes and recomputes the checkpoint chain, and evaluates candidates locally before publishing an adopted prefix. Persists the importer identity and lineage through a local Handover. |
 | T28 | done | this commit | Adds the `hera dacp` CLI for artifact imports, job creation and operation, preflight, manual rollback, mirror import, and adapter export. Uses the configured privacy policy, worker destination helper, and explicit local backend. |
 | T30 | done | see commit | In-memory checkpoint verification and simulated takeover. A hash-corrupt object returns no adopted head and B stops. A verified prefix is resumed by B's own two workers on lineage 1. |
-| T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
+| T31 | done, live checks pending | this commit | The architect resolved 15ac087 with a sibling monitor. Train offers require a fresh heartbeat and no control flags. |
 | T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
 | T33 | SKIPPED-UNCLEAR | 52b2d96 | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
 | T34 | SKIPPED-UNCLEAR | 2132855 | Inherits the same unresolved preflight layout contract from T33. |
@@ -105,7 +105,7 @@ helpers receive the caller's `at`.
   long idle periods is separate from the exact leased-worker replay files protected here.
 - T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
 - T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
-- T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
+- T31: resolved by the architect answers (section 1). The sibling process samples capability and publishes control files and a heartbeat.
 - T30: resolved by coordinator instruction. A failed whole-chain integrity check returns no adopted head and B stops. The typed result records verified rounds, adopted head and round, initial and final losses, continuation count, and lineage. B resumes only a verified prefix. A simulated poison tail requires a prior honest round.
 - T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED?
 - T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm.
@@ -354,3 +354,13 @@ future change must preserve the prohibition on transmitting worker-origin output
   Both local runners accept only single-link regular output files.
 - Ten regression cases reproduced the gaps. The 89 focused local runner, takeover, coordinator, boundary,
   network isolation and authority isolation tests passed after the fixes.
+
+## T31 sibling monitor (2026-12-04)
+
+- Capability schema 2 reports optional thermal state and the highest NVIDIA temperature. The cheap load
+  sampler uses battery, thermal, logical cores, load and available memory only.
+- A separate monitor publishes yield or throttle flags and an owner-only heartbeat. The worker refuses
+  train offers without a fresh heartbeat or while a flag is present. Preflight and the worker import
+  allowlist retain their existing behavior.
+- Focused verification reported 173 passed and 6 skipped. A Linux CLI smoke test observed the heartbeat;
+  recorded probe samples cover the temperature mappings pending real-device checks.

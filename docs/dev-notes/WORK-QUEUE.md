@@ -29,7 +29,7 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
 - [x] T15 hardening from loop C02 (d706265). Followed section 3, step 4 of the convergence playbook. 261 focused checks passed.
-- [x] T20 validation from loop C03. Retained `--model-dir` for tokenization. 89 focused checks passed.
+- [x] T20 validation from loop C03 (f5ca4c1). Retained `--model-dir` for tokenization. 89 focused checks passed.
 - [x] F1 (1c5494c) T21 layout validation.
 - [x] F2 (13eadfc) T23 disabled periodic held-out evaluation.
 - [x] F3 (a2f3868) Restore the malformed certificate cross-check.
@@ -45,7 +45,7 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] C10 T28 (086ed29) `hera dacp` commands.
 - [x] C11 UX-T05 (f99720f) DACP watch and HTML report.
 - [x] C12 T30 (135d66f) Simulated coordinator takeover.
-- [ ] C13 T31 Capability additions and the worker's yield monitor. Read the architect answers first.
+- [x] C13 T31 Capability additions and sibling yield monitor. 173 passed, 6 skipped. Live checks are HW4.
 - [x] C14 T32 (a847fdb) Dataset preparation.
 - [x] C15 T36 (247b61f) Documentation.
 - [ ] C16 T33 MLX backend: code and fake-backed tests only; the live checks are HW4.

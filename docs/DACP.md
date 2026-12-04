@@ -106,8 +106,12 @@ been implemented here; a `backend` value accepted by a CLI option does not mean 
 Mac/Seatbelt/Metal or Windows/WSL2/bwrap/CUDA training check has been run. Cross-device numerical agreement,
 throughput, memory use, and training quality are not measured by the fake backend.
 
-Worker yield monitoring and device capability scheduling remain open: T31 was skipped because the required worker
-imports conflict with the standing import allowlist. The `preflight --emit-layout` option is not implemented; T33
+Training workers need a sibling monitor running as the same user. Start the worker to initialize its
+owner-only control directory, then run `python -m hera.dacp.yieldmon --control-dir DIR` with the same
+configured `control_dir`. Supervise both processes with launchd or systemd. Train offers return `busy` when
+the heartbeat is missing or stale, or a yield or throttle flag is present.
+
+The `preflight --emit-layout` option is not implemented; T33
 and T34 remain skipped pending a defined way to return layouts without weakening the strict preflight record.
 T35's real-device calibration and tolerance setting are also still open. Until those items are resolved and the live
 checks run, treat hardware use and cross-backend results as unverified. See `docs/dev-notes/CODEX-HANDOVER.md`,

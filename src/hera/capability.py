@@ -35,7 +35,7 @@ from typing import Callable
 
 from .modelhost import available_memory_bytes, parse_meminfo
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 GIB = 1024 ** 3
 MAX_OUTPUT = 1_000_000
 SYSTEM_DIRS = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -99,6 +99,8 @@ class CapabilityRecord:
     runtimes: tuple[Runtime, ...] | None
     on_battery: bool | None
     cpu_load_1m: float | None
+    thermal_state: str | None
+    gpu_temp_c: int | None
     detectors: tuple[tuple[str, str], ...]       # (source, "ok" | reason it failed)
     bench: Bench | None
     unknown: tuple[tuple[str, str], ...]         # (field, reason)
@@ -315,6 +317,24 @@ def parse_pmset(text: str) -> bool | None:
     return None
 
 
+def parse_pmset_therm(text: str) -> str | None:
+    for line in text.splitlines():
+        match = re.fullmatch(r"\s*CPU_Speed_Limit\s*=\s*([0-9]{1,3})\s*", line)
+        if match is None:
+            continue
+        limit = int(match[1])
+        if limit == 100:
+            return "nominal"
+        if limit > 100:
+            return None
+        if limit >= 80:
+            return "fair"
+        if limit >= 50:
+            return "serious"
+        return "critical"
+    return None
+
+
 def battery_from_supplies(supplies: list[dict]) -> bool | None:
     """Each supply: {type, status, scope} from /sys/class/power_supply. No battery at all -> False."""
     batteries = [s for s in supplies if s.get("type") == "Battery" and s.get("scope") != "Device"]
@@ -514,6 +534,63 @@ class LocalCapabilityProvider:
 
     def probe(self) -> dict:
         return self.probe_record().to_dict()
+
+    def _battery(self, system: str, acc: _Acc) -> bool | None:
+        h = self._host
+        if system == "darwin":
+            result = h.run(["pmset", "-g", "batt"], 3)
+            acc.det("pmset", result)
+            value = parse_pmset(result.stdout) if result.ok else None
+            reason = result.reason or "pmset output not understood"
+        elif system == "linux":
+            names = h.listdir("/sys/class/power_supply")
+            acc.det("sysfs-power_supply", "ok" if names is not None else "not readable")
+            if names is None:
+                acc.miss("on_battery", "/sys/class/power_supply not readable")
+                return None
+            supplies = []
+            for name in names:
+                base = f"/sys/class/power_supply/{name}/"
+                supplies.append({key: (h.read_text(base + key) or "").strip()
+                                 for key in ("type", "status", "scope")})
+            value = battery_from_supplies(supplies)
+            reason = "battery present but status unclear"
+        else:
+            value, reason = None, f"no detector for {system or 'this OS'}"
+        if value is None:
+            acc.miss("on_battery", reason)
+        return value
+
+    def _thermal(self, system: str, acc: _Acc) -> str | None:
+        if system != "darwin":
+            acc.miss("thermal_state", "pmset thermal telemetry is available only on macOS")
+            return None
+        result = self._host.run(["pmset", "-g", "therm"], 3)
+        acc.det("pmset-therm", result)
+        value = parse_pmset_therm(result.stdout) if result.ok else None
+        if value is None:
+            acc.miss("thermal_state", result.reason or "CPU_Speed_Limit not reported")
+        return value
+
+    def _gpu_temperature(self, acc: _Acc) -> int | None:
+        result = self._host.run(["nvidia-smi", "--query-gpu=temperature.gpu",
+                                 "--format=csv,noheader,nounits"], 3)
+        acc.det("nvidia-smi-temperature", result)
+        temperatures = [int(line) for line in result.stdout.splitlines()
+                        if re.fullmatch(r"[0-9]{1,3}", line.strip())] if result.ok else []
+        if temperatures:
+            return max(temperatures)
+        acc.miss("gpu_temp_c", result.reason or "no GPU reported a temperature")
+        return None
+
+    def sample_load(self) -> dict:
+        """Read only the fields used by the training eligibility policy."""
+        h, acc = self._host, _Acc()
+        system = (h.system() or "").lower()
+        memory = h.available_memory()
+        return {"on_battery": self._battery(system, acc), "thermal_state": self._thermal(system, acc),
+                "cpu_load_1m": h.loadavg(), "cores_logical": h.cpu_count(),
+                "ram_available_gb": None if memory is None else memory / GIB}
 
     def probe_record(self) -> CapabilityRecord:
         h, acc = self._host, _Acc()
@@ -777,31 +854,9 @@ class LocalCapabilityProvider:
         section(("runtimes",), f_runtimes)
         v.setdefault("runtimes", None)
 
-        # battery
-        def f_battery() -> None:
-            v["on_battery"] = None
-            if mac:
-                r = h.run(["pmset", "-g", "batt"], 3)
-                acc.det("pmset", r)
-                v["on_battery"] = parse_pmset(r.stdout) if r.ok else None
-                if v["on_battery"] is None:
-                    acc.miss("on_battery", r.reason or "pmset output not understood")
-            elif os_name == "linux":
-                names = h.listdir("/sys/class/power_supply")
-                acc.det("sysfs-power_supply", "ok" if names is not None else "not readable")
-                if names is None:
-                    acc.miss("on_battery", "/sys/class/power_supply not readable")
-                    return
-                sup = []
-                for n in names:
-                    base = f"/sys/class/power_supply/{n}/"
-                    sup.append({k: (h.read_text(base + k) or "").strip() for k in ("type", "status", "scope")})
-                v["on_battery"] = battery_from_supplies(sup)
-                if v["on_battery"] is None:
-                    acc.miss("on_battery", "battery present but status unclear")
-            else:
-                acc.miss("on_battery", f"no detector for {os_name or 'this OS'}")
-        section(("on_battery",), f_battery)
+        section(("on_battery",), lambda: v.update(on_battery=self._battery(system, acc)))
+        section(("thermal_state",), lambda: v.update(thermal_state=self._thermal(system, acc)))
+        section(("gpu_temp_c",), lambda: v.update(gpu_temp_c=self._gpu_temperature(acc)))
 
         load = h.loadavg()
         v["cpu_load_1m"] = None if load is None else round(load, 2)
@@ -818,7 +873,7 @@ class LocalCapabilityProvider:
             acc.miss("bench", "not requested (off by default; use --bench)")
 
         for f in ("os_version", "wsl2", "container", "cpu_model", "cores_logical", "cores_physical",
-                  "features", "ram_total_gb", "ram_available_gb", "on_battery"):
+                  "features", "ram_total_gb", "ram_available_gb", "on_battery", "thermal_state", "gpu_temp_c"):
             v.setdefault(f, None)
             if v[f] is None:
                 acc.miss(f, "not determined")
@@ -829,6 +884,7 @@ class LocalCapabilityProvider:
             features=v["features"], ram_total_gb=v["ram_total_gb"], ram_available_gb=v["ram_available_gb"],
             unified_memory=v["unified_memory"], gpus=v["gpus"], backends=v["backends"],
             runtimes=v["runtimes"], on_battery=v["on_battery"], cpu_load_1m=v["cpu_load_1m"],
+            thermal_state=v["thermal_state"], gpu_temp_c=v["gpu_temp_c"],
             detectors=tuple(sorted(acc.detectors.items())), bench=bench,
             unknown=tuple(sorted(acc.unknown.items())))
 
