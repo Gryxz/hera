@@ -56,13 +56,15 @@ For each area below, look for new bugs.
 - Record each real one as a strict-xfail test (`OPEN BUG <AREA>-<n>`) plus a row in OPEN-BUGS.md, then fix it in a
   later item.
 - Use the same refute-first rule as the original hunt.
-- [ ] D1 scanners
+- [x] D1 scanners. Recorded SCANNERS-7 with a strict expected failure.
 - [ ] D2 providers
 - [ ] D3 toolpacks
 - [ ] D4 artifacts
 - [ ] D5 cli
 - [ ] D6 the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
 - [ ] D7 the new `src/hera/ui/` code and `hera bench`
+
+- [ ] D8 Fix SCANNERS-7 without changing the scanned windows.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

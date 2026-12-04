@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Second bug-hunt pass
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| SCANNERS-7 | low | `privacy/scanners/pii.py` `_has_card` | Each digit-group window copies the complete remaining list before checking at most 19 digits. That causes quadratic allocation and iteration overhead on numeric text. | Personal-data scanning |
+
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.

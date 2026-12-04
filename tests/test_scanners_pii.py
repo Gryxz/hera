@@ -132,3 +132,19 @@ def test_zero_width_stripped_and_no_text_in_findings():
 def test_percent_encoded_utf8_email_is_seen():
     from hera.privacy.scanners.pii import scan_pii
     assert "pii:email (decoded)" in scan_pii(b"contact jos%C3%A9%40gmail.com now")
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-7: card scanning copies the remaining groups at every offset")
+def test_card_windows_only_read_the_groups_they_visit(monkeypatch):
+    from types import SimpleNamespace
+
+    from hera.privacy.scanners import pii
+
+    class DigitGroups(list):
+        def __getitem__(self, index):
+            assert not isinstance(index, slice), "copying the remaining groups grows with input length"
+            return super().__getitem__(index)
+
+    groups = DigitGroups(["2", "3", "1", "5"])
+    monkeypatch.setattr(pii, "re", SimpleNamespace(split=lambda *args: groups))
+    assert not pii._has_card("2 3 1 5")
