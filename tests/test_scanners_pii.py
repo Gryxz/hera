@@ -134,7 +134,6 @@ def test_percent_encoded_utf8_email_is_seen():
     assert "pii:email (decoded)" in scan_pii(b"contact jos%C3%A9%40gmail.com now")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SCANNERS-7: card scanning copies the remaining groups at every offset")
 def test_card_windows_only_read_the_groups_they_visit(monkeypatch):
     from types import SimpleNamespace
 

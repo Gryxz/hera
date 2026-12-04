@@ -20,7 +20,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
-| SCANNERS-7 | low | `privacy/scanners/pii.py` `_has_card` | Each digit-group window copies the complete remaining list before checking at most 19 digits. That causes quadratic allocation and iteration overhead on numeric text. | Personal-data scanning |
 | PROVIDERS-7 | low | `providers/check.py` `plain_results` | A reported prompt entirely served from cache is marked as a billing failure even though its input tokens were reported in the cache fields. | `hera providers check` |
 | TOOLPACKS-6 | low | `toolpacks/runtime.py` `call_command` | Command use records say output is complete even when the result text reports omission at either output limit. | Command tool packs |
 | ARTIFACTS-6 | low | `artifacts/gc.py` `plan` | A temporary file can disappear when a normal write finishes between directory listing and stat. The missing file aborts the entire plan. | `hera artifact gc` |
@@ -67,6 +66,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 
 | ID | Commit | Summary |
 |---|---|---|
+| SCANNERS-7 | D8 | Inspect at most 19 digit groups per window without copying the remaining list. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |

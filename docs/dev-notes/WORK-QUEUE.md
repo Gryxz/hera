@@ -62,9 +62,9 @@ For each area below, look for new bugs.
 - [x] D4 (b70a6dd) artifacts. Recorded ARTIFACTS-6 for a temporary-file race during planning.
 - [x] D5 (efbbcc8) CLI. Recorded CLI-7 for HTML report write errors.
 - [x] D6 (33c93f0) DACP records, tensorfile, rounds, aggregate, checkpoints and labels. Recorded DACP-1 for an allocation before size validation.
-- [x] D7 UI and benchmark. Recorded UI-1 for overview head selection after rollback.
+- [x] D7 (1b2f92b) UI and benchmark. Recorded UI-1 for overview head selection after rollback.
 
-- [ ] D8 Fix SCANNERS-7 without changing the scanned windows.
+- [x] D8 SCANNERS-7. Bounded digit group reads preserve the existing scan windows.
 
 - [ ] D9 Fix PROVIDERS-7 in the diagnostic output.
 
