@@ -49,7 +49,7 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] C14 T32 (a847fdb) Dataset preparation.
 - [x] C15 T36 (247b61f) Documentation.
 - [x] C16 T33 (9d16951) MLX backend and local layout preflight. The live checks are HW4.
-- [x] C17 T34 PyTorch CUDA and Linux CPU backend. 32 passed, 3 skipped in the CPU environment. CUDA live checks are HW4.
+- [x] C17 T34 (3cd21f7) PyTorch CUDA and Linux CPU backend. 32 passed, 3 skipped in the CPU environment. CUDA live checks are HW4.
 
 ## D. Second bug-hunt pass (after C, or whenever C is blocked)
 For each area below, look for new bugs.
@@ -76,7 +76,7 @@ For each area below, look for new bugs.
 
 - [x] D13 (41e673c) DACP-1. Oversized tensor files are refused before serializing values.
 
-- [x] D14 UI-1. The DACP overview and detail use the same pinned head.
+- [x] D14 (ac9173f) UI-1. The DACP overview and detail use the same pinned head.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
@@ -87,6 +87,21 @@ For each area below, look for new bugs.
 
 ## Questions (for the owner)
 
+- [?] F3 follow-up. The malformed-PEM cross-check sees extra certificate-store entries on the cloud OpenSSL.
+  It reproduces on convergence base `7489181` and the review branch. The convergence playbook requires owner
+  direction. Should a separate ticket investigate a strict certificate-loading contract, or should this wait for
+  supported-device verification?
+
 ## Log
 
 - Full Linux suite at `9aa7266` reported 5,520 passed, 43 skipped, 1 xfailed and 3 failed. The failures involved an OpenSSL trust-store enumeration assumption, an unreaped but exited grandchild, and the expected refusal when this container blocks Bubblewrap. The corrected checks and dispatcher hooks then passed together (94 tests).
+
+- The full Linux suite at `6f30621` reported 5,707 passed, 57 skipped and 6 failed. All six failures
+  reproduced at `7489181`: three CLI workflows without Bubblewrap, two doctor fixtures with ambient
+  proxy variables, and the F3 certificate cross-check. Both doctor tests passed when run without the
+  test process's ambient proxy variables.
+- At `6475a8b`, the final focused DACP, worker, capability and isolation run passed 565 tests,
+  with 10 skips and the three baseline CLI cases deselected. The optional CPU backend suite
+  passed 42 tests with four skips.
+- The non-hardware implementation and second bug-hunt items are complete. HW1–HW4 remain pending
+  because this Linux cloud instance has neither the Mac nor the WSL2 device.
