@@ -39,8 +39,8 @@ def _attach(model, job, a, b):
     for name, layer, group, module in model_layout.target_modules(job.layer_from, job.layer_to, job.targets):
         parent = getattr(model.layers[layer], group)
         weight = getattr(parent, module)
-        if type(weight) is not nn.Linear:
-            raise ValueError("expected an unquantized linear projection")
+        if type(weight) is not nn.Linear or weight.weight.dtype != mx.float16:
+            raise ValueError("expected an unquantized fp16 linear projection")
         a_shape, a_data = a[f"{name}.a"]
         b_shape, b_data = b[f"{name}.b"]
         if (a_shape, b_shape) != ((job.rank, weight.weight.shape[1]), (weight.weight.shape[0], job.rank)):
@@ -77,12 +77,16 @@ def _update(model, optimizer, loss_grad, tokens, labels, micro):
     return sum(losses) / len(losses)
 
 
-def _optimizer(model, job, *, checkpoint=False):
+def _optimizer(model, job, *, checkpoint_gradients=False):
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
+    from mlx.nn.utils import checkpoint
 
-    forward = nn.checkpoint(model) if checkpoint else None
+    def forward_tokens(tokens):
+        return model(mx.stop_gradient(tokens))
+
+    forward = checkpoint(model, forward_tokens) if checkpoint_gradients else None
 
     def loss(net, tokens, labels):
         return nn.losses.cross_entropy(_predict(net, tokens, forward), mx.array(labels), reduction="mean")
@@ -134,7 +138,7 @@ class Backend:
         import mlx.core as mx
 
         model, _, adapters = self._load_attached(model_dir, job, a, b)
-        optimizer, loss_grad = _optimizer(model, job, checkpoint=True)
+        optimizer, loss_grad = _optimizer(model, job, checkpoint_gradients=True)
         mx.reset_peak_memory()
         losses, tok_count, yielded = [], 0, False
         # The first training step measures memory at micro-batch 1.

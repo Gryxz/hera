@@ -383,6 +383,17 @@ future change must preserve the prohibition on transmitting worker-origin output
   model verified zero-B logits, frozen weights, layout, training, evaluation, and the nine preflight fields.
   CUDA sandbox and numerical-noise measurements await HW4.
 
-- T31 compatibility follow-up: retain optional defaults for callers constructing CapabilityRecord directly.
+## T31 constructor compatibility (2026-12-04)
+
+- Retain optional defaults for callers constructing CapabilityRecord directly.
   The full-suite collection had exposed four fixtures using the previous constructor. The capability,
   runtime, model CLI, lock, session, worker and isolation regression run passed 338 tests.
+
+## T33 MLX arithmetic follow-up (2026-12-04)
+
+- A tiny fake model exercising real MLX CPU arithmetic caught two problems in MLX gradient
+  checkpointing. The checkpoint helper lives in `mlx.nn.utils` and discrete prompt indices
+  need an explicit stop-gradient at the checkpoint boundary.
+- The optional MLX CPU run covered the zero-B identity, frozen parameters, training loss,
+  and evaluation. It used synthetic device memory counters. Metal and the production model
+  remain live checks.

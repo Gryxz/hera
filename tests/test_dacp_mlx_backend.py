@@ -1,5 +1,6 @@
 """T33 safetensors header checks and opt-in MLX checks."""
 import json
+import os
 import struct
 
 import pytest
@@ -35,19 +36,20 @@ def test_layout_refuses_a_quantized_model(tmp_path):
 
 @pytest.fixture
 def mlx_model(monkeypatch):
-    import os
     from array import array
     from dataclasses import replace
     from types import SimpleNamespace
 
-    if os.environ.get("HERA_TEST_REAL_GPU") != "1":
-        pytest.skip("requires opt-in to real MLX hardware")
     mx = pytest.importorskip("mlx.core")
     nn = pytest.importorskip("mlx.nn")
     from hera.dacp import records
 
-    if not mx.metal.is_available():
-        pytest.skip("requires Metal")
+    if os.environ.get("HERA_TEST_REAL_GPU") != "1":
+        original_device = mx.default_device()
+        mx.set_default_device(mx.cpu)
+        monkeypatch.setattr(mx, "device_info", lambda: {"memory_size": 2**30})
+    else:
+        original_device = None
     job = replace(records.example_job(), layer_from=0, layer_to=0, targets=("q_proj",), rank=1,
                   label_ids=(1, 2), steps_h=10, min_steps=2, batch=2, seq_cap=4, lr_e9=100_000_000)
 
@@ -84,7 +86,11 @@ def mlx_model(monkeypatch):
     monkeypatch.setattr(mlx_backend.Backend, "layout", lambda *args: [["l0.q_proj", 4, 4]])
     a = {"l0.q_proj.a": ((1, 4), array("f", [1] * 4))}
     b = {"l0.q_proj.b": ((4, 1), array("f", [0] * 4))}
-    return mx, job, fresh, a, b
+    try:
+        yield mx, job, fresh, a, b
+    finally:
+        if original_device is not None:
+            mx.set_default_device(original_device)
 
 
 def test_zero_b_reproduces_base_logits(mlx_model):
@@ -97,19 +103,31 @@ def test_zero_b_reproduces_base_logits(mlx_model):
 
 
 def test_frozen_a_is_not_changed_and_only_b_trains(mlx_model):
+    from mlx.utils import tree_flatten
     from hera.dacp.tensorfile import Example
 
     _, job, fresh, a, b = mlx_model
     data = [Example(i, 0, (0, 1)) for i in range(job.batch * job.steps_h)]
     result = mlx_backend.Backend().train(None, job, a, b, data, lambda: "")
     adapter = fresh[0].layers[0].self_attn.q_proj
-    assert list(adapter.trainable_parameters()) == ["b"]
+    assert [name for name, _ in tree_flatten(adapter.trainable_parameters())] == ["b"]
     assert adapter.a.flatten().tolist() == [1] * 4
     assert result["steps_done"] == 10 and result["loss_last_e6"] < result["loss_first_e6"]
     assert result["b"]["l0.q_proj.b"][0] == (4, 1)
 
 
 def test_preflight_reports_device_ok(mlx_model):
-    _, job, _, _, _ = mlx_model
+    mx, job, _, _, _ = mlx_model
+    if os.environ.get("HERA_TEST_REAL_GPU") != "1" or not mx.metal.is_available():
+        pytest.skip("requires opt-in to real MLX hardware")
     info = mlx_backend.Backend().preflight(None, job)
     assert len(info) == 9 and info["device_ok"] and info["compute_dtype"] == "fp16"
+
+
+def test_evaluate_reports_requested_sets(mlx_model):
+    from hera.dacp.tensorfile import Example
+
+    _, job, _, a, b = mlx_model
+    row = Example(0, 0, (0, 1))
+    (score,) = mlx_backend.Backend().evaluate(None, job, a, [b], {"probe": [row], "heldout": [row]})
+    assert score["probe_n"] == 1 and score["heldout_pass"] == (True,)
