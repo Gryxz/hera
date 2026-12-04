@@ -74,9 +74,9 @@ For each area below, look for new bugs.
 
 - [x] D12 (50dd816) CLI-7. Report write errors use exit 2 and a diagnostic.
 
-- [x] D13 DACP-1. Oversized tensor files are refused before serializing values.
+- [x] D13 (41e673c) DACP-1. Oversized tensor files are refused before serializing values.
 
-- [ ] D14 Fix UI-1 by sharing the pinned-head read query.
+- [x] D14 UI-1. The DACP overview and detail use the same pinned head.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

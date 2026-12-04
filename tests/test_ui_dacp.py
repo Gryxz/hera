@@ -111,7 +111,6 @@ def test_no_spot_key_in_any_view_or_output(job):
         assert SECRET not in output and "spot_key" not in output
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG UI-1: DACP overview ignores the pinned rollback head")
 def test_dacp_overview_and_detail_show_the_same_pinned_head(job):
     conn = db.connect(paths.db_path())
     try:
