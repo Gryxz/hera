@@ -40,6 +40,7 @@ No replacement is taken from an unavailable local recomputation.
 | T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
 | T33 | done, live checks pending | this commit | Header-only layout emission and MLX backend. The strict worker preflight record remains unchanged. |
 | T34 | done, live checks pending | this commit | PyTorch CPU and CUDA share device-independent layout emission and return measurement-only preflight reports. |
+| T35 | partial, hardware pending | this commit | Read-only M2–M10 report. Missing measurements stay ungraded and operator evidence is bound to the current checkpoint. |
 | T36 | done | this commit | Adds the DACP user guide, current command and data-build reference, explicit verification layers and unverified hardware/backend status; adds the DACP findings with no test yet to OPEN-BUGS. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |

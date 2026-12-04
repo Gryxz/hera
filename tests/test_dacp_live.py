@@ -1,0 +1,54 @@
+"""T35 read-only qualification reports from invented measurements."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from test_ui_dacp import job  # noqa: F401
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dacp_live.py"
+SPEC = importlib.util.spec_from_file_location("dacp_live", SCRIPT)
+live = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(live)
+
+
+def test_report_marks_pass_fail_and_missing_from_recorded_measurements():
+    metrics = {"train_wall_ms": 10_000, "verify_wall_ms": 3_500, "scan_share_milli": 2,
+               "steps_total": 10, "wire_bytes_total": 201, "idle_ms": 15}
+    final = {"action": "promote", "counts": {"gain": 0.05, "p_value": 0.1}}
+    evidence = {"single_machine_gap_pp": 5, "wire_budget_per_step": 10,
+                "churn_passed": True, "rollback_hash_matches": False}
+    rows = live.qualify(metrics, final, evidence)
+    assert {name: status for name, (status, _) in rows.items()} == {
+        "M2": "PASS", "M3": "PASS", "M4": "PASS", "M5": "NOT RUN", "M6": "FAIL",
+        "M7": "FAIL", "M8": "PASS", "M9": "NOT RUN", "M10": "NOT RUN"}
+
+
+def test_unmeasured_timings_do_not_pass():
+    result = live.qualify({"train_wall_ms": 0, "verify_wall_ms": 0, "steps_total": 0}, None, {})
+    assert all(status == "NOT RUN" for status, _ in result.values())
+
+
+def test_evidence_must_be_bound_to_exact_job_and_head(tmp_path):
+    path = tmp_path / "evidence.json"
+    path.write_text('{"job":"other","head":"checkpoint","churn_passed":true}')
+    with pytest.raises(ValueError, match="another job or checkpoint"):
+        live.read_evidence(path, "job", "checkpoint")
+
+    path.write_text('{"job":"job","head":"checkpoint","churn_passed":"false"}')
+    with pytest.raises(ValueError, match="churn_passed"):
+        live.read_evidence(path, "job", "checkpoint")
+
+
+def test_report_reads_a_real_job_and_marks_incomplete_evidence(job, capsys):
+    assert live.main(["report", job]) == 3
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(f"Job {job} | checkpoint ")
+    assert len(lines) == 11
+    assert lines[1].startswith("M2  NOT RUN")
+    assert lines[-1] == "scan_share_milli NOT RUN"
+
+
+def test_positive_train_time_without_verification_timing_does_not_pass():
+    result = live.qualify({"train_wall_ms": 1000}, None, {})
+    assert result["M8"][0] == "NOT RUN"

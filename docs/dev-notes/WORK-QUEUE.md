@@ -78,6 +78,8 @@ For each area below, look for new bugs.
 
 - [x] D14 (ac9173f) UI-1. The DACP overview and detail use the same pinned head.
 
+- [x] T35 preparation. Read-only qualification report and fixture tests. Live calibration remains under HW4.
+
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
 - [ ] HW2 Mac: SANDBOX-3 (run as a normal user), SANDBOX-4 (APFS) and TOOLPACKS-3
