@@ -70,9 +70,9 @@ For each area below, look for new bugs.
 
 - [x] D10 (8c395d6) TOOLPACKS-6. Command use records carry the existing truncation indicators.
 
-- [x] D11 ARTIFACTS-6. GC planning skips vanished temporary files.
+- [x] D11 (3d7681e) ARTIFACTS-6. GC planning skips vanished temporary files.
 
-- [ ] D12 Fix CLI-7 with a controlled report write error.
+- [x] D12 CLI-7. Report write errors use exit 2 and a diagnostic.
 
 - [ ] D13 Fix DACP-1 by enforcing the tensor byte cap before serializing values.
 

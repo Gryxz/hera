@@ -77,7 +77,6 @@ def test_string_false_is_not_read_as_true(tmp_path, key):
     assert getattr(spec, key) is False
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG CLI-7: HTML report cannot handle an unwritable output target")
 def test_report_force_to_directory_returns_a_cli_error(hera_home, tmp_path, capsys):
     _init_home("")
     target = tmp_path / "report-dir"

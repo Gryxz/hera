@@ -20,7 +20,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
-| CLI-7 | low | `cli.py` `_report_html` | An unwritable report destination produces a traceback instead of a command error. | `hera report --html` |
 | DACP-1 | low | `dacp/tensorfile.py` `encode` | An out-of-budget tensor layout is copied and serialized before the file-size cap refuses it. | Local tensor serialization |
 | UI-1 | low | `ui/views.py` `dacp_jobs` | The DACP overview shows the largest round after an explicit rollback instead of the pinned head shown in the job detail. | Watch and HTML reports |
 
@@ -67,6 +66,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | PROVIDERS-7 | D9 | Include cached input in the provider diagnostic. |
 | TOOLPACKS-6 | D10 | Persist both kinds of command output truncation in tool-use records. |
 | ARTIFACTS-6 | D11 | Skip temporary paths removed after the planning directory scan. |
+| CLI-7 | D12 | Return a command error when HTML report output cannot be written. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
