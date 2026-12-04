@@ -25,6 +25,7 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | TOOLPACKS-6 | low | `toolpacks/runtime.py` `call_command` | Command use records say output is complete even when the result text reports omission at either output limit. | Command tool packs |
 | ARTIFACTS-6 | low | `artifacts/gc.py` `plan` | A temporary file can disappear when a normal write finishes between directory listing and stat. The missing file aborts the entire plan. | `hera artifact gc` |
 | CLI-7 | low | `cli.py` `_report_html` | An unwritable report destination produces a traceback instead of a command error. | `hera report --html` |
+| DACP-1 | low | `dacp/tensorfile.py` `encode` | An out-of-budget tensor layout is copied and serialized before the file-size cap refuses it. | Local tensor serialization |
 
 ## Found while designing DACP
 

@@ -213,3 +213,18 @@ def test_select_keeps_the_given_order():
         T.select(ex, [3 + 1])
     with pytest.raises(T.TensorFileError):
         T.select(ex, [-1])
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DACP-1: HDT cap is checked after copying the payload")
+def test_encode_refuses_oversize_layout_before_copying_payload(monkeypatch):
+    class OneRead(dict):
+        def __getitem__(self, name):
+            assert not self.read, "oversized tensor reached the payload serialization pass"
+            self.read = True
+            return super().__getitem__(name)
+
+    tensors = OneRead(w=((4,), _arr(0, 0, 0, 0)))
+    tensors.read = False
+    monkeypatch.setattr(T, "MAX_BYTES", T.expected_size((("w", (4,)),), 0) - 1)
+    with pytest.raises(T.TensorFileError, match="file too large"):
+        T.encode(tensors)

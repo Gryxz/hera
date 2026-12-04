@@ -60,8 +60,8 @@ For each area below, look for new bugs.
 - [x] D2 (6bb09b0) providers. Recorded PROVIDERS-7 for fully cached prompts.
 - [x] D3 (5f604f7) toolpacks. Recorded TOOLPACKS-6 for command result accounting.
 - [x] D4 (b70a6dd) artifacts. Recorded ARTIFACTS-6 for a temporary-file race during planning.
-- [x] D5 CLI. Recorded CLI-7 for HTML report write errors.
-- [ ] D6 the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
+- [x] D5 (efbbcc8) CLI. Recorded CLI-7 for HTML report write errors.
+- [x] D6 DACP records, tensorfile, rounds, aggregate, checkpoints and labels. Recorded DACP-1 for an allocation before size validation.
 - [ ] D7 the new `src/hera/ui/` code and `hera bench`
 
 - [ ] D8 Fix SCANNERS-7 without changing the scanned windows.
@@ -73,6 +73,8 @@ For each area below, look for new bugs.
 - [ ] D11 Fix ARTIFACTS-6 by handling temporary files that disappear during GC planning.
 
 - [ ] D12 Fix CLI-7 with a controlled report write error.
+
+- [ ] D13 Fix DACP-1 by enforcing the tensor byte cap before serializing values.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
