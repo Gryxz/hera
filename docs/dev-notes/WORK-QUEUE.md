@@ -64,9 +64,9 @@ For each area below, look for new bugs.
 - [x] D6 (33c93f0) DACP records, tensorfile, rounds, aggregate, checkpoints and labels. Recorded DACP-1 for an allocation before size validation.
 - [x] D7 (1b2f92b) UI and benchmark. Recorded UI-1 for overview head selection after rollback.
 
-- [x] D8 SCANNERS-7. Bounded digit group reads preserve the existing scan windows.
+- [x] D8 (ff62b9b) SCANNERS-7. Bounded digit group reads preserve the existing scan windows.
 
-- [ ] D9 Fix PROVIDERS-7 in the diagnostic output.
+- [x] D9 PROVIDERS-7. Provider diagnostics count cached prompt tokens.
 
 - [ ] D10 Fix TOOLPACKS-6 by carrying the existing truncation indicators into the tool-use record.
 

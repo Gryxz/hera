@@ -99,7 +99,6 @@ def test_unreported_usage_estimate_counts_utf8_bytes():
     assert reply.usage.output_tokens >= 300
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-7: plain check ignores reported cache tokens")
 def test_plain_provider_check_accepts_fully_cached_input():
     from hera.providers.check import plain_results
     from hera.types import ModelReply, Usage
