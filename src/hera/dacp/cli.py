@@ -56,8 +56,10 @@ def add_parser(sub):
     jc.add_argument("--layout", required=True)
     jc.add_argument("--by", required=True)
     pf = sp.add_parser("preflight")
-    pf.add_argument("--job", required=True)
-    pf.add_argument("--worker", required=True)
+    pf.add_argument("--job")
+    pf.add_argument("--worker")
+    pf.add_argument("--emit-layout")
+    pf.add_argument("--config")
     rn = sp.add_parser("run")
     rn.add_argument("job")
     rn.add_argument("--rounds", type=int)
@@ -135,7 +137,13 @@ def run(a):
 
 
 def _run(a):
-    conn, store, gateway = _parts(network=a.daction in ("run", "preflight"))
+    worker_preflight = False
+    if a.daction == "preflight":
+        worker_preflight = a.job is not None and a.worker is not None and a.emit_layout is None and a.config is None
+        emit_layout = a.emit_layout is not None and a.config is not None and a.job is None and a.worker is None
+        if not (worker_preflight or emit_layout):
+            raise ValueError("preflight requires either --job/--worker or --emit-layout/--config")
+    conn, store, gateway = _parts(network=a.daction == "run" or worker_preflight)
     try:
         if a.daction == "model" and a.sub == "import":
             _actor(a.by)
@@ -188,18 +196,12 @@ def _run(a):
         if a.daction == "job" and a.sub == "create":
             _actor(a.by)
             cfg = tomllib.loads(Path(a.config).read_text())
-            layout = json.loads(Path(a.layout).read_text())
-            if not isinstance(layout, list) or not layout:
-                raise ValueError("layout must be a non-empty list")
-            b_layout, a_layout = [], []
-            for layer, out, inn in layout:
-                if (not isinstance(layer, str) or type(out) is not int or type(inn) is not int
-                        or min(out, inn) < 1):
-                    raise ValueError("invalid layout entry")
-                b_layout.append((layer + ".b", (out, cfg["params"]["rank"])))
-                a_layout.append((layer + ".a", (cfg["params"]["rank"], inn)))
-            job_id = dispatch.new_job_id()
             p = cfg["params"]
+            layout = records.validate_layout(json.loads(Path(a.layout).read_text()),
+                                             p["layer_from"], p["layer_to"], p["targets"])
+            b_layout = [(f"{name}.b", (out, p["rank"])) for name, out, _ in layout]
+            a_layout = [(f"{name}.a", (p["rank"], inn)) for name, _, inn in layout]
+            job_id = dispatch.new_job_id()
             for name in ("targets", "label_ids"):
                 if name in p:
                     p[name] = tuple(p[name])
@@ -262,7 +264,9 @@ def _run(a):
             print(status)
             return 0
         if a.daction == "preflight":
-            return _preflight(conn, store, gateway, a)
+            if worker_preflight:
+                return _preflight(conn, store, gateway, a)
+            return _emit_layout(conn, store, a)
         if a.daction == "import":
             return _import_chain(conn, store, gateway, a)
         raise ValueError("unsupported DACP command")
@@ -295,6 +299,35 @@ def _run_job(conn, store, gateway, args):
     return coordinator.run_job(conn, store, gateway, dispatcher, args.job, _local_config(),
                                max_rounds=args.rounds, clock_ms=dispatcher.clock_ms,
                                wall=dispatcher.wall, sleep=dispatcher.sleep)
+
+
+def _emit_layout(conn, store, args):
+    cfg = _local_config()
+    job = tomllib.loads(Path(args.config).read_text())
+    model = job["inputs"]["base_model"]
+    request = {key: job["params"][key] for key in ("layer_from", "layer_to", "targets")}
+    records.layout_names(**request)
+    labels.require_public(conn, [model])
+    labels.require_public(conn, [entry["sha256"] for entry in trees.load_tree(store, model)])
+    with tempfile.TemporaryDirectory(prefix="hera-dacp-layout-") as temp:
+        work = Path(temp)
+        inputs, model_dir = work / "input", work / "model"
+        inputs.mkdir()
+        (inputs / "layout-request.json").write_text(json.dumps(request), encoding="ascii")
+        store.materialize(model, model_dir)
+        objects = LocalArtifactStore(work / "objects")
+        tree = objects.put_tree(inputs)
+        local = localrun.LocalConfig(cfg.backend, None, str(model_dir))
+        result = localrun.run_entry(objects, "preflight", tree, local, work_root=work, emit_layout=True)
+    if result["exit"] != 0 or result["timed_out"] or set(result["files"]) != {"out/layout.json"}:
+        raise localrun.LocalRunError("local layout preflight failed")
+    data = result["files"]["out/layout.json"]
+    if len(data) > 65_536:
+        raise localrun.LocalRunError("layout output is too large")
+    layout = records.validate_layout(json.loads(data), **request)
+    Path(args.emit_layout).write_bytes(data)
+    print(f"{len(layout)} layout entries")
+    return 0
 
 
 def _preflight(conn, store, gateway, args):

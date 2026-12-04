@@ -49,6 +49,7 @@ round limits and gates. The layout is a list of `[name, out, in]`; HERA derives 
 A tensors of shape `[rank, in]`.
 
 ```text
+hera dacp preflight --emit-layout LAYOUT.json --config JOB.toml
 hera dacp job create --config JOB.toml --layout LAYOUT.json --by human:NAME
 hera dacp preflight --job JOB_ID --worker WORKER_ID
 hera dacp run JOB_ID [--rounds N]
@@ -61,6 +62,9 @@ hera dacp mirrors JOB_ID --remove WORKER_ID
 hera dacp export-adapter JOB_ID --out ADAPTER.hdt
 hera dacp import --mirror-store MIRROR_STORE [--job MANIFEST_HASH] --by human:NAME
 ```
+
+Layout preflight reads the public model tree locally in a CPU-only sandbox. The layout must match the exact
+layer range and targets in the job config. Worker preflight reports device measurements for an existing job.
 
 `status --json` prints a JSON object. For one job it includes `job`, `head`, `rounds`, `slots`, and metric values at
 the top level, including `steps_total`, `wire_bytes_total`, `bytes_per_step`, timing totals, and verification/scan
@@ -101,8 +105,7 @@ These checks are implemented in `src/hera/dacp/verify.py`, `aggregate.py`, `gate
 
 ## What remains unverified or unavailable
 
-The fake backend is the implemented and CI-tested path. The real MLX and CUDA/PyTorch training backends have not
-been implemented here; a `backend` value accepted by a CLI option does not mean that backend is available. No live
+The fake backend is the CI-tested path. MLX requires the `dacp-mlx` extra and a supported Apple device. The CUDA/PyTorch backend remains open. No live
 Mac/Seatbelt/Metal or Windows/WSL2/bwrap/CUDA training check has been run. Cross-device numerical agreement,
 throughput, memory use, and training quality are not measured by the fake backend.
 
@@ -111,8 +114,6 @@ owner-only control directory, then run `python -m hera.dacp.yieldmon --control-d
 configured `control_dir`. Supervise both processes with launchd or systemd. Train offers return `busy` when
 the heartbeat is missing or stale, or a yield or throttle flag is present.
 
-The `preflight --emit-layout` option is not implemented; T33
-and T34 remain skipped pending a defined way to return layouts without weakening the strict preflight record.
 T35's real-device calibration and tolerance setting are also still open. Until those items are resolved and the live
 checks run, treat hardware use and cross-backend results as unverified. See `docs/dev-notes/CODEX-HANDOVER.md`,
 `docs/dev-notes/DACP-LEDGER.md`, and `docs/dev-notes/LIVE-DEVICE-LEDGER.md` for current status.

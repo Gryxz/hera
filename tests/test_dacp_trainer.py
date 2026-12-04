@@ -200,3 +200,46 @@ def test_round_steps_must_equal_the_job_steps(tmp_path):
     (tmp_path / "round.json").write_bytes(records.encode(dataclasses.replace(rs, steps_h=STEPS_H - 1)))
     assert core.run("train", "fake", str(tmp_path), None, None) == 2
     assert not (tmp_path / "out").exists()
+
+
+def test_emit_layout_writes_sorted_validated_layout(tmp_path):
+    request = {"layer_from": 2, "layer_to": 10, "targets": ["q_proj"]}
+    (tmp_path / "layout-request.json").write_text(json.dumps(request))
+    assert core.run("preflight", "fake", str(tmp_path), None, None, emit_layout=True) == 0
+    out = tmp_path / "out"
+    assert [p.name for p in out.iterdir()] == ["layout.json"]
+    layout = json.loads((out / "layout.json").read_text())
+    assert layout[:2] == [["l10.q_proj", 4, 2], ["l2.q_proj", 4, 2]] and len(layout) == 9
+
+
+@pytest.mark.parametrize("raw", [
+    b"{}",
+    b'{"layer_from":-1,"layer_to":0,"targets":["q_proj"]}',
+    b'{"layer_from":0,"layer_to":0,"targets":["q_proj","q_proj"]}',
+    b'{"layer_from":0,"layer_to":0,"targets":["v_proj","q_proj"]}',
+    b'{"layer_from":0,"layer_to":0,"targets":["q_proj"]}' + b" " * 4096,
+])
+def test_emit_layout_rejects_bad_request(tmp_path, raw):
+    (tmp_path / "layout-request.json").write_bytes(raw)
+    assert core.run("preflight", "fake", str(tmp_path), None, None, emit_layout=True) == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_emit_layout_only_with_preflight_entry(tmp_path):
+    assert core.run("train", "fake", str(tmp_path), None, None, emit_layout=True) == 2
+
+
+@pytest.mark.parametrize("layout", [[["l1.q_proj", 4, 2]], [["l0.q_proj", True, 2]], [["l0.q_proj", 4, 0]]])
+def test_backend_layout_with_wrong_names_or_dims_is_backend_error(tmp_path, monkeypatch, layout):
+    (tmp_path / "layout-request.json").write_text('{"layer_from":0,"layer_to":0,"targets":["q_proj"]}')
+    monkeypatch.setattr(fake_backend.Backend, "layout", lambda *args: layout, raising=False)
+    assert core.run("preflight", "fake", str(tmp_path), None, None, emit_layout=True) == 4
+    assert not (tmp_path / "out").exists()
+
+
+def test_preflight_extra_key_still_fails_closed(tmp_path, monkeypatch):
+    build(tmp_path)
+    preflight = fake_backend.Backend.preflight
+    monkeypatch.setattr(fake_backend.Backend, "preflight",
+                        lambda *args: dict(preflight(*args), layout=[["l0.q_proj", 4, 2]]))
+    assert core.run("preflight", "fake", str(tmp_path), None, None) == 4

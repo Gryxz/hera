@@ -1292,7 +1292,7 @@ Do:
        (`tomllib`); draws `job_id` (`dispatch.new_job_id`), seed and spot key (`secrets.token_hex(32)`); calls
        `create_job`; prints job id and manifest hash. The B and A layouts come from `--layout LAYOUT.json`
        (a list of `[name, out, in]`), which `hera dacp preflight --emit-layout` writes (T33/T34).
-     - `hera dacp preflight --job ID --worker W`; `hera dacp run JOB [--rounds N]`; `hera dacp status [JOB]
+     - `hera dacp preflight --emit-layout OUT.json --config JOB.toml`; `hera dacp preflight --job ID --worker W`; `hera dacp run JOB [--rounds N]`; `hera dacp status [JOB]
        [--json]` (rounds, slots, head, `metrics`); `hera dacp rollback JOB --to-round K --by human:NAME` (design
        section 6.3: move the head pin, ledger `note`, next lineage); `hera dacp workers JOB --add W | --remove W`;
        `hera dacp mirrors JOB --add W | --remove W`; `hera dacp import --mirror-store PATH [--job HASH] --by
@@ -1505,7 +1505,7 @@ Do:
   7. `preflight`: a 512×512 matmul on the GPU; load the model; time 3 training steps at micro-batch 1 and 1 at
      micro-batch 2 on a synthetic prompt of `seq_cap` tokens; fill every `PreflightReport` field;
      `vocab_probe` = SHA-256 of the little-endian u32 token ids of the fixed text `"HERA dacp probe: 0123
-     abc."`. Also return the B and A layouts so that `hera dacp preflight --emit-layout` can write them.
+     abc."`. Implement header-only `layout(...)` separately (architect answers, section 2).
   8. `tokenize`: the model's tokenizer, no special tokens added beyond what the template contains.
 Tests (all opt-in):
   - test_preflight_reports_device_ok.

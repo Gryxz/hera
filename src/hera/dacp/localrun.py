@@ -91,9 +91,12 @@ def _outputs(cwd: str) -> dict[str, bytes]:
     return files
 
 
-def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, dataset_build: bool = False) -> dict:
+def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, dataset_build: bool = False,
+              emit_layout: bool = False) -> dict:
     if entry not in TRAIN_ENTRIES:
         raise ValueError("unknown trainer entry")
+    if emit_layout and (entry != "preflight" or cfg.gpu is not None or cfg.allow_unsandboxed):
+        raise ValueError("layout emission requires sandboxed CPU-only preflight")
     work = tempfile.mkdtemp(prefix="hera-dacp-", dir=work_root)
     try:
         cwd = os.path.join(work, "cwd")
@@ -101,6 +104,8 @@ def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, d
         argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", entry, "--backend", cfg.backend]
         if dataset_build:
             argv.append("--dataset-build")
+        if emit_layout:
+            argv.append("--emit-layout")
         model_dir = os.path.realpath(cfg.model_dir) if cfg.model_dir else None
         if model_dir:
             argv += ["--model-dir", model_dir]

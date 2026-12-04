@@ -45,10 +45,10 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] C10 T28 (086ed29) `hera dacp` commands.
 - [x] C11 UX-T05 (f99720f) DACP watch and HTML report.
 - [x] C12 T30 (135d66f) Simulated coordinator takeover.
-- [x] C13 T31 Capability additions and sibling yield monitor. 173 passed, 6 skipped. Live checks are HW4.
+- [x] C13 T31 (45bb607) Capability additions and sibling yield monitor. 173 passed, 6 skipped. Live checks are HW4.
 - [x] C14 T32 (a847fdb) Dataset preparation.
 - [x] C15 T36 (247b61f) Documentation.
-- [ ] C16 T33 MLX backend: code and fake-backed tests only; the live checks are HW4.
+- [x] C16 T33 MLX backend and local layout preflight. The live checks are HW4.
 - [ ] C17 T34 PyTorch CUDA backend: code and fake-backed tests only; the live checks are HW4.
 
 ## D. Second bug-hunt pass (after C, or whenever C is blocked)

@@ -77,15 +77,18 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _read(cwd: str, rel: str) -> bytes:
+def _read(cwd: str, rel: str, *, limit: int = tensorfile.MAX_BYTES) -> bytes:
     path = os.path.join(cwd, rel)
     try:
         if os.path.islink(path) or not os.path.isfile(path):
             raise _BadInput(f"missing or unusable input {rel}")
-        if os.path.getsize(path) > tensorfile.MAX_BYTES:
+        if os.path.getsize(path) > limit:
             raise _BadInput(f"input {rel} is too large")
         with open(path, "rb") as f:
-            return f.read()
+            data = f.read(limit + 1)
+        if len(data) > limit:
+            raise _BadInput(f"input {rel} is too large")
+        return data
     except OSError:
         raise _BadInput(f"cannot read {rel}") from None
 
@@ -161,6 +164,8 @@ def _backend_call(fn):
         return fn()
     except _BadInput:
         raise
+    except ImportError:
+        raise _Unavailable() from None
     except Exception:
         raise _BackendError() from None
 
@@ -187,6 +192,27 @@ def _entry_eval(backend, cwd, model_dir):
     except Exception:
         raise _BackendError() from None
     _write(cwd, "out/eval-report.json", data)
+
+
+def _entry_emit_layout(backend, cwd, model_dir):
+    try:
+        raw = _read(cwd, "layout-request.json", limit=4096)
+        if len(raw) > 4096:
+            raise _BadInput("layout request is too large")
+        request = json.loads(raw)
+        if type(request) is not dict or set(request) != {"layer_from", "layer_to", "targets"}:
+            raise _BadInput("invalid layout request")
+        if type(request["targets"]) is not list:
+            raise _BadInput("invalid layout targets")
+        records.layout_names(**request)
+    except (ValueError, RecursionError) as error:
+        raise _BadInput("invalid layout request") from error
+    result = _backend_call(lambda: backend.layout(model_dir, **request))
+    layout = records.validate_layout(result, **request)
+    data = json.dumps(layout, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    if len(data) > 65_536:
+        raise _BackendError()
+    _write(cwd, "out/layout.json", data)
 
 
 def _entry_preflight(backend, cwd, model_dir):
@@ -248,12 +274,16 @@ def _entry_tokenize(backend, cwd, model_dir, *, dataset_build: bool):
         _write(cwd, "out/label-tokens.json", json.dumps(label_ids).encode("ascii"))
 
 
-def run(entry: str, backend_name: str, cwd: str, model_dir, control_dir, *, dataset_build: bool = False) -> int:
+def run(entry: str, backend_name: str, cwd: str, model_dir, control_dir, *, dataset_build: bool = False,
+        emit_layout: bool = False) -> int:
     try:
-        if entry not in ENTRIES or (dataset_build and entry != "tokenize"):
+        if (entry not in ENTRIES or (dataset_build and entry != "tokenize")
+                or (emit_layout and entry != "preflight")):
             return BAD_INPUT
         backend = load_backend(backend_name)
-        if entry == "train":
+        if emit_layout:
+            _entry_emit_layout(backend, cwd, model_dir)
+        elif entry == "train":
             _entry_train(backend, cwd, model_dir, control_reader(control_dir))
         elif entry == "eval":
             _entry_eval(backend, cwd, model_dir)

@@ -38,7 +38,7 @@ No replacement is taken from an unavailable local recomputation.
 | T30 | done | see commit | In-memory checkpoint verification and simulated takeover. A hash-corrupt object returns no adopted head and B stops. A verified prefix is resumed by B's own two workers on lineage 1. |
 | T31 | done, live checks pending | this commit | The architect resolved 15ac087 with a sibling monitor. Train offers require a fresh heartbeat and no control flags. |
 | T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
-| T33 | SKIPPED-UNCLEAR | 52b2d96 | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
+| T33 | done, live checks pending | this commit | Header-only layout emission and MLX backend. The strict worker preflight record remains unchanged. |
 | T34 | SKIPPED-UNCLEAR | 2132855 | Inherits the same unresolved preflight layout contract from T33. |
 | T36 | done | this commit | Adds the DACP user guide, current command and data-build reference, explicit verification layers and unverified hardware/backend status; adds the DACP findings with no test yet to OPEN-BUGS. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
@@ -103,7 +103,7 @@ helpers receive the caller's `at`.
 - T25 follow-up: the existing job's eval-set hash is stored in its manifest, which GC does not traverse
   as an artifact tree. An offline GC past grace can collect an unpinned eval set. Job-input rooting across
   long idle periods is separate from the exact leased-worker replay files protected here.
-- T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
+- T33: resolved by the architect answers (section 2). The local sandbox emits and validates a separate layout file.
 - T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
 - T31: resolved by the architect answers (section 1). The sibling process samples capability and publishes control files and a heartbeat.
 - T30: resolved by coordinator instruction. A failed whole-chain integrity check returns no adopted head and B stops. The typed result records verified rounds, adopted head and round, initial and final losses, continuation count, and lineage. B resumes only a verified prefix. A simulated poison tail requires a prior honest round.
@@ -364,3 +364,12 @@ future change must preserve the prohibition on transmitting worker-origin output
   allowlist retain their existing behavior.
 - Focused verification reported 173 passed and 6 skipped. A Linux CLI smoke test observed the heartbeat;
   recorded probe samples cover the temperature mappings pending real-device checks.
+
+## T33 local layout and MLX backend (2026-12-04)
+
+- The coordinator validates layout requests and outputs against the exact layer range and target names.
+  Layout emission requires a public model tree, no worker connection and a CPU-only sandbox.
+- Added the MLX backend with frozen base weights and A matrices, trainable B matrices, and strict
+  measurement-only worker preflight. Header and fake backend tests run without Metal.
+- Three existing CLI workflows require a usable OS sandbox and report SandboxUnavailable on this cloud
+  instance. The same failures reproduced on the convergence base. The real Metal tests await HW4.
