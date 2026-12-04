@@ -322,9 +322,12 @@ def _emit_layout(conn, store, args):
     if result["exit"] != 0 or result["timed_out"] or set(result["files"]) != {"out/layout.json"}:
         raise localrun.LocalRunError("local layout preflight failed")
     data = result["files"]["out/layout.json"]
-    if len(data) > 65_536:
+    if len(data) > records.LAYOUT_MAX_BYTES:
         raise localrun.LocalRunError("layout output is too large")
-    layout = records.validate_layout(json.loads(data), **request)
+    try:
+        layout = records.validate_layout(json.loads(data), **request)
+    except RecursionError as exc:
+        raise localrun.LocalRunError("invalid layout output") from exc
     Path(args.emit_layout).write_bytes(data)
     print(f"{len(layout)} layout entries")
     return 0

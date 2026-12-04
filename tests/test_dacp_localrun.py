@@ -2,6 +2,7 @@
 import ast
 import dataclasses
 import os
+from pathlib import Path
 
 import pytest
 
@@ -155,13 +156,18 @@ def test_local_config_rejects_invalid_values(options):
         localrun.LocalConfig(**(dict(backend="fake", gpu=None, model_dir=None) | options))
 
 
-def test_evaluation_rejects_a_different_manifest(world, tmp_path):
+@pytest.mark.parametrize("indexed", [True, False])
+def test_evaluation_rejects_a_different_manifest(world, tmp_path, indexed):
     from hera.dacp import localrun
 
     conn, store, gateway, job_hash, job, state = world
+    wrong = dataclasses.replace(job, steps_h=job.steps_h + 1)
+    cfg = localrun.LocalConfig("fake", None, None, True)
     with pytest.raises(localrun.LocalRunError, match="manifest"):
-        localrun.evaluate(conn, store, gateway, job_hash, dataclasses.replace(job, steps_h=job.steps_h + 1),
-                          [state], ["probe"], localrun.LocalConfig("fake", None, None, True), work_root=tmp_path)
+        if indexed:
+            localrun.evaluate(conn, store, gateway, job_hash, wrong, [state], ["probe"], cfg, work_root=tmp_path)
+        else:
+            localrun.measure_unindexed(store, gateway, job_hash, wrong, [state], ["probe"], cfg, work_root=tmp_path)
 
 
 @pytest.mark.parametrize("field", ["a_file", "eval_sets"])
@@ -208,3 +214,23 @@ def test_tokenization_keeps_canonical_model_dir_and_checks_entry(world, tmp_path
     localrun.run_entry(store, "tokenize", tree, cfg, work_root=tmp_path)
     assert len(calls) == 1
     assert calls[0][0][-2:] == ["--model-dir", str(model)] and str(model) in calls[0][1]
+
+
+def test_layout_output_limit_is_applied_in_the_runner(world, tmp_path, monkeypatch):
+    from hera.dacp import localrun
+
+    _, store, _, _, _, _ = world
+    source = tmp_path / "input"
+    source.mkdir()
+    tree = store.put_tree(source)
+
+    def run(*args, cwd, **kwargs):
+        out = Path(cwd, "out")
+        out.mkdir()
+        (out / "layout.json").write_bytes(b" " * 65_537)
+        return type("Result", (), {"returncode": 0, "timed_out": False})()
+
+    monkeypatch.setattr(sandbox, "run", run)
+    cfg = localrun.LocalConfig("fake", None, None)
+    with pytest.raises(localrun.LocalRunError, match="oversized"):
+        localrun.run_entry(store, "preflight", tree, cfg, work_root=tmp_path, emit_layout=True)

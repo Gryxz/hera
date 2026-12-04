@@ -210,7 +210,7 @@ def _entry_emit_layout(backend, cwd, model_dir):
     result = _backend_call(lambda: backend.layout(model_dir, **request))
     layout = records.validate_layout(result, **request)
     data = json.dumps(layout, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    if len(data) > 65_536:
+    if len(data) > records.LAYOUT_MAX_BYTES:
         raise _BackendError()
     _write(cwd, "out/layout.json", data)
 

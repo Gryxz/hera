@@ -144,6 +144,9 @@ _RANK = P.int_kind(1, 64)
 _SLOTS = P.int_kind(1, 8)
 
 
+LAYOUT_MAX_BYTES = 65_536
+
+
 def layout_names(layer_from: int, layer_to: int, targets: list[str] | tuple[str, ...]) -> list[str]:
     """Validate a layout request and return its exact ASCII-ordered names."""
     SMALL.check(layer_from, "layer_from")
