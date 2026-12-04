@@ -67,6 +67,7 @@ import socketserver
 import ssl
 import stat
 import sys
+import tempfile
 import threading
 import time
 from typing import Callable
@@ -191,6 +192,7 @@ class WorkerConfig:
         if not isinstance(self.train_backends, (tuple, list)) or any(
                 backend not in ("mlx", "torch", "fake") for backend in self.train_backends):
             raise ValueError("train_backends must contain only mlx, torch or fake")
+        object.__setattr__(self, "train_backends", tuple(self.train_backends))
         if not isinstance(self.train_gpu, str) or (self.train_gpu and self.train_gpu not in sandbox.GPU_MODES):
             raise ValueError("train_gpu is not supported by this worker")
         if not isinstance(self.models_root, str) or not isinstance(self.control_dir, str):
@@ -372,13 +374,14 @@ class WorkerService:
             raise ValueError('mode must be "jobs", "serve" or "mirror"')
         self.mode = mode
         self.train_enabled = train_enabled
-        self.train_backends = train_backends
+        self.train_backends = tuple(train_backends)
         self.train_gpu = train_gpu
         self.models_root = models_root
         self.control_dir = control_dir
         self.eligible = eligible
+        self._control_lock = threading.Lock()
         if control_dir:
-            os.makedirs(control_dir, exist_ok=True)
+            os.makedirs(control_dir, mode=0o700, exist_ok=True)
             self.set_control("")
         self.worker_id = worker_id
         self.store = store
@@ -402,16 +405,20 @@ class WorkerService:
             raise ValueError("unknown control state")
         if not self.control_dir:
             raise ValueError("control_dir is not configured")
-        for name in ("yield", "throttle"):
-            path = os.path.join(self.control_dir, name)
-            if name == state:
-                with open(path, "a"):
-                    pass
-            else:
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
+        with self._control_lock:
+            for name in ("yield", "throttle"):
+                path = os.path.join(self.control_dir, name)
+                if name == state:
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    except FileExistsError:
+                        continue
+                    os.close(fd)
+                else:
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
 
     # -- entry point ------------------------------------------------------------------------------
     def handle(self, body: bytes) -> tuple[int, bytes]:
@@ -466,13 +473,16 @@ class WorkerService:
                     return "busy"
                 model_dir = None
                 if not (spec.params["entry"] == "tokenize" and spec.params["backend"] == "fake"):
-                    model_hash = spec.model_ref[7:]
+                    model_hash = check_id(spec.model_ref[7:])
                     model_dir = os.path.join(self.models_root, model_hash)
                     if not os.path.isdir(model_dir):
                         if not self.store.has(model_hash):
                             return "unsupported"
-                        self.store.materialize(model_hash, model_dir + ".tmp")
-                        os.rename(model_dir + ".tmp", model_dir)
+                        os.makedirs(self.models_root, mode=0o700, exist_ok=True)
+                        with tempfile.TemporaryDirectory(prefix=".hera-model-", dir=self.models_root) as temp:
+                            staged = os.path.join(temp, "model")
+                            self.store.materialize(model_hash, staged)
+                            os.rename(staged, model_dir)
                 argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", spec.params["entry"],
                         "--backend", spec.params["backend"]]
                 if model_dir:

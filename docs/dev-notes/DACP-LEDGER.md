@@ -2,6 +2,7 @@
 
 Convergence carries integration's T15 and T20–T24 implementations. The loop's C01–C06 implementations
 were superseded. Its T15 and T20 hardening is tracked in the work queue.
+T15 hardening uses private staging directories, exclusive control flag creation, and immutable backend configuration.
 T24 records an unreadable or tampered sampled recomputation input as unavailable for that round.
 No replacement is taken from an unavailable local recomputation.
 
