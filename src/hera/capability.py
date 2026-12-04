@@ -99,11 +99,11 @@ class CapabilityRecord:
     runtimes: tuple[Runtime, ...] | None
     on_battery: bool | None
     cpu_load_1m: float | None
-    thermal_state: str | None
-    gpu_temp_c: int | None
     detectors: tuple[tuple[str, str], ...]       # (source, "ok" | reason it failed)
     bench: Bench | None
     unknown: tuple[tuple[str, str], ...]         # (field, reason)
+    thermal_state: str | None = None
+    gpu_temp_c: int | None = None
 
     def to_dict(self) -> dict:
         return _plain(self)

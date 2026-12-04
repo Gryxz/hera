@@ -382,3 +382,7 @@ future change must preserve the prohibition on transmitting worker-origin output
 - The focused run in an isolated CPU environment passed 32 tests with 3 skips. The tiny locally generated
   model verified zero-B logits, frozen weights, layout, training, evaluation, and the nine preflight fields.
   CUDA sandbox and numerical-noise measurements await HW4.
+
+- T31 compatibility follow-up: retain optional defaults for callers constructing CapabilityRecord directly.
+  The full-suite collection had exposed four fixtures using the previous constructor. The capability,
+  runtime, model CLI, lock, session, worker and isolation regression run passed 338 tests.
