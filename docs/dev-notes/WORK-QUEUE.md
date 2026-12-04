@@ -56,8 +56,8 @@ For each area below, look for new bugs.
 - Record each real one as a strict-xfail test (`OPEN BUG <AREA>-<n>`) plus a row in OPEN-BUGS.md, then fix it in a
   later item.
 - Use the same refute-first rule as the original hunt.
-- [x] D1 scanners. Recorded SCANNERS-7 with a strict expected failure.
-- [ ] D2 providers
+- [x] D1 (19256f7) scanners. Recorded SCANNERS-7 with a strict expected failure.
+- [x] D2 providers. Recorded PROVIDERS-7 for fully cached prompts.
 - [ ] D3 toolpacks
 - [ ] D4 artifacts
 - [ ] D5 cli
@@ -65,6 +65,8 @@ For each area below, look for new bugs.
 - [ ] D7 the new `src/hera/ui/` code and `hera bench`
 
 - [ ] D8 Fix SCANNERS-7 without changing the scanned windows.
+
+- [ ] D9 Fix PROVIDERS-7 in the diagnostic output.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

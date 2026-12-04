@@ -21,6 +21,7 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
 | SCANNERS-7 | low | `privacy/scanners/pii.py` `_has_card` | Each digit-group window copies the complete remaining list before checking at most 19 digits. That causes quadratic allocation and iteration overhead on numeric text. | Personal-data scanning |
+| PROVIDERS-7 | low | `providers/check.py` `plain_results` | A reported prompt entirely served from cache is marked as a billing failure even though its input tokens were reported in the cache fields. | `hera providers check` |
 
 ## Found while designing DACP
 
