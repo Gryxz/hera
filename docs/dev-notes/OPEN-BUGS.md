@@ -23,6 +23,7 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 | SCANNERS-7 | low | `privacy/scanners/pii.py` `_has_card` | Each digit-group window copies the complete remaining list before checking at most 19 digits. That causes quadratic allocation and iteration overhead on numeric text. | Personal-data scanning |
 | PROVIDERS-7 | low | `providers/check.py` `plain_results` | A reported prompt entirely served from cache is marked as a billing failure even though its input tokens were reported in the cache fields. | `hera providers check` |
 | TOOLPACKS-6 | low | `toolpacks/runtime.py` `call_command` | Command use records say output is complete even when the result text reports omission at either output limit. | Command tool packs |
+| ARTIFACTS-6 | low | `artifacts/gc.py` `plan` | A temporary file can disappear when a normal write finishes between directory listing and stat. The missing file aborts the entire plan. | `hera artifact gc` |
 
 ## Found while designing DACP
 

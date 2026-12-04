@@ -58,8 +58,8 @@ For each area below, look for new bugs.
 - Use the same refute-first rule as the original hunt.
 - [x] D1 (19256f7) scanners. Recorded SCANNERS-7 with a strict expected failure.
 - [x] D2 (6bb09b0) providers. Recorded PROVIDERS-7 for fully cached prompts.
-- [x] D3 toolpacks. Recorded TOOLPACKS-6 for command result accounting.
-- [ ] D4 artifacts
+- [x] D3 (5f604f7) toolpacks. Recorded TOOLPACKS-6 for command result accounting.
+- [x] D4 artifacts. Recorded ARTIFACTS-6 for a temporary-file race during planning.
 - [ ] D5 cli
 - [ ] D6 the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
 - [ ] D7 the new `src/hera/ui/` code and `hera bench`
@@ -69,6 +69,8 @@ For each area below, look for new bugs.
 - [ ] D9 Fix PROVIDERS-7 in the diagnostic output.
 
 - [ ] D10 Fix TOOLPACKS-6 by carrying the existing truncation indicators into the tool-use record.
+
+- [ ] D11 Fix ARTIFACTS-6 by handling temporary files that disappear during GC planning.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
