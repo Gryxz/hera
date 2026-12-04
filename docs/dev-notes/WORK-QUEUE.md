@@ -48,8 +48,8 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] C13 T31 (45bb607) Capability additions and sibling yield monitor. 173 passed, 6 skipped. Live checks are HW4.
 - [x] C14 T32 (a847fdb) Dataset preparation.
 - [x] C15 T36 (247b61f) Documentation.
-- [x] C16 T33 MLX backend and local layout preflight. The live checks are HW4.
-- [ ] C17 T34 PyTorch CUDA backend: code and fake-backed tests only; the live checks are HW4.
+- [x] C16 T33 (9d16951) MLX backend and local layout preflight. The live checks are HW4.
+- [x] C17 T34 PyTorch CUDA and Linux CPU backend. 32 passed, 3 skipped in the CPU environment. CUDA live checks are HW4.
 
 ## D. Second bug-hunt pass (after C, or whenever C is blocked)
 For each area below, look for new bugs.

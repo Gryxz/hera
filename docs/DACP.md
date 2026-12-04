@@ -105,7 +105,9 @@ These checks are implemented in `src/hera/dacp/verify.py`, `aggregate.py`, `gate
 
 ## What remains unverified or unavailable
 
-The fake backend is the CI-tested path. MLX requires the `dacp-mlx` extra and a supported Apple device. The CUDA/PyTorch backend remains open. No live
+The fake backend is the CI-tested path. MLX requires the `dacp-mlx` extra and a supported Apple device.
+The `dacp-cuda` extra supplies PyTorch, whose float32 CPU reference path was checked on Linux with a locally
+generated model. No live
 Mac/Seatbelt/Metal or Windows/WSL2/bwrap/CUDA training check has been run. Cross-device numerical agreement,
 throughput, memory use, and training quality are not measured by the fake backend.
 

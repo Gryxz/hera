@@ -117,11 +117,15 @@ def test_layout_checks(tmp_path):
         core.layout_for(job, (("l0.q_proj.a", (2, 4)), ("l0.v_proj.b", (1, 4))))
 
 
-@pytest.mark.skipif(importlib.util.find_spec("mlx") is not None, reason="mlx is installed here")
-def test_unknown_backend_exits_3(tmp_path):
+@pytest.mark.parametrize(("entry", "backend", "dependency"), [
+    ("train", "mlx", "mlx_lm"),
+    ("preflight", "torch", "torch"),
+])
+def test_unavailable_backend_exits_3(tmp_path, entry, backend, dependency):
+    if importlib.util.find_spec(dependency) is not None:
+        pytest.skip(f"{dependency} is installed here")
     build(tmp_path)
-    assert core.run("train", "mlx", str(tmp_path), None, None) == 3
-    assert core.run("preflight", "torch", str(tmp_path), None, None) == 3
+    assert core.run(entry, backend, str(tmp_path), None, None) == 3
 
 
 def test_eval_report_shape(tmp_path):
