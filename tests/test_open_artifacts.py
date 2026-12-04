@@ -109,7 +109,6 @@ def test_materialize_overlong_component_escapes_as_oserror(store, tmp_path):
         manifest.materialize(store, tree, tmp_path / "dest")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG ARTIFACTS-6: GC plan aborts on a completed temporary write")
 def test_gc_plan_tolerates_a_completed_temporary_write(conn, store, monkeypatch):
     temporary = store.tmp_dir / "completed.tmp"
     temporary.write_bytes(b"completed")

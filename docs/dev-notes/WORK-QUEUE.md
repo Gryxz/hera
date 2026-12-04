@@ -68,9 +68,9 @@ For each area below, look for new bugs.
 
 - [x] D9 (2f0171e) PROVIDERS-7. Provider diagnostics count cached prompt tokens.
 
-- [x] D10 TOOLPACKS-6. Command use records carry the existing truncation indicators.
+- [x] D10 (8c395d6) TOOLPACKS-6. Command use records carry the existing truncation indicators.
 
-- [ ] D11 Fix ARTIFACTS-6 by handling temporary files that disappear during GC planning.
+- [x] D11 ARTIFACTS-6. GC planning skips vanished temporary files.
 
 - [ ] D12 Fix CLI-7 with a controlled report write error.
 
