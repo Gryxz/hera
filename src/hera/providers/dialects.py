@@ -98,7 +98,6 @@ class Dialect:
         return self.finish_map.get(key) or COMMON_FINISH.get(key, "unknown")
 
 
-_BEARER = ("Authorization: Bearer <key>",)
 _CHECKED = "2026-11-18"
 
 

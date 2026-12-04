@@ -27,6 +27,12 @@ from .read import (EVALUATION_CALLERS, EVALUATION_PURPOSE, HELDOUT_FORMAT, NEWES
                    _rows, heldout_tasks, incumbent, is_finished, newest_per_task, usable)
 from .store import LedgerError
 
+# the public names of this module, including the read.py re-exports above (kept on purpose, see SEC.1b)
+__all__ = ["CONTRIBUTION_ROLES", "EVALUATION_CALLERS", "EVALUATION_PURPOSE", "HELDOUT_FORMAT", "LedgerError",
+           "NEWEST_PER_TASK_SQL", "PURPOSES", "add_contribution", "add_decision", "add_evaluation", "contributions",
+           "decisions", "disputed_tasks", "evaluations", "evidence", "heldout_tasks", "incumbent", "is_finished",
+           "live_results", "meets_floor", "newest_per_task", "usable"]
+
 CONTRIBUTION_ROLES = ("rollout", "train-shard", "eval-run", "inference")
 PURPOSES = ("heldout", "live")
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
@@ -160,7 +166,6 @@ def disputed_tasks(conn: sqlite3.Connection, experiment_id: str) -> list[str]:
 
 
 # -- decisions (W2.3, docs/EXPERIMENTS.md sections 5 and 6) ---------------------------------------
-_STATUS_EVENTS = ("started", "finished", "failed", "censored")
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
@@ -325,6 +330,8 @@ def _rollback_values(conn, *, actor, experiment_id, target, override, thresholds
     live_prev, prev_ids = live_results(conn, to)
     result = promotion.rollback_result(live_new, live_prev, thresholds)
     if kind == "rule" and not result["rollback_due"]:
+        if result["open_disputes"]:
+            raise LedgerError("refused: an open dispute in a live rollback window; resolve and re-verify first")
         raise LedgerError("refused: rollback_due is false (the live pass rate did not drop beyond the margin)")
     return {"target": target, "experiment_id": to, "previous_id": current,
             "rule_result_json": store._canon(result), "evidence_json": store._canon(sorted(new_ids + prev_ids)),

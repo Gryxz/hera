@@ -13,37 +13,41 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 (see AGENT-LOOP.md).
 
 ## A. Fix what is red
-- [ ] A1 `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
+- [x] A1 (23c28ed) `tests/test_continue.py`: two tests fail after the AGENTTOOLS-5 fix, which now escalates to the strong
   provider after a provider error. Read `docs/AGENT.md`.
   - If it specifies escalation, update the tests.
   - If it specifies stopping with PROVIDER_ERROR, change the fix.
   - If it is silent, mark this `[?]` and ask the owner, because it touches paid escalation.
-- [ ] A2 Any other failure in the latest full-suite run. See "Mac suite" in HANDOVER-ALEX.md. Fix each one, unless it
-  is environmental, for example a run as root or a proxy variable set.
+- [x] A2 (670f402) Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
+  The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
-- [ ] B1 DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
-- [ ] B2 PROMO-1: leave open disputes out of the rollback rate, and block promotion and rollback while one is open.
-- [ ] B3 `python -m hera.cli` dies with NameError, because the `__main__` guard sits mid-file. Move it to the end and
-  add a test.
+- [x] B1 (3a24706) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
+  Finished runs now have a repository class available when recording trajectories locally.
+- [x] B2 (223a424) PROMO-1: leave open disputes out of the rollback rate and hold rule-based promotion and rollback while one is open.
+- [x] B3 `python -m hera.cli` now starts after all command parsers are defined. Verified in a subprocess.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
-- [ ] C01 T21 Job creation. First confirm the `created_ms` question in DACP-LEDGER.md. If it is unanswered, mark this
-  `[?]`.
-- [ ] C02 T15 Worker: run `train` jobs
-- [ ] C03 T20 Local sandboxed runs on the coordinator
-- [ ] C04 T22 Round driver, part 1
-- [ ] C05 T23 Round driver, part 2
-- [ ] C06 T24 Spot-check recompute
-- [ ] C07 T25 Run loop, restart, lock, metrics
-- [ ] C08 T26 Replicate to mirrors
-- [ ] C09 T27 Import and takeover
-- [ ] C10 T28 `hera dacp` commands
-- [ ] C11 UX-T05 DACP page in the HTML report (needs T28)
-- [ ] C12 T30 Simulated coordinator takeover
-- [ ] C13 T31 Capability additions and the worker's yield monitor
-- [ ] C14 T32 Dataset preparation
-- [ ] C15 T36 Documentation
+- [ ] T15 hardening from loop C02. Follow section 3, step 4 of the convergence playbook.
+- [ ] T20 validation from loop C03. Follow the same step and retain `--model-dir` for tokenization.
+- [x] F1 (1c5494c) T21 layout validation.
+- [x] F2 (13eadfc) T23 disabled periodic held-out evaluation.
+- [x] F3 (a2f3868) Restore the malformed certificate cross-check.
+- [x] C01 T21 (54395d0) Job creation.
+- [x] C02 T15 (e0fad4d) Worker training jobs.
+- [x] C03 T20 (49e9dd0) Local sandboxed coordinator runs.
+- [x] C04 T22 (f90362c) Round driver, part 1.
+- [x] C05 T23 (31049a4) Round driver, part 2.
+- [x] C06 T24 (aabed15) Spot-check recomputation.
+- [x] C07 T25 (848765a) Restartable run loop and metrics.
+- [x] C08 T26 (4b5ebbe) Replicate to mirrors.
+- [x] C09 T27 (dae2950) Import and takeover.
+- [x] C10 T28 (086ed29) `hera dacp` commands.
+- [x] C11 UX-T05 (f99720f) DACP watch and HTML report.
+- [x] C12 T30 (135d66f) Simulated coordinator takeover.
+- [ ] C13 T31 Capability additions and the worker's yield monitor. Read the architect answers first.
+- [x] C14 T32 (a847fdb) Dataset preparation.
+- [x] C15 T36 (247b61f) Documentation.
 - [ ] C16 T33 MLX backend: code and fake-backed tests only; the live checks are HW4.
 - [ ] C17 T34 PyTorch CUDA backend: code and fake-backed tests only; the live checks are HW4.
 
@@ -68,3 +72,7 @@ For each area below, look for new bugs.
   live checks, then T35 calibration.
 
 ## Questions (for the owner)
+
+## Log
+
+- Full Linux suite at `9aa7266` reported 5,520 passed, 43 skipped, 1 xfailed and 3 failed. The failures involved an OpenSSL trust-store enumeration assumption, an unreaped but exited grandchild, and the expected refusal when this container blocks Bubblewrap. The corrected checks and dispatcher hooks then passed together (94 tests).

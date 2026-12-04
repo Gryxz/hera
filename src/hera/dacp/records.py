@@ -25,6 +25,7 @@ CAPS: dict[str, int] = {}          # kind -> byte cap
 SALT = P.int_kind(0, 4095)
 E6 = P.int_kind(-(2 ** 62), 2 ** 62)
 COUNT = P.int_kind(0, 2 ** 40)
+CREATED_MS = P.int_kind(0, 2 ** 53 - 1)
 SMALL = P.int_kind(0, 65535)
 
 
@@ -114,12 +115,14 @@ def record_hash(rec) -> str:
     return hashlib.sha256(encode(rec)).hexdigest()
 
 
-def encode_clean(rec, is_blocked: Callable[[bytes], bool]) -> tuple[bytes, object]:
-    """Try `salt` = 0..4095 and return the first encoding that neither `is_blocked` flags itself nor flags its
-    JSON-quoted SHA-256 hex digest (so a digest that happens to look like private text is avoided)."""
+def encode_clean(rec, is_blocked: Callable[[bytes], bool], *, start_salt: int = 0) -> tuple[bytes, object]:
+    """Find the first encoding whose bytes and quoted SHA-256 hex digest pass `is_blocked`.
+
+    Try each salt from `start_salt` through 4095.
+    """
     if "salt" not in {f.name for f in fields(rec)}:
         raise RecordError("record has no salt field")
-    for salt in range(4096):
+    for salt in range(start_salt, 4096):
         cand = replace(rec, salt=salt)
         data = encode(cand)
         quoted = json.dumps(hashlib.sha256(data).hexdigest()).encode("ascii")
@@ -151,7 +154,7 @@ class JobManifest(P.Message):
     KIND: ClassVar[str] = "dacp/job"
     job_id: str = _F(P.UUID)
     coordinator_id: str = _F(P.WORKER_ID)
-    created_ms: int = _F(COUNT)
+    created_ms: int = _F(CREATED_MS)
     seed: str = _F(P.NONCE)
     base_model: str = _F(_HASH)
     train_set: str = _F(_HASH)

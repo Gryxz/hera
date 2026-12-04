@@ -6,8 +6,11 @@ selects a column that holds a secret. An empty store gives empty tuples and zero
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
+from ..dacp import store as dacp_store
+from ..dacp.verify import REASONS
 from ..dhca.scheduler import in_flight_counts
 from ..privacy import translog
 
@@ -165,6 +168,47 @@ class DacpRound:
     slots: tuple[DacpSlot, ...]
 
 
+_DACP_REASONS = frozenset((*REASONS, "regress", "drift"))
+
+
+def _reason(value: str) -> str:
+    return value if not value or value in _DACP_REASONS else "other"
+
+
+@dataclass(frozen=True)
+class DacpRoundSummary:
+    lineage: int
+    round: int
+    state: str
+    reason: str
+    accepted: int
+    rejected: int
+
+
+@dataclass(frozen=True)
+class DacpWorkerSummary:
+    worker_id: str
+    delivered: int
+    accepted: int
+    rejected_by_reason: tuple[tuple[str, int], ...]
+    dropped: int
+
+
+@dataclass(frozen=True)
+class DacpDetail:
+    job_id: str
+    status: str
+    head_round: int | None
+    head_lineage: int | None
+    rounds: tuple[DacpRoundSummary, ...]
+    workers: tuple[DacpWorkerSummary, ...]
+    steps_total: int | None
+    wire_bytes_total: int
+    bytes_per_step: int | None
+    probe_loss: tuple[tuple[int, int], ...]
+    heldout: tuple[tuple[int, int, int], ...]
+
+
 def _has_tables(conn: sqlite3.Connection, *names: str) -> bool:
     found = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     return all(n in found for n in names)
@@ -192,8 +236,78 @@ def dacp_rounds(conn: sqlite3.Connection, job_id: str, limit: int = 20) -> tuple
     for lineage, rnd, state, reason in conn.execute(
             "SELECT lineage, round, state, reason FROM dacp_rounds WHERE job_id=? "
             "ORDER BY round DESC, lineage DESC LIMIT ?", (job_id, limit)):
-        slots = tuple(DacpSlot(*r) for r in conn.execute(
+        slots = tuple(DacpSlot(slot, attempt, worker, s_state, _reason(s_reason), loss)
+                      for slot, attempt, worker, s_state, s_reason, loss in conn.execute(
             "SELECT slot, attempt, worker_id, state, reason, probe_loss_e6 FROM dacp_slots "
             "WHERE job_id=? AND lineage=? AND round=? ORDER BY slot, attempt", (job_id, lineage, rnd)))
-        out.append(DacpRound(lineage, rnd, state, reason, slots))
+        out.append(DacpRound(lineage, rnd, state, _reason(reason), slots))
     return tuple(out)
+
+
+def _dacp_workers(conn: sqlite3.Connection, job_id: str) -> tuple[DacpWorkerSummary, ...]:
+    counts: dict[str, Counter] = defaultdict(Counter)
+    rejects: dict[str, Counter] = defaultdict(Counter)
+    for worker, state, reason, has_delta in conn.execute(
+            "SELECT worker_id,state,reason,delta_hash IS NOT NULL FROM dacp_slots "
+            "WHERE job_id=? AND worker_id IS NOT NULL AND worker_id<>'local'", (job_id,)):
+        totals = counts[worker]
+        totals["delivered"] += has_delta or state in ("DELIVERED", "SCREENED", "ACCEPTED", "REJECTED")
+        totals[state] += 1
+        if state == "REJECTED":
+            rejects[worker][_reason(reason) or "other"] += 1
+    return tuple(DacpWorkerSummary(worker, totals["delivered"], totals["ACCEPTED"],
+                                   tuple(sorted(rejects[worker].items())), totals["DROPPED"])
+                 for worker, totals in sorted(counts.items()))
+
+
+def _dacp_metrics(conn: sqlite3.Connection, experiment_id: str) -> tuple[tuple, tuple]:
+    by_name: dict[str, dict[int, int]] = defaultdict(dict)
+    for step, name, value in conn.execute(
+            "SELECT json_extract(payload_json,'$.step'), json_extract(payload_json,'$.name'), "
+            "json_extract(payload_json,'$.value') FROM experiment_events WHERE experiment_id=? AND type='metric' "
+            "AND json_extract(payload_json,'$.name') IN ('probe_loss_e6','heldout_correct','heldout_n') "
+            "ORDER BY seq", (experiment_id,)):
+        if type(step) is int and type(value) is int and step >= 0 and value >= 0:
+            by_name[name][step] = value
+    probe = tuple(sorted(by_name["probe_loss_e6"].items()))
+    sizes = by_name["heldout_n"]
+    heldout = tuple((step, correct, sizes[step])
+                    for step, correct in sorted(by_name["heldout_correct"].items())
+                    if step in sizes and correct <= sizes[step])
+    return probe, heldout
+
+
+def dacp_detail(conn: sqlite3.Connection, job_id: str) -> DacpDetail | None:
+    """Read one DACP job's display data from the tables and experiment ledger."""
+    if not _has_tables(conn, "dacp_jobs", "dacp_rounds", "dacp_slots", "dacp_checkpoints"):
+        return None
+    job = conn.execute("SELECT status,task_id,experiment_id FROM dacp_jobs WHERE job_id=?", (job_id,)).fetchone()
+    if job is None:
+        return None
+    status, task_id, experiment_id = job
+    # An active rollback pins an earlier head. Otherwise use canonical verified ordering.
+    head = conn.execute(
+        "SELECT checkpoint_hash,round,lineage FROM dacp_checkpoints c WHERE job_id=? AND verified=1 "
+        "ORDER BY EXISTS(SELECT 1 FROM artifact_pins p WHERE p.name=? AND p.hash=c.checkpoint_hash) DESC, "
+        "round DESC,lineage DESC,checkpoint_hash ASC LIMIT 1",
+        (job_id, f"dacp:{job_id}:head")).fetchone()
+    head_round = head[1] if head else None
+    head_lineage = head[2] if head else None
+    steps = 0 if not head_round else None
+    if head_round:
+        metric = conn.execute(
+            "SELECT json_extract(payload_json,'$.steps_total') FROM experiment_events WHERE experiment_id=? "
+            "AND type='checkpoint' AND json_extract(payload_json,'$.hash')=? ORDER BY seq DESC LIMIT 1",
+            (experiment_id, head[0])).fetchone()
+        if metric is not None and type(metric[0]) is int and metric[0] >= 0:
+            steps = metric[0]
+    wire = dacp_store.wire_bytes(conn, job_id, task_id)
+    summaries = []
+    for rnd in dacp_rounds(conn, job_id):
+        # Attempts are sorted ascending, so only the last state of each slot counts here.
+        states = Counter({slot.slot: slot.state for slot in rnd.slots}.values())
+        summaries.append(DacpRoundSummary(rnd.lineage, rnd.round, rnd.state, rnd.reason,
+                                         states["ACCEPTED"], states["REJECTED"]))
+    probe, heldout = _dacp_metrics(conn, experiment_id)
+    return DacpDetail(job_id, status, head_round, head_lineage, tuple(summaries), _dacp_workers(conn, job_id),
+                      steps, wire, wire // steps if steps else steps, probe, heldout)

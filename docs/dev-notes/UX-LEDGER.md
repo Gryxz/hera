@@ -9,7 +9,7 @@ UX-T04, UX-T05, UX-T06, RS-T01, RS-T02.
 | UX-T02 | done | 4ba144e | `ui/views.py`; golden output of the five commands is byte-identical; `tests/ui_fixtures.py` is shared by the UI tests |
 | UX-T03 | done | 7e19512 | `ui/render.py`, `ui/watch.py`, `hera watch`. The opt-in live-device check (one minute beside `hera run`, in a named terminal) is for the owner and was not run |
 | UX-T04 | done | e701d0b | `ui/html.py`, `hera report --html PATH [--force]` |
-| UX-T05 | skipped | | Depends on DACP T28, which is not in `DACP-LEDGER.md` (the coordinator tickets T21 to T28 are not built) |
+| UX-T05 | done | this commit | Adds a selected-job panel to `hera watch` and a section per job in the HTML report, with verified head, round and worker counts, byte accounting, and charts from experiment metrics. |
 | UX-T06 | skipped | | Needs the owner to choose option D in addition to B; DR-UX1 was approved "as recommended", which is B only |
 | RS-T01 | done | ef14393 | `bench.py`, `hera bench`. `aggregate` and `scan` now call the real `dacp.aggregate.aggregate_round(theta, velocity, deltas_by_slot, manifest)` and `dacp.seeds.a_values`/`stream` (fixed after the DACP merge, 69ad715). The opt-in `hera bench --json` on Mac and PC is for the owner |
 | RS-T02 | skipped | | Only applies if the owner, after RS-T01's numbers, names one component that clears the bar; none is named |
@@ -37,6 +37,8 @@ UX-T04, UX-T05, UX-T06, RS-T01, RS-T02.
   placed under `<HERA_HOME>/reports/`, as the ticket says. A missing parent folder is an error, not created.
 - UX-T04: the hostile-worker test uses a hostile worker address, because worker ids and labels are constrained by
   the schema and the worker `name` column is not shown.
+- UX-T05: older checkpoints can lack aggregate step counts in the experiment ledger. The report displays
+  unavailable for those values. Older held-out metrics without a recorded denominator do not produce chart points.
 - RS-T01: the `aggregate` and `scan` benchmarks now use the real signatures. `aggregate` builds theta, velocity and
   3 deltas (one tensor `w` of 700,000 x scale values from `seeds.a_values(seed, name, count, fan_in=64)`) and a
   `SimpleNamespace` standing in for the job manifest (nesterov 700/900, mean, clip 2000), then times

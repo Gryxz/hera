@@ -1,5 +1,10 @@
 # DACP ledger
 
+Convergence carries integration's T15 and T20–T24 implementations. The loop's C01–C06 implementations
+were superseded. Its T15 and T20 hardening is tracked in the work queue.
+T24 records an unreadable or tampered sampled recomputation input as unavailable for that round.
+No replacement is taken from an unavailable local recomputation.
+
 | Ticket | Status | Commit | Notes |
 |---|---|---|---|
 | T01 | done | f910806 | boundary tests pass vacuously for third-party/pure rules, as the ticket says |
@@ -19,12 +24,88 @@
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
 | T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
 | T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
-| T21 | ready, not started | | stopped by the orchestrator (budget) before any code; design read: `coordinator.create_job` needs `created_ms` in params (not derived by the ticket's text); next after T21: T15, T20, T22 to T25 untouched | unblocked by the architect on 2026-12-02 (field renames; answer 1 below) |
+| T15 | done | 773a870 | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
+| T20 | done | d529a80 | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
+| T21 | done | 19f1b1d | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
+| T22 | done | 7fb6a3b | Round dispatch with pinned preflighted workers, persisted slot attempts, capped downloads and deadline release. 15 in-process fake-worker tests. |
+| T23 | done | this commit | Screens and measures delivered deltas, gates the aggregate, and writes round accounting and verified checkpoints. Uses a lease-bound worker receipt to attribute a delta with another immutable origin. 16 fake-workflow tests. |
+| T24 | done | see T24 commit | Spot checks rebuild the original local input tree from persisted hashes. Local recomputation supplies replacements under enforcement. Schema v16 records unavailable checks without an evaluator artifact or measurement and preserves existing ledger rows and guards. |
+| T25 | done | this commit | Restartable job loop and final held-out gate, exact lease recovery, run-wide GC exclusion, and integer timing and work metrics. |
+| T26 | done | this commit | `dacp/mirror.py` uploads public, scanned checkpoint objects through DHCA, catches up strict bounded chains, and announces the head last after a durable commit. Transfer failures are ledger notes and do not roll back the round. Eight in-process tests cover success, catch-up, retries, no-offer behavior, privacy and transaction ownership. |
+| T27 | done | this commit | Finds local mirror heads, re-hashes and recomputes the checkpoint chain, and evaluates candidates locally before publishing an adopted prefix. Persists the importer identity and lineage through a local Handover. |
+| T28 | done | this commit | Adds the `hera dacp` CLI for artifact imports, job creation and operation, preflight, manual rollback, mirror import, and adapter export. Uses the configured privacy policy, worker destination helper, and explicit local backend. |
+| T30 | done | see commit | In-memory checkpoint verification and simulated takeover. A hash-corrupt object returns no adopted head and B stops. A verified prefix is resumed by B's own two workers on lineage 1. |
+| T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
+| T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
+| T33 | SKIPPED-UNCLEAR | 52b2d96 | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
+| T34 | SKIPPED-UNCLEAR | 2132855 | Inherits the same unresolved preflight layout contract from T33. |
+| T36 | done | this commit | Adds the DACP user guide, current command and data-build reference, explicit verification layers and unverified hardware/backend status; adds the DACP findings with no test yet to OPEN-BUGS. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
 
-## Questions (for the architect; one blocks T21)
+## T21 implementation decision (2026-12-02)
 
+The ledger confirmed before implementation that `created_ms` is required in `params`; the caller supplies it and
+`create_job` does not read a clock or draw randomness. The owner then approved widening only
+`JobManifest.created_ms`. Its field kind now accepts 0..`2**53-1`, the largest exactly interoperable JSON integer;
+`COUNT` and every other record field keep their existing bounds. Existing `experiments.store.create` continues to
+assign its own experiment id and creation timestamp, as required by the ticket's helper call. The job and checkpoint
+helpers receive the caller's `at`.
+
+## T22 implementation notes (2026-12-02)
+
+- The driver checks the lineage of the initial job inputs and refuses worker-origin artifacts anywhere in that
+  lineage. It also refuses direct outbound worker objects. Only a verified, public checkpoint can supply the
+  coordinator state for a later round, as described in DR6 and sections 4.7 and 6.1a. Dispatch still checks every
+  upload through the existing transfer and gateway rules. Base model tree and member hashes are excluded from
+  uploads before dispatch.
+- A seeded window determines which examples belong to a shard. HTK1 serializes them by ascending id, matching T29.
+  Equal fake deltas share the first immutable artifact origin; the slot and its receipt identify the lease that
+  supplied each result.
+- Round-spec retries start above the rejected tree's salt and retain the raw and quoted-digest scanner checks.
+  Exhaustion raises a refusal. Worker results that arrive after the round deadline stay out of the round.
+
+## T23 implementation notes
+
+- The owner approved per-delivery attribution through the accepted lease and each worker's receipt. For an
+  indexed delta owned by the worker, the contribution uses the delta hash. Otherwise it uses that worker's
+  receipt, after checking the lease's task, worker, accepted epoch, and result tree, as well as the receipt's
+  round specification, state, slot and delta. The slot record always retains the delivered delta hash and
+  the contribution recorder still requires the output's immutable origin to match the worker.
+- A delivered slot with an unverified receipt is audited without an attributed output. If the accepted lease
+  and result tree cannot be bound to the slot, its contribution omits the lease reference as well and no
+  fault is assigned to that lease. The slot is rejected even in calibration mode.
+- Round accounting, diagnostics, checkpoint and pin updates are transactional. Checkpoint ordinals count
+  committed checkpoints, while accounting and training use the scheduled round number.
+- The round driver appends a screening or enforcement FAULT for a verified transport delivery when required.
+  The existing reliability reader excludes later faults for an epoch with an accepted result, so this event
+  exists for audit while the transport estimator still counts the epoch as accepted.
+
+## T25 implementation notes
+
+- The run and CLI GC apply hold the same exclusive lock for their whole operation. Each assigned lease also
+  pins its indexed inference spec and input tree while the round remains unfinished, so an offline GC plan
+  cannot remove the exact replay files after a crash. Terminal round persistence removes only those pins.
+- Restore reads the persisted spec binding and does not rely on a new backend choice for an existing lease.
+  A pre-T25 lease without a binding can resume only when exactly one matching indexed spec is still available.
+  Recovered active leases are polled before new workers' preflights. The optional `backend_for` mapping
+  selects future worker jobs, with the local backend as the default for a homogeneous worker set.
+- The scoped observer in `dacp/labels.py` records inclusive scan calls made inside evaluation and commit
+  helpers without double-counting embedded scans. Unscanned evaluation candidates stay excluded from the
+  scan timer. Timing entries are additive across training, finishing and the final held-out evaluation.
+  Older checkpoints without the steps summary are read from the trusted local artifact store.
+- The run cap limits the work done by one invocation and leaves an unfinished job resumable. A final gate
+  writes its advisory result and an adapter link. It does not write a decision row.
+
+## Questions for the architect
+
+- T25 follow-up: the existing job's eval-set hash is stored in its manifest, which GC does not traverse
+  as an artifact tree. An offline GC past grace can collect an unpinned eval set. Job-input rooting across
+  long idle periods is separate from the exact leased-worker replay files protected here.
+- T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
+- T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
+- T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
+- T30: resolved by coordinator instruction. A failed whole-chain integrity check returns no adopted head and B stops. The typed result records verified rounds, adopted head and round, initial and final losses, continuation count, and lineage. B resumes only a verified prefix. A simulated poison tail requires a prior honest round.
 - T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED?
 - T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm.
 - T09: log kinds for non-table cases. With `enforce=False`, a rejecting PROBE logs `slot_rejected_would, slot_accepted`; a rejecting GATE logs `round_rolled_back_would, round_committed`; a rejecting SPOT logs only `slot_replaced_would` (slot unchanged). The AGGREGATED transition and `LEASE_ENDED accepted` log nothing (the tables name no log kind). Confirm.
@@ -223,3 +304,43 @@ worker before T14b can only train with `train_gpu = ""`, which relies on today's
 4. T29 timing: a lease starts at the round start (or at the re-assignment), the worker delivers at `end - 1`, TICK at
    `end`; a worker that falls asleep in `(lease start, end)` loses the lease at that time (`expired`) and the slot is
    re-offered to any awake worker holding no slot and not excluded (none, with 3 workers and 3 slots).
+
+## T26 replication note (2026-12-02)
+
+The mirror path refuses any artifact whose indexed origin starts with `worker:`. In the fake-worker fixture,
+default Nesterov with identical worker deltas makes round-one momentum byte-identical to a raw worker delta, so
+that committed round is retained locally and the mirror result records `worker-owned artifacts cannot be replicated`.
+No metadata is relabeled and no bytes are sent. The successful replication and catch-up fixtures use the supported
+SGD setting with a non-unit learning rate, where the persisted checkpoint objects do not alias worker outputs.
+This origin collision is an operational limitation of byte-identical artifacts under the current global index; any
+future change must preserve the prohibition on transmitting worker-origin outputs.
+
+
+## T27 takeover notes (2026-12-02)
+
+- Adoption requires locally held, publicly labelled inputs. The importer copies objects by expected hash, decodes
+  foreign records, recomputes the chain, and applies the round gate against a fresh local genesis measurement.
+  Only the adopted prefix is indexed and marked verified. The Handover keeps the announced and adopted checkpoint
+  hashes, the number of recomputed rounds, and the importer's own adopted-state evaluation report.
+- The existing evaluator's sandbox and output checks also process the staged objects. The typed measurement binds
+  the requested candidate order and report. Verified rows, the new experiment, the local handover and the head pin
+  are published in one transaction under the DACP/GC lock. The experiment roots the handover and evidence so a
+  new process can resume from the adopted checkpoint with its own coordinator identity and a higher lineage.
+- The six-round fake source uses Nesterov with two legitimate workers completing different step counts. This
+  avoids the T26 identical-delta alias and a separate SGD alias found in the red fixture. When zero SGD momentum
+  shares the genesis hash, committing it again adds predecessor ancestry to that hash, and the existing
+  worker-origin lineage check refuses round-three preflight. Both origin checks remain in force.
+
+## T28 CLI notes (2026-12-02)
+
+- The test-first CLI run failed all eight initial command cases because `hera` had no `dacp` parser. After adding
+  the command, eleven CLI tests pass, including a fake-worker run and preflight, manual rollback into a new lineage,
+  and import wiring to `find_heads`, `import_chain`, and `measure_unindexed` with a new spot key.
+- `local_head` honors a manually pinned verified checkpoint and its descendant lineage while retaining
+  `dstore.canonical_head` for generic verified-chain ordering. It verifies the experiment ledger, validates the
+  human actor and sole head pin, and walks at most `checkpoints.MAX_CHAIN` predecessor links. Rollback holds the
+  coordinator run lock across head validation and the atomic note/pin/status write. It refuses finished jobs
+  because their experiment output links are final; supporting rollback after finish needs a defined experiment
+  fork contract.
+- The run fixture uses one fake worker, no mirrors, and compatible Nesterov settings. All existing provenance,
+  privacy, scanner, and worker-origin checks remain enabled.

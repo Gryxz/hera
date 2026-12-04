@@ -67,7 +67,7 @@ def ckpt(c, art, name, *, rnd, lineage=0, verified=True, job_id=JOB, pred=None, 
 
 # ---------------------------------------------------------------- migration
 
-def test_v14_database_migrates_to_v15_with_rows_unchanged(tmp_path):
+def test_v14_database_migrates_to_v16_with_rows_unchanged(tmp_path):
     p = tmp_path / "v14.sqlite"
     conn = db.connect(p)
     conn.executescript(_DROP_V15 + "PRAGMA user_version=14;")                 # a genuine v14 store
@@ -80,7 +80,7 @@ def test_v14_database_migrates_to_v15_with_rows_unchanged(tmp_path):
     old_schema = {tuple(r) for r in conn.execute("SELECT type, name, sql FROM sqlite_master")}
     conn.close()
     conn = db.connect(p)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == db.SCHEMA_VERSION
     assert {t: sorted(tuple(r) for r in conn.execute(f"SELECT * FROM {t}")) for t in before} == before
     now = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert _V15_TABLES <= now

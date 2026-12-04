@@ -11,6 +11,15 @@ Read `docs/dev-notes/FULL-HANDOVER.md` once for the context. What to do on each 
 3. **Network isolation.** Only `src/hera/privacy/gateway.py` opens connections. `modelhost.py` talks only to
    127.0.0.1, and `worker/server.py` is the only listener. Never edit `tests/test_network_isolation.py` or the import
    allow-list tests to make room for new imports.
+   **Exception (D-CLI, approved 2026-12-02, OD-2 of `docs/dev-notes/DR-CLI-PROVIDERS.md`; not implemented yet, and no
+   real use before the logged relay of ticket P4 exists, OD-3):** only `privacy/vendorcli.py`, called from
+   `Gateway.send`, may start a vendor model CLI. The CLI is an official vendor binary, approved by sha256 and run from
+   HERA's own copy. It runs in a bwrap jail (sandbox-exec after OD-7) with no network of its own, never under `none`;
+   with gateway-approved stdin bytes, constant argv, an empty cwd and HOME, and no tools. `gateway.py` opens every
+   outbound socket for it, through CONNECT tunnels to an exact host allow-list, each resolved, checked and logged. The
+   CLI holds its own credential, which HERA never opens, and its TLS is end to end. Second permitted listener: a
+   listening socket inside the jail's private network namespace, accepted on only by `gateway.py` (Linux), or a
+   loopback listener with a per-run token (macOS, after OD-7).
 4. **Tests never touch the real `~/.hera`.** Use `tmp_path` and the `conn` fixture. `tests/conftest.py` sets
    `HERA_HOME`.
 5. **Nothing private in the repo:** no keys, tokens, emails, `hera.toml`, policy files or real repository content.

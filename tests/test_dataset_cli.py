@@ -4,9 +4,12 @@ import json
 import pytest
 
 from hera import cli, paths
+from hera import dataset
 from hera.artifacts.store import LocalArtifactStore
 from hera.experiments import store as xs
+from hera.privacy.policy import record_repo_class
 from hera.store import db
+from hera.types import RepoClass
 
 COMMIT = "a" * 40
 
@@ -38,6 +41,7 @@ def _attempt(conn, task, repo, cls):
 
 @pytest.fixture
 def seeded(home):
+    _write_policy(home, **{"repo-pub": "public", "repo-pers": "personal"})
     conn = db.connect(paths.db_path())
     for i in range(6):
         _attempt(conn, f"t-pub-{i}", "repo-pub", "public")
@@ -45,6 +49,12 @@ def seeded(home):
     conn.commit()
     conn.close()
     return home
+
+
+def _write_policy(home, **classes):
+    (home / "policy" / "policy.toml").write_text("".join(
+        f'[[repo]]\nid = "{repo}"\npath = {json.dumps(str(home / repo))}\nclass = "{cls}"\n'
+        for repo, cls in classes.items()), encoding="utf-8")
 
 
 def build(capsys, *args):
@@ -96,6 +106,80 @@ def test_non_public_only_with_allow_class(seeded, capsys):
     both = build(capsys, "--allow-class", "public", "--allow-class", "personal")[1]
     assert "exported=7" in both and field(both, "label") == "personal"
     assert field(both, "dataset id") != field(plain, "dataset id")
+
+
+def test_build_uses_stricter_of_recorded_and_current_class(seeded, capsys):
+    _write_policy(seeded, **{"repo-pub": "proprietary", "repo-pers": "public"})
+
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=0" in out
+    code, out, _ = build(capsys, "--allow-class", "personal", "--allow-class", "proprietary")
+    assert code == 0 and "exported=7" in out and field(out, "label") == "proprietary"
+
+
+def test_build_defaults_to_sensitive_for_repo_missing_from_current_policy(seeded, capsys):
+    _write_policy(seeded, **{"repo-pers": "personal"})
+
+    code, out, _ = build(capsys, "--allow-class", "public", "--allow-class", "personal")
+    assert code == 0 and "exported=1" in out
+
+
+def test_build_rejects_invalid_policy_without_recording_export(seeded, capsys):
+    (seeded / "policy" / "policy.toml").write_text("[[repo]\n", encoding="utf-8")
+
+    code, _, err = build(capsys)
+    assert code == 2 and "policy" in err
+    conn, ids = ledger()
+    conn.close()
+    assert ids == []
+
+
+def test_build_keeps_legacy_attempt_unlabelled_after_repo_is_classified(home, capsys):
+    _write_policy(home, **{"repo-pub": "public"})
+    conn = db.connect(paths.db_path())
+    try:
+        _attempt(conn, "legacy", "repo-pub", "public")
+        conn.execute("DELETE FROM repo_policy WHERE repo_id='repo-pub'")
+        record_repo_class(conn, "repo-pub", RepoClass.PUBLIC)
+        _attempt(conn, "new", "repo-pub", "public")
+        conn.execute("UPDATE attempts SET started_at=1e12 WHERE task_id='new'")
+    finally:
+        conn.close()
+
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=1" in out and "unlabelled=1" in out
+
+
+def test_build_does_not_label_a_legacy_orchestrated_attempt_from_the_clock(seeded, capsys):
+    conn = db.connect(paths.db_path())
+    conn.execute("INSERT INTO task_events VALUES('t-pub-0', 2, 2, 'attempt_started', ?)", ('{"attempt":1}',))
+    conn.close()
+
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=5" in out and "unlabelled=1" in out
+
+
+def test_build_uses_one_classification_snapshot(seeded, capsys, monkeypatch):
+    reader = dataset._repo_class
+    updated = False
+
+    def read_and_tighten(conn, task_id, attempt_id, policy):
+        nonlocal updated
+        result = reader(conn, task_id, attempt_id, policy)
+        if task_id == "t-pub-0" and not updated:
+            writer = db.connect(paths.db_path())
+            try:
+                record_repo_class(writer, "repo-pub", RepoClass.PROPRIETARY)
+                updated = True
+            finally:
+                writer.close()
+        return result
+
+    monkeypatch.setattr(dataset, "_repo_class", read_and_tighten)
+    code, out, _ = build(capsys)
+    assert code == 0 and updated and "exported=6" in out
+    code, out, _ = build(capsys)
+    assert code == 0 and "exported=0" in out
 
 
 def test_show_prints_counts_and_filters(seeded, capsys):

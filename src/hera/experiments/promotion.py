@@ -178,11 +178,13 @@ def rollback_due(live_new, live_previous, thresholds: Thresholds = DEFAULTS) -> 
     """True when the incumbent's ``live`` pass rate over its first ``rollback_window`` live tasks is
     below the previous incumbent's last ``rollback_window`` live tasks by more than
     ``rollback_margin``. Both arguments are verdicts (or ``(task_id, verdict)`` pairs) in the order
-    they were recorded. Fewer than a full window on either side is not enough evidence: False."""
+    they were recorded. Both windows must be full and free of open disputes."""
     w = thresholds.rollback_window
     new = [v[1] if isinstance(v, tuple) else v for v in live_new]
     prev = [v[1] if isinstance(v, tuple) else v for v in live_previous]
     if len(new) < w or len(prev) < w:
+        return False
+    if DISPUTED in new[:w] or DISPUTED in prev[-w:]:
         return False
     return _rate(prev[-w:]) - _rate(new[:w]) > _exact(thresholds.rollback_margin)
 
@@ -192,9 +194,10 @@ def rollback_result(live_new, live_previous, thresholds: Thresholds = DEFAULTS) 
     w = thresholds.rollback_window
     new = [v[1] if isinstance(v, tuple) else v for v in live_new]
     prev = [v[1] if isinstance(v, tuple) else v for v in live_previous]
+    open_disputes = new[:w].count(DISPUTED) + prev[-w:].count(DISPUTED)
     out = {"action": "rollback", "rollback_due": rollback_due(new, prev, thresholds),
-           "live_new": len(new), "live_previous": len(prev)}
-    if len(new) >= w and len(prev) >= w:
+           "live_new": len(new), "live_previous": len(prev), "open_disputes": open_disputes}
+    if len(new) >= w and len(prev) >= w and not open_disputes:
         out["new_rate"] = float(_rate(new[:w]))
         out["previous_rate"] = float(_rate(prev[-w:]))
     return out

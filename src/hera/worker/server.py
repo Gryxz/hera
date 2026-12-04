@@ -141,6 +141,11 @@ class WorkerConfig:
     models_lock: str = ""
     serve_timeout_s: float = SV.DEFAULT_FORWARD_TIMEOUT_S
     serve_max_tokens: int = SV.DEFAULT_MAX_TOKENS
+    train_enabled: bool = False
+    train_backends: tuple = ()
+    train_gpu: str = ""
+    models_root: str = ""
+    control_dir: str = ""
 
     def __post_init__(self) -> None:
         P.WORKER_ID.check(self.worker_id, "worker_id")
@@ -181,6 +186,20 @@ class WorkerConfig:
                 raise ValueError(f"{name} must be a path")
         if type(self.allow_unsandboxed) is not bool:
             raise ValueError("allow_unsandboxed must be a boolean")
+        if type(self.train_enabled) is not bool:
+            raise ValueError("train_enabled must be a boolean")
+        if not isinstance(self.train_backends, (tuple, list)) or any(
+                backend not in ("mlx", "torch", "fake") for backend in self.train_backends):
+            raise ValueError("train_backends must contain only mlx, torch or fake")
+        if not isinstance(self.train_gpu, str) or (self.train_gpu and self.train_gpu not in sandbox.GPU_MODES):
+            raise ValueError("train_gpu is not supported by this worker")
+        if not isinstance(self.models_root, str) or not isinstance(self.control_dir, str):
+            raise ValueError("models_root and control_dir must be paths or empty")
+        if self.train_enabled:
+            if self.mode != "jobs" or not self.train_backends or not self.models_root or not self.control_dir:
+                raise ValueError("training requires jobs mode, backends, models_root and control_dir")
+        elif self.train_backends or self.train_gpu or self.models_root or self.control_dir:
+            raise ValueError("train settings require train_enabled")
         if self.mode not in ("jobs", "serve", "mirror"):
             raise ValueError('mode must be "jobs", "serve" or "mirror" (one per worker in v1)')
         if self.mode == "serve":
@@ -343,12 +362,24 @@ class WorkerService:
 
     def __init__(self, *, worker_id: str, store: LocalArtifactStore, runtime: LocalWorkerRuntime,
                  slot: LeaseSlot, max_wall_s: int, max_blob_bytes: int,
-                 probe: Callable[[], P.ProbeReply], mode: str = "jobs") -> None:
+                 probe: Callable[[], P.ProbeReply], mode: str = "jobs",
+                 train_enabled: bool = False, train_backends: tuple = (), train_gpu: str = "",
+                 models_root: str = "", control_dir: str = "",
+                 eligible: Callable[[], bool] = lambda: True) -> None:
         if runtime.lease is not slot:
             raise ValueError("the runtime must run under the service's lease slot")
         if mode not in ("jobs", "serve", "mirror"):
             raise ValueError('mode must be "jobs", "serve" or "mirror"')
         self.mode = mode
+        self.train_enabled = train_enabled
+        self.train_backends = train_backends
+        self.train_gpu = train_gpu
+        self.models_root = models_root
+        self.control_dir = control_dir
+        self.eligible = eligible
+        if control_dir:
+            os.makedirs(control_dir, exist_ok=True)
+            self.set_control("")
         self.worker_id = worker_id
         self.store = store
         self.runtime = runtime
@@ -365,6 +396,22 @@ class WorkerService:
         for entry in os.scandir(self.store.tmp_dir):
             if entry.name.endswith(".part") and _is_hex64(entry.name[:-5]):
                 self._committed(entry.name[:-5])          # truncate to whole slices (restart)
+
+    def set_control(self, state: str) -> None:
+        if state not in ("", "yield", "throttle"):
+            raise ValueError("unknown control state")
+        if not self.control_dir:
+            raise ValueError("control_dir is not configured")
+        for name in ("yield", "throttle"):
+            path = os.path.join(self.control_dir, name)
+            if name == state:
+                with open(path, "a"):
+                    pass
+            else:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
 
     # -- entry point ------------------------------------------------------------------------------
     def handle(self, body: bytes) -> tuple[int, bytes]:
@@ -409,6 +456,36 @@ class WorkerService:
         """(argv, tree, limits) for an acceptable command job spec, else a refusal reason."""
         try:
             spec = parse_job_spec(self.store.get(spec_hash))
+            if spec.workload == "train":
+                if not self.train_enabled or spec.params["backend"] not in self.train_backends or spec.requires:
+                    return "unsupported"
+                wall = spec.limits["wall_s"]
+                if type(wall) is not int or wall > self.max_wall_s:
+                    return "unsupported"
+                if spec.params["entry"] == "train" and not self.eligible():
+                    return "busy"
+                model_dir = None
+                if not (spec.params["entry"] == "tokenize" and spec.params["backend"] == "fake"):
+                    model_hash = spec.model_ref[7:]
+                    model_dir = os.path.join(self.models_root, model_hash)
+                    if not os.path.isdir(model_dir):
+                        if not self.store.has(model_hash):
+                            return "unsupported"
+                        self.store.materialize(model_hash, model_dir + ".tmp")
+                        os.rename(model_dir + ".tmp", model_dir)
+                argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", spec.params["entry"],
+                        "--backend", spec.params["backend"]]
+                if model_dir:
+                    argv += ["--model-dir", model_dir]
+                argv += ["--control-dir", self.control_dir]
+                limits_obj = sandbox.Limits(wall_s=wall, cpu_s=min(wall * (os.cpu_count() or 1), 2**31 - 1),
+                                            memory_mb=None, max_procs=512, max_output_bytes=2_000_000,
+                                            max_file_mb=4096)
+                read_only = [os.path.dirname(os.path.realpath(sandbox.__file__)), self.control_dir]
+                if model_dir:
+                    read_only.append(model_dir)
+                gpu = None if spec.params["backend"] == "fake" else self.train_gpu or None
+                return argv, spec.inputs[0], None, limits_obj, read_only, gpu
             if spec.workload != "command" or spec.params["env"] or spec.requires:
                 return "unsupported"
             limits = dict(spec.limits)
@@ -423,7 +500,7 @@ class WorkerService:
         except (ArtifactNotFound, ArtifactCorrupt, InferenceRefused, OSError, ValueError,
                 TypeError, IndexError, KeyError, RecursionError):
             return "unsupported"                         # never a dropped connection (W4.4b review)
-        return argv, spec.inputs[0], limits
+        return argv, spec.inputs[0], limits, None, (), None
 
     def _on_offer(self, msg: P.OfferRequest, _data: bytes):
         def reply(status: str, reason: str = "none") -> P.OfferReply:
@@ -449,14 +526,15 @@ class WorkerService:
                 return reply("busy"), b""                # the previous run has not returned
             plan = self._plan(msg.job_spec_hash)
             if isinstance(plan, str):
+                if plan == "busy":
+                    return reply("busy"), b""
                 return reply("refused", plan), b""
             step = self.slot.apply(WEv.OFFER, **offer)
             if step.reply == "accepted":
                 if "start_job" in step.actions:
-                    argv, tree, limits = plan
                     self._outcome = None
                     self._job_token = token
-                    self._job = threading.Thread(target=self._run_job, args=(token, argv, tree, limits),
+                    self._job = threading.Thread(target=self._run_job, args=(token, *plan),
                                                  name="hera-worker-job", daemon=True)
                     self._job.start()
                 return reply("accepted"), b""
@@ -464,10 +542,14 @@ class WorkerService:
                 return reply("busy"), b""
             return reply("refused", "stale_epoch"), b""
 
-    def _run_job(self, token, argv, tree, limits) -> None:
+    def _run_job(self, token, argv, tree, limits, limits_obj=None, read_only=(), gpu=None) -> None:
         assert self.mode == "jobs", "only a jobs worker runs a job"
         try:
-            result = self.runtime.run(argv, cwd_artifact=tree, limits=limits)
+            if limits_obj is None:
+                result = self.runtime.run(argv, cwd_artifact=tree, limits=limits)
+            else:
+                result = self.runtime.run(argv, cwd_artifact=tree, limits=limits, limits_obj=limits_obj,
+                                          read_only=read_only, gpu=gpu)
         except Exception:                                # never leave the slot RUNNING
             self.slot.finish(token, ok=False)
             result = {"status": "failed", "reason": "internal"}
@@ -478,6 +560,13 @@ class WorkerService:
                                      "tree": result["output_manifest_hash"], "truncated": result["truncated"]},
                                     sort_keys=True, separators=(",", ":")).encode("ascii")
                 result = dict(result, record_hash=self.store.put(record), record_size=len(record))
+                if limits_obj is not None:
+                    paths = ("out/delta.hdt", "out/receipt.json", "out/preflight.json",
+                             "out/eval-report.json", "out/tokens.tok")
+                    by_path = {entry["path"]: entry for entry in result["outputs"]}
+                    result["workload"] = "train"
+                    result["extra_outputs"] = [{"hash": by_path[p]["hash"], "size": by_path[p]["size"]}
+                                               for p in paths if p in by_path]
             except (OSError, ValueError, TypeError):
                 result = dict(result, status="failed", reason="internal")
         with self._lock:
@@ -521,9 +610,11 @@ class WorkerService:
             return P.ResultReply(job_id=msg.job_id, epoch=epoch, status="fenced", exit_code=0), b""
         entries, seen = [], set()
         for h in (out["record_hash"], out["stdout_hash"], out["stderr_hash"]):
-            if h not in seen:
+            if out.get("workload") == "train" or h not in seen:
                 seen.add(h)
                 entries.append(P.OutputEntry(hash=h, size=self._size(h)))
+        if out.get("workload") == "train":
+            entries.extend(P.OutputEntry(**item) for item in out["extra_outputs"])
         code = out["exit_code"] if type(out["exit_code"]) is int else -1
         return P.ResultReply(job_id=msg.job_id, epoch=epoch, status="ok", exit_code=code,
                              output_manifest_hash=out["output_manifest_hash"], outputs=tuple(entries)), b""
@@ -1099,7 +1190,9 @@ class WorkerServer:
         self.forwarder = forwarder
         self.service = WorkerService(worker_id=cfg.worker_id, store=store, runtime=runtime, slot=slot,
                                      max_wall_s=cfg.max_wall_s, max_blob_bytes=cfg.max_blob_bytes,
-                                     probe=probe, mode=cfg.mode)
+                                     probe=probe, mode=cfg.mode, train_enabled=cfg.train_enabled,
+                                     train_backends=cfg.train_backends, train_gpu=cfg.train_gpu,
+                                     models_root=cfg.models_root, control_dir=cfg.control_dir)
         if cfg.pairing_file:
             pairing = _Pairing(cfg, pair_clock or time.time, self.service.lease_held)
         self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, pin,

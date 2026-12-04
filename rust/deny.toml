@@ -1,0 +1,85 @@
+# `cargo deny check` policy for the HERA workspace (DR-RUST-2 sections 4.7 and 6 item 10).
+
+[graph]
+# Check every platform members build on, with every feature (including `test-seams`).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# Every advisory is an error, including unmaintained and yanked crates.
+yanked = "deny"
+unmaintained = "all"
+
+[licenses]
+# Licences used by the allowed crates and their dependencies. Anything else needs a review.
+allow = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+# Workspace crates are `publish = false` and carry no licence field.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# Never allowed, whatever depends on them (section 4.7): C TLS stacks, async runtimes, HTTP
+# clients with their own redirect, proxy and resolver rules, and `anyhow`.
+deny = [
+    { crate = "openssl", reason = "C TLS in the key-holding process" },
+    { crate = "openssl-sys", reason = "C TLS in the key-holding process" },
+    { crate = "native-tls", reason = "system TLS library that differs per member" },
+    { crate = "aws-lc-rs", reason = "rustls uses ring here; aws-lc needs more tooling" },
+    { crate = "aws-lc-sys", reason = "rustls uses ring here; aws-lc needs more tooling" },
+    { crate = "tokio", reason = "no async runtime: one exchange at a time, blocking code" },
+    { crate = "async-std", reason = "no async runtime: one exchange at a time, blocking code" },
+    { crate = "reqwest", reason = "HERA's redirect, proxy and resolver rules must be the only ones" },
+    { crate = "hyper", reason = "HERA's redirect, proxy and resolver rules must be the only ones" },
+    { crate = "ureq", reason = "HERA's redirect, proxy and resolver rules must be the only ones" },
+    { crate = "anyhow", reason = "one thiserror enum per library crate (section 6 item 5)" },
+]
+
+# The complete set of crates the build may contain. Section 4.7 names the direct dependencies;
+# the rest are what those pull in on the targets above. A crate missing here fails the check:
+# adding one needs an owner decision for a direct dependency, and a review for a transitive one.
+allow = [
+    # Workspace crates.
+    "hera-ipc", "hera-netcheck", "hera-http1", "hera-gateway", "hera-gpu", "hera-nvml-stub",
+    "hera-tensor",
+
+    # Direct dependencies allowed by section 4.7. `rustls-pemfile` stays allowed as the design
+    # says, but the advisories check refuses it (RUSTSEC-2025-0134); use `rustls-pki-types`.
+    "rustls", "rustls-pki-types", "rustls-pemfile", "rustls-native-certs", "httparse", "serde",
+    "serde_json", "sha2", "thiserror", "proptest", "libloading",
+
+    # Pulled in by rustls (with ring) and rustls-native-certs.
+    "ring", "rustls-webpki", "untrusted", "subtle", "zeroize", "once_cell", "cc", "shlex",
+    "find-msvc-tools", "getrandom", "libc", "cfg-if", "wasi", "r-efi", "openssl-probe",
+    "security-framework", "security-framework-sys", "core-foundation", "core-foundation-sys",
+    "bitflags", "schannel", "windows-sys", "windows-targets", "windows-link",
+    "windows_aarch64_gnullvm", "windows_aarch64_msvc", "windows_i686_gnu", "windows_i686_gnullvm",
+    "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm", "windows_x86_64_msvc",
+
+    # Pulled in by serde, serde_json and thiserror.
+    "serde_core", "serde_derive", "thiserror-impl", "proc-macro2", "quote", "syn",
+    "unicode-ident", "itoa", "memchr", "zmij",
+
+    # Pulled in by sha2.
+    "digest", "block-buffer", "crypto-common", "hybrid-array", "typenum", "const-oid",
+    "cpufeatures",
+
+    # Pulled in by proptest (tests only).
+    "bit-set", "bit-vec", "fnv", "num-traits", "autocfg", "quick-error", "rand", "rand_core",
+    "rand_xorshift", "chacha20", "core_detect", "regex-syntax", "rusty-fork", "tempfile",
+    "fastrand", "rustix", "errno", "linux-raw-sys", "unarray", "wait-timeout",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

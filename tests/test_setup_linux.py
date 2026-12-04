@@ -642,7 +642,13 @@ def test_real_check_only_changes_nothing(tmp_path):
     r = subprocess.run([BASH, str(SETUP), "--check-only"], env=env, capture_output=True, text=True, timeout=120,
                        stdin=subprocess.DEVNULL)
     if sys.platform.startswith("linux"):
-        assert r.returncode == 0, r.stdout + r.stderr
+        bwrap = shutil.which("bwrap")
+        blocked = bwrap and subprocess.run([bwrap, "--unshare-all", "--ro-bind", "/", "/", "true"],
+                                           capture_output=True, timeout=10).returncode != 0
+        if blocked:
+            assert r.returncode == 1 and "bubblewrap is installed but cannot start" in r.stdout
+        else:
+            assert r.returncode == 0, r.stdout + r.stderr
     else:
         assert r.returncode == 1 and "This is not Linux" in r.stdout
     assert "Traceback" not in r.stdout + r.stderr

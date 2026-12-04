@@ -1,6 +1,8 @@
 """Local privacy policy: which repository has which class. Missing entry means sensitive."""
 from __future__ import annotations
 import os
+import sqlite3
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +42,40 @@ class Policy:
 
 
 _STRICTNESS = [RepoClass.PUBLIC, RepoClass.PERSONAL, RepoClass.PROPRIETARY, RepoClass.SENSITIVE]
+
+
+def record_repo_class(conn: sqlite3.Connection, repo_id: str, cls: RepoClass) -> None:
+    """Record a class or tighten a known prior class atomically. An invalid prior class stays unusable."""
+    if not repo_id:
+        return
+    weaker = [prior.value for prior in _STRICTNESS[:_STRICTNESS.index(cls)]]
+    placeholders = ", ".join("?" for _ in weaker) or "NULL"
+    conn.execute("INSERT INTO repo_policy(repo_id, class, set_at) VALUES(?, ?, ?) "
+                 "ON CONFLICT(repo_id) DO UPDATE SET class=excluded.class "
+                 f"WHERE repo_policy.class IN ({placeholders})",
+                 (repo_id, cls.value, time.time(), *weaker))
+
+
+def repo_class_for_attempt(conn: sqlite3.Connection, task_id: str, attempt_id: str) -> tuple[str, str] | None:
+    """Read the class of an attempt with evidence that its repository was classified at the start."""
+    row = conn.execute(
+        "SELECT t.repo_id, p.class, e.seq, json_extract(e.detail_json, '$.repo_class'), "
+        "p.set_at <= COALESCE(a.started_at, t.created_at) "
+        "FROM attempts a JOIN tasks t ON t.id=a.task_id JOIN repo_policy p ON p.repo_id=t.repo_id "
+        "LEFT JOIN task_events e ON e.task_id=t.id AND e.kind='attempt_started' "
+        "AND json_extract(e.detail_json, '$.attempt')=a.seq WHERE a.id=? AND t.id=?",
+        (attempt_id, task_id)).fetchone()
+    if row is None or not row[1]:
+        return None
+    repo_id, stored, event_seq, started_class, classified_at_start = row
+    if event_seq is None:
+        # Direct attempt records can predate the orchestrator and its events.
+        return (repo_id, stored) if classified_at_start else None
+    try:
+        strictest = max(RepoClass(stored), RepoClass(started_class), key=_STRICTNESS.index)
+    except ValueError:
+        return None
+    return repo_id, strictest.value
 
 
 def _stat(p: Path) -> os.stat_result | None:
