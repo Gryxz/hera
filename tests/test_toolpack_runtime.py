@@ -568,3 +568,15 @@ def test_the_wrong_kind_is_a_programming_error(rig):
     with pytest.raises(ValueError):
         rig.command(h, {"args": []})
     assert rig.uses() == []
+
+
+@pytest.mark.parametrize(("output", "sandbox_cut"), [(b"hello", True), (b"x" * (16 * 1024 + 1), False)])
+@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-6: command pack omits truncation from the use ledger")
+def test_command_pack_records_both_output_truncation_limits(rig, monkeypatch, output, sandbox_cut):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(tools_mod, "sandbox_run", lambda *args, **kwargs: SimpleNamespace(
+        stdout=output, stderr=b"", returncode=0, truncated=sandbox_cut))
+    result = rig.command(rig.add(cmd_pack()), {})
+    assert b"output" in result.data and b"--- output ---" not in result.data
+    assert result.truncated and rig.uses()[-1]["truncated"] == 1

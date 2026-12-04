@@ -57,8 +57,8 @@ For each area below, look for new bugs.
   later item.
 - Use the same refute-first rule as the original hunt.
 - [x] D1 (19256f7) scanners. Recorded SCANNERS-7 with a strict expected failure.
-- [x] D2 providers. Recorded PROVIDERS-7 for fully cached prompts.
-- [ ] D3 toolpacks
+- [x] D2 (6bb09b0) providers. Recorded PROVIDERS-7 for fully cached prompts.
+- [x] D3 toolpacks. Recorded TOOLPACKS-6 for command result accounting.
 - [ ] D4 artifacts
 - [ ] D5 cli
 - [ ] D6 the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
@@ -67,6 +67,8 @@ For each area below, look for new bugs.
 - [ ] D8 Fix SCANNERS-7 without changing the scanned windows.
 
 - [ ] D9 Fix PROVIDERS-7 in the diagnostic output.
+
+- [ ] D10 Fix TOOLPACKS-6 by carrying the existing truncation indicators into the tool-use record.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
