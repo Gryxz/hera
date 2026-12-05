@@ -21,6 +21,10 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] A2 (670f402) Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
   The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
+- [x] A3 Stabilize the DACP CLI adapter-export fixture after Actions run 47431489503.
+  A Linux repeat failed during job creation with `RecordError`. The fixture now uses the fixed test
+  job ID and seed. It still runs the production scanner and checks the exported checkpoint state hash.
+
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
 - [x] B1 (3a24706) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
   Finished runs now have a repository class available when recording trajectories locally.

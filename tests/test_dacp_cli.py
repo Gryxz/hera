@@ -13,6 +13,7 @@ from hera.artifacts import index, manifest as artifact_manifest
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import checkpoints, records, store as dstore
 from hera.store import db
+from test_dacp_job_create import JOB_ID, SEED, SPOT_KEY
 from test_dacp_round_dispatch import RoundWorld, certs  # noqa: F401
 from test_dhca_dispatch import _write_creds
 from test_dhca_dispatch import FAST, NOW
@@ -66,11 +67,24 @@ def _write_job_inputs(world, tmp_path):
     return cfg, layout
 
 
+def _run_fixture_job_create(cfg, layout):
+    from hera.dacp import cli as dacp_cli
+
+    # Pin the invented job inputs while exercising the actual scanner and CLI.
+    draws = iter((SEED, SPOT_KEY))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dacp_cli.dispatch, "new_job_id", lambda: JOB_ID)
+        patch.setattr(dacp_cli, "secrets", SimpleNamespace(token_hex=lambda _n: next(draws)))
+        return cli.main(["dacp", "job", "create", "--config", str(cfg), "--layout", str(layout),
+                         "--by", "human:test"])
+
+
 def _create_job(cli_world, tmp_path, capsys):
     cfg, layout = _write_job_inputs(cli_world, tmp_path)
-    assert cli.main(["dacp", "job", "create", "--config", str(cfg), "--layout", str(layout),
-                     "--by", "human:test"]) == 0
-    out = capsys.readouterr().out
+    status = _run_fixture_job_create(cfg, layout)
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    out = captured.out
     match = re.search(r"job: ([0-9a-f-]{36})\nmanifest: ([0-9a-f]{64})", out)
     assert match, out
     return match.group(1), match.group(2)
@@ -245,8 +259,7 @@ def test_preflight_emit_layout_then_job_create_round_trip(cli_world, tmp_path, c
     monkeypatch.setattr(localrun, "run_entry", run_entry)
     assert cli.main(["dacp", "preflight", "--config", str(cfg), "--emit-layout", str(layout)]) == 0
     assert capsys.readouterr().out.strip() == "2 layout entries"
-    assert cli.main(["dacp", "job", "create", "--config", str(cfg), "--layout", str(layout),
-                     "--by", "human:test"]) == 0
+    assert _run_fixture_job_create(cfg, layout) == 0
 
 
 def test_emit_layout_refuses_a_non_public_model(cli_world, tmp_path, monkeypatch, capsys):
