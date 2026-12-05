@@ -14,9 +14,13 @@ PUBLIC_SHA = "a82b7dfb32cda67a17c6791c667562cb6adbafbf40983f12286290716c8ffb82"
 HERE = Path(__file__).resolve().parent
 
 
-def public_input():
-    data = (HERE / "public.txt").read_bytes()
-    if hashlib.sha256(data).hexdigest() != PUBLIC_SHA:
+def public_input(trial="recovery"):
+    directory, digest = {
+        "recovery": (HERE, PUBLIC_SHA),
+        "printer": (HERE.parent / "receipt_review", "99627d3ef42144a1cf45f749045808fb5dd1678b936d66e34257474e90ca5a50"),
+    }[trial]
+    data = (directory / "public.txt").read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("public exercise differs from the frozen bytes")
     return data
 
@@ -100,12 +104,51 @@ def codex_reply(data: bytes, record: dict) -> str:
         raise ValueError(reason) from None
 
 
-def collect(reviewer, out):
-    data = public_input()
+def reject(record, reason):
+    record.update(status="rejected", reason=reason)
+    raise ValueError(reason)
+
+
+def claude_result(data, record):
+    if len(data) > 262144 or len(data.splitlines()) > 256:
+        reject(record, "stream size")
+    initialized = False
+    pieces = []
+    final = None
+    for line in data.splitlines():
+        row = json.loads(line, object_pairs_hook=unique_keys)
+        kind = row["type"]
+        if final is not None:
+            reject(record, "event after result")
+        if kind == "system" and row.get("subtype") == "init" and not initialized:
+            if any(row.get(k) != [] for k in ("tools", "mcp_servers")):
+                reject(record, "nonempty tool configuration")
+            initialized = True
+        elif initialized and kind == "assistant":
+            for block in row["message"]["content"]:
+                if block["type"] == "text":
+                    pieces.append(block["text"])
+                elif block["type"] not in ("thinking", "redacted_thinking"):
+                    reject(record, "unverified assistant item")
+        elif initialized and kind == "rate_limit_event":
+            continue
+        elif initialized and kind == "result" and row.get("subtype") == "success":
+            final = row
+        else:
+            reject(record, "unknown Claude event")
+    if not final or final.get("is_error") or final.get("num_turns") != 1:
+        reject(record, "incomplete Claude turn")
+    if not pieces or final["result"] != "".join(pieces):
+        reject(record, "ambiguous answer")
+    return final
+
+
+def collect(reviewer, out, trial="recovery"):
+    data = public_input(trial)
     # A fresh output directory reserves one attempt; retain status even on interrupted import.
     out.mkdir(mode=0o700, parents=False, exist_ok=False)
     status = out / "collection.json"
-    record = {"reviewer": reviewer, "status": "interrupted", "prompt_sha256": PUBLIC_SHA}
+    record = {"reviewer": reviewer, "status": "interrupted", "prompt_sha256": hashlib.sha256(data).hexdigest()}
     status.write_text(json.dumps(record))
     env = {k: os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR","SHELL","LANG") if k in os.environ}
     env.update(PATH="/usr/bin:/bin", DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
@@ -123,7 +166,7 @@ def collect(reviewer, out):
             if not (auth.get("authMethod") == "claude.ai" and auth.get("subscriptionType") == "pro"
                     and auth.get("apiProvider") == "firstParty"):
                 raise ValueError("expected a first-party Claude Pro subscription")
-            cmd += ["-p","--no-session-persistence","--output-format","json"]
+            cmd += ["-p","--no-session-persistence","--verbose","--output-format","stream-json"]
         else:
             # Protect the repo, skill roots and personal project folders from the client itself.
             deny = [HERE.parents[1], *(Path.home()/part for part in (
@@ -146,6 +189,8 @@ def collect(reviewer, out):
             probe = invoke(preview + ["debug","prompt-input",*flags,"public probe"])
             if probe.returncode or not probe.stdout or any(s in probe.stdout for s in
                     (b"/Users/",b"SKILL.md",str(HERE).encode())):
+                record.update(status="blocked_before_submission", reason="preview exclusion check")
+                status.write_text(json.dumps(record))
                 raise ValueError("private context could not be excluded from preview")
             locked = profile(deny + [Path.home()/".codex/config.toml"], "client.sb")
             cmd = locked + ["-a","never","exec","--ignore-user-config","--ignore-rules",
@@ -159,7 +204,7 @@ def collect(reviewer, out):
             if response.returncode:
                 raise ValueError("client failed")
             if reviewer == "claude":
-                result = json.loads(response.stdout)
+                result = claude_result(response.stdout, record)
                 if result.get("is_error") or result.get("num_turns") != 1:
                     raise ValueError("unexpected Claude result")
                 record["estimated_usd"] = result.get("total_cost_usd")
@@ -171,6 +216,10 @@ def collect(reviewer, out):
                 raise ValueError("oversize reply")
             (out / "reply.raw").write_text(reply)
             record["status"] = "collected"
+        except (ValueError, TypeError, KeyError, RecursionError):
+            record.setdefault("reason", "invalid client stream or result")
+            record["status"] = "rejected"
+            raise ValueError(record["reason"]) from None
         finally:
             record["wall_s"] = time.perf_counter() - start
             record["max_child_rss_mib"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1048576
@@ -181,5 +230,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reviewer", choices=["claude","codex"])
     parser.add_argument("new_output_directory", type=Path)
+    parser.add_argument("--trial", choices=["recovery","printer"], default="recovery")
     args = parser.parse_args()
-    collect(args.reviewer, args.new_output_directory)
+    collect(args.reviewer, args.new_output_directory, args.trial)
