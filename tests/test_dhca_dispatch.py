@@ -298,7 +298,7 @@ def test_rerunning_an_accepted_job_returns_its_result_without_sending(one):
     assert len(bridge.requests) == n and results(c.conn) == [(job.job_id, 1, first.record_hash)]
 
 
-@pytest.mark.parametrize("lost", ["request", "reply"])
+@pytest.mark.parametrize("lost", ["request", "reply", "coordinator_crash"])
 def test_post_accept_release_loss_preserves_result_and_bounds_worker_occupancy(certs, tmp_path, monkeypatch, lost):
     """A lost cleanup exchange changes when the worker is reusable, while acceptance is durable."""
     path = tmp_path / "state.sqlite"
@@ -338,17 +338,35 @@ def test_post_accept_release_loss_preserves_result_and_bounds_worker_occupancy(c
     with closing(db.connect(path)) as conn:
         c = Coord(conn, certs, tmp_path, bridge)
         job_a = c.job()
-        out_a = c.dispatcher(clock).run_job(job_a)
-        assert out_a.state == "ACCEPTED" and out_a.epoch == 1
-        assert results(conn) == [(job_a.job_id, 1, out_a.record_hash)]
+        dispatcher = c.dispatcher(clock)
+        if lost == "coordinator_crash":
+            original_verified = dispatcher._verified
+
+            def crash_after_acceptance(run, status):
+                if status == "accepted":
+                    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as peer:
+                        assert lease_row(peer, job_a.job_id) == ("ACCEPTED", 1, "pc-1", 1)
+                    raise Crash()
+                return original_verified(run, status)
+
+            monkeypatch.setattr(dispatcher, "_verified", crash_after_acceptance)
+            with pytest.raises(Crash):
+                dispatcher.run_job(job_a)
+            expiry_ms = svc.slot.lease.deadline_ms
+            assert not any(isinstance(msg, P.ReleaseRequest) for msg in bridge.requests)
+            original_outcome = None
+        else:
+            original_outcome = dispatcher.run_job(job_a)
+        (accepted_result,) = results(conn)
+        assert accepted_result[:2] == (job_a.job_id, 1)
     assert svc.wait_idle(30)
 
-    assert len(dropped) == 1
+    assert len(dropped) == (0 if lost == "coordinator_crash" else 1)
     assert expiry_ms is not None and expiry_ms > worker_clock()
     if lost == "request":
         assert dropped[0] not in bridge.requests
         assert svc.slot.lease.state.value == "DONE"
-    else:
+    elif lost == "reply":
         assert dropped[0] in bridge.requests
         assert bridge.replies[-1] == P.ReleaseReply(job_id=job_a.job_id, epoch=1, released=True)
         assert svc.slot.lease.state.value == "IDLE"
@@ -357,7 +375,10 @@ def test_post_accept_release_loss_preserves_result_and_bounds_worker_occupancy(c
     with closing(db.connect(path)) as reopened:
         fresh = Coord(reopened, certs, tmp_path, bridge)
         dispatch = fresh.dispatcher(clock)
-        assert dispatch.run_job(job_a) == out_a
+        out_a = dispatch.run_job(job_a)
+        assert (out_a.state, out_a.epoch, out_a.record_hash) == ("ACCEPTED", 1, accepted_result[2])
+        if original_outcome is not None:
+            assert out_a == original_outcome
         assert fresh.store.get(out_a.record["stdout"]) == b"hello\n"
         assert results(reopened) == [(job_a.job_id, 1, out_a.record_hash)]
         assert kinds(reopened).count("result_accepted") == 1
@@ -369,7 +390,7 @@ def test_post_accept_release_loss_preserves_result_and_bounds_worker_occupancy(c
         def offer_statuses():
             return [r.status for r in bridge.replies if isinstance(r, P.OfferReply) and r.job_id == job_b.job_id]
 
-        if lost == "request":
+        if lost != "reply":
             worker_clock.t = expiry_ms - 1
             assert dispatch.run_job(job_b).state == "BLOCKED"
             assert offer_statuses() == ["busy"] and executions == [HELLO[-1]]
@@ -379,7 +400,7 @@ def test_post_accept_release_loss_preserves_result_and_bounds_worker_occupancy(c
         out_b = dispatch.run_job(job_b)
         assert out_b.state == "ACCEPTED" and out_b.worker_id == "pc-1"
         assert fresh.store.get(out_b.record["stdout"]) == b"second job\n"
-        if lost == "request":
+        if lost != "reply":
             assert offer_statuses() == ["busy", "accepted"] and worker_clock() == expiry_ms
         else:
             assert offer_statuses() == ["accepted"] and worker_clock() < expiry_ms
