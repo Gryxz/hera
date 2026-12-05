@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import weakref
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -98,11 +99,11 @@ class FakeClock:
         time.sleep(0.003)
 
 
-def service(tmp_path, wid):
+def service(tmp_path, wid, *, clock_ms=None):
     """An in-process worker program (request handler) that claims a sandbox it does not use. The fake
     clock paces itself to its running jobs (`FakeClock.sleep`)."""
     store = LocalArtifactStore(tmp_path / f"{wid}-store")
-    slot = LeaseSlot()
+    slot = LeaseSlot() if clock_ms is None else LeaseSlot(clock_ms)
     rt = LocalWorkerRuntime(store, mechanism="none", allow_unsandboxed=True, lease=slot,
                             workspace_root=tmp_path / f"{wid}-ws")
     def probe():                             # fixed memory, so the ranking is pc-1 before pc-2 (worker_id)
@@ -295,6 +296,98 @@ def test_rerunning_an_accepted_job_returns_its_result_without_sending(one):
     again = c.dispatcher(FakeClock(start=5)).run_job(job)
     assert (again.state, again.record_hash, again.record) == ("ACCEPTED", first.record_hash, first.record)
     assert len(bridge.requests) == n and results(c.conn) == [(job.job_id, 1, first.record_hash)]
+
+
+@pytest.mark.parametrize("lost", ["request", "reply"])
+def test_post_accept_release_loss_preserves_result_and_bounds_worker_occupancy(certs, tmp_path, monkeypatch, lost):
+    """A lost cleanup exchange changes when the worker is reusable, while acceptance is durable."""
+    path = tmp_path / "state.sqlite"
+    clock, worker_clock = FakeClock(), FakeClock()
+    svc = service(tmp_path, "pc-1", clock_ms=worker_clock)
+    bridge = Bridge(svc)
+    executions = []
+    real_run = svc.runtime.run
+
+    def run(argv, **kwargs):
+        executions.append(argv[-1])
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(svc.runtime, "run", run)
+    dropped = []
+    expiry_ms = None
+
+    def drop(msg):
+        if isinstance(msg, P.ReleaseRequest) and msg.job_id == job_a.job_id:
+            assert msg.reason == "accepted"
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as peer:
+                assert lease_row(peer, job_a.job_id) == ("ACCEPTED", 1, "pc-1", 1)
+            dropped.append(msg)
+            raise ConnectionResetError("invented post-accept release loss")
+
+    def before(msg):
+        nonlocal expiry_ms
+        if isinstance(msg, P.ReleaseRequest) and msg.job_id == job_a.job_id:
+            expiry_ms = svc.slot.lease.deadline_ms
+            if lost == "request":
+                drop(msg)
+
+    bridge.before = before
+    if lost == "reply":
+        bridge.after = drop
+
+    with closing(db.connect(path)) as conn:
+        c = Coord(conn, certs, tmp_path, bridge)
+        job_a = c.job()
+        out_a = c.dispatcher(clock).run_job(job_a)
+        assert out_a.state == "ACCEPTED" and out_a.epoch == 1
+        assert results(conn) == [(job_a.job_id, 1, out_a.record_hash)]
+    assert svc.wait_idle(30)
+
+    assert len(dropped) == 1
+    assert expiry_ms is not None and expiry_ms > worker_clock()
+    if lost == "request":
+        assert dropped[0] not in bridge.requests
+        assert svc.slot.lease.state.value == "DONE"
+    else:
+        assert dropped[0] in bridge.requests
+        assert bridge.replies[-1] == P.ReleaseReply(job_id=job_a.job_id, epoch=1, released=True)
+        assert svc.slot.lease.state.value == "IDLE"
+
+    request_count = len(bridge.requests)
+    with closing(db.connect(path)) as reopened:
+        fresh = Coord(reopened, certs, tmp_path, bridge)
+        dispatch = fresh.dispatcher(clock)
+        assert dispatch.run_job(job_a) == out_a
+        assert fresh.store.get(out_a.record["stdout"]) == b"hello\n"
+        assert results(reopened) == [(job_a.job_id, 1, out_a.record_hash)]
+        assert kinds(reopened).count("result_accepted") == 1
+        assert len(bridge.requests) == request_count and executions == [HELLO[-1]]
+
+        argv_b = ["{python}", "-c", "print('second job')"]
+        job_b = dataclasses.replace(fresh.job(argv=argv_b), pin_worker="pc-1")
+
+        def offer_statuses():
+            return [r.status for r in bridge.replies if isinstance(r, P.OfferReply) and r.job_id == job_b.job_id]
+
+        if lost == "request":
+            worker_clock.t = expiry_ms - 1
+            assert dispatch.run_job(job_b).state == "BLOCKED"
+            assert offer_statuses() == ["busy"] and executions == [HELLO[-1]]
+            assert svc.slot.lease.job_id == job_a.job_id
+            worker_clock.t = expiry_ms
+
+        out_b = dispatch.run_job(job_b)
+        assert out_b.state == "ACCEPTED" and out_b.worker_id == "pc-1"
+        assert fresh.store.get(out_b.record["stdout"]) == b"second job\n"
+        if lost == "request":
+            assert offer_statuses() == ["busy", "accepted"] and worker_clock() == expiry_ms
+        else:
+            assert offer_statuses() == ["accepted"] and worker_clock() < expiry_ms
+        assert executions == [HELLO[-1], argv_b[-1]]
+        assert sorted(results(reopened)) == sorted([
+            (job_a.job_id, 1, out_a.record_hash), (job_b.job_id, out_b.epoch, out_b.record_hash),
+        ])
+    assert svc.wait_idle(30)
 
 
 # ================================================================ DONE 2: allowed sets and reported hashes
