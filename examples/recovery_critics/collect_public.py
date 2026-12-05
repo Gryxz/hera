@@ -152,6 +152,12 @@ def claude_result(data, record):
                     pieces.append(block["text"])
                 elif block["type"] not in ("thinking", "redacted_thinking"):
                     reject(record, "unverified assistant item")
+        elif initialized and kind == "system" and row.get("subtype") == "api_retry":
+            for key in ("attempt", "max_retries", "retry_delay_ms", "error_status"):
+                value = row.get(key)
+                if type(value) is int and 0 <= value <= 1_000_000:
+                    record[key] = value
+            reject(record, "upstream retry reported")
         elif initialized and kind == "rate_limit_event":
             continue
         elif initialized and kind == "result" and row.get("subtype") == "success":
@@ -218,7 +224,8 @@ def collect(reviewer, out, trial="recovery"):
                 name.write_text("(version 1)\n(allow default)\n(deny file-read* " + rules + ")")
                 return ["/usr/bin/sandbox-exec","-f",str(name),client]
             flags = ["--enable","skip_host_skill_discovery","--enable","omit_skill_descriptions",
-                     "-c","project_doc_max_bytes=0","-c",'web_search="disabled"']
+                     "-c","project_doc_max_bytes=0","-c",'web_search="disabled"',
+                     "-c","suppress_unstable_features_warning=true"]
             for feat in ("apps","plugins","shell_tool","unified_exec","hooks","multi_agent",
                          "multi_agent_v2","shell_snapshot","incremental_tools"):
                 flags += ["--disable", feat]

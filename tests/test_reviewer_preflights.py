@@ -57,3 +57,16 @@ def test_pre_turn_completed_item_stays_rejected(client):
         client.codex_reply(stream, record)
     assert record["rejected_phase"] == "thread" and record["rejected_event"] == "item.completed"
     assert record["item_kind_tag"] == client.label_tag("synthetic_marker")
+
+
+def test_success_after_api_retry_stays_unscored(client):
+    init = {"type":"system", "subtype":"init", "tools":[], "mcp_servers":[]}
+    retry = {"type":"system", "subtype":"api_retry", "attempt":1, "max_retries":10,
+             "retry_delay_ms":515, "error_status":529, "error":"synthetic payload"}
+    message = {"type":"assistant", "message":{"content":[{"type":"text","text":"{}"}]}}
+    end = {"type":"result", "subtype":"success", "result":"{}", "num_turns":1}
+    record = {}
+    with pytest.raises(ValueError, match="upstream retry reported"):
+        client.claude_result(b"\n".join(json.dumps(r).encode() for r in (init,retry,message,end)), record)
+    assert record == {"status":"rejected", "reason":"upstream retry reported", "attempt":1,
+                      "max_retries":10, "retry_delay_ms":515, "error_status":529}
