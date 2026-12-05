@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import resource
+from uuid import UUID
 import shutil
 import subprocess
 import tempfile
@@ -113,6 +114,7 @@ def claude_result(data, record):
     if len(data) > 262144 or len(data.splitlines()) > 256:
         reject(record, "stream size")
     initialized = False
+    render_seen = False
     pieces = []
     final = None
     for line in data.splitlines():
@@ -120,7 +122,16 @@ def claude_result(data, record):
         kind = row["type"]
         if final is not None:
             reject(record, "event after result")
-        if kind == "system" and row.get("subtype") == "init" and not initialized:
+        if kind == "system" and row.get("subtype") == "ui_invalidate":
+            if (initialized or render_seen or row.get("event") != "ui.render"
+                    or set(row) != {"type", "subtype", "event", "uuid", "session_id"}):
+                reject(record, "unexpected render notice")
+            for key in ("uuid", "session_id"):
+                value = row[key]
+                if not isinstance(value, str) or str(UUID(value)) != value:
+                    reject(record, "invalid notice identifier")
+            render_seen = True
+        elif kind == "system" and row.get("subtype") == "init" and not initialized:
             if any(row.get(k) != [] for k in ("tools", "mcp_servers")):
                 reject(record, "nonempty tool configuration")
             initialized = True
@@ -141,6 +152,21 @@ def claude_result(data, record):
     if not pieces or final["result"] != "".join(pieces):
         reject(record, "ambiguous answer")
     return final
+
+
+def preview_isolated(probe, source_root):
+    if probe.returncode or not probe.stdout or any(marker in probe.stdout for marker in
+            (b"/Users/", b"SKILL.md", str(source_root).encode())):
+        return False
+    try:
+        rows = json.loads(probe.stdout, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(rows, list) and bool(rows)
+            and all(isinstance(row, dict) and row.get("type") == "message"
+                    and "tools" not in row for row in rows)
+            and rows[-1].get("role") == "user"
+            and rows[-1].get("content") == [{"type": "input_text", "text": "public probe"}])
 
 
 def collect(reviewer, out, trial="recovery"):
@@ -180,15 +206,14 @@ def collect(reviewer, out, trial="recovery"):
             flags = ["--enable","skip_host_skill_discovery","--enable","omit_skill_descriptions",
                      "-c","project_doc_max_bytes=0","-c",'web_search="disabled"']
             for feat in ("apps","plugins","shell_tool","unified_exec","hooks","multi_agent",
-                         "multi_agent_v2","shell_snapshot"):
+                         "multi_agent_v2","shell_snapshot","incremental_tools"):
                 flags += ["--disable", feat]
             preview = profile(deny, "preview.sb")
             login = invoke(preview + ["login","status"])
             if b"Logged in using ChatGPT" not in login.stdout + login.stderr:
                 raise ValueError("expected ChatGPT subscription login")
             probe = invoke(preview + ["debug","prompt-input",*flags,"public probe"])
-            if probe.returncode or not probe.stdout or any(s in probe.stdout for s in
-                    (b"/Users/",b"SKILL.md",str(HERE).encode())):
+            if not preview_isolated(probe, HERE):
                 record.update(status="blocked_before_submission", reason="preview exclusion check")
                 status.write_text(json.dumps(record))
                 raise ValueError("private context could not be excluded from preview")
