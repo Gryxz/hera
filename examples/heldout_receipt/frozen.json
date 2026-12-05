@@ -1,0 +1,32 @@
+{
+  "case": "heldout-lost-receipt-after-restart",
+  "accepted": {
+    "completion_id": "completion-731",
+    "generation": 7,
+    "job": "job-linden",
+    "worker": "worker-amber"
+  },
+  "stale_never_accepted": {
+    "completion_id": "completion-504",
+    "generation": 6,
+    "job": "job-linden",
+    "worker": "worker-ochre"
+  },
+  "events": [
+    "submit-accepted-and-drop-reply",
+    "restart-coordinator-from-durable-state",
+    "restore-communication",
+    "retry-original-completion",
+    "submit-never-accepted-stale-completion"
+  ],
+  "invariant": {
+    "retry_confirms_original_acceptance": true,
+    "user_visible_completion_count": 1,
+    "stale_confirmation_count": 0
+  },
+  "synthetic_controls": [
+    "correct-control",
+    "common-mode-suppressed-receipt"
+  ],
+  "production_scoring": "Only score a production defect if a documented completion protocol promises a retry receipt across restart and the normal offline path reaches it. Otherwise show the observed contract boundary separately from the synthetic controls."
+}
