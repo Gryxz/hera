@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Mapping, Protocol, Sequence
 from ..types import Label, RepoClass
 from . import translog
@@ -696,7 +696,8 @@ class Gateway:
                 raise ValueError(f"tool destination {name!r}: a header name is not allowed")
 
     def send(self, destination_name: str, segments: Sequence[Segment], *, purpose: str,
-             task_id: str | None = None, envelope: Envelope | None = None) -> SendResult:
+             task_id: str | None = None, envelope: Envelope | None = None,
+             worker_timeout_cap_s: float | None = None) -> SendResult:
         artefacts: list[dict] = []
         grant_ids: list[str] = []
         joined = b""
@@ -710,6 +711,11 @@ class Gateway:
             payload = self._decide(destination_name, segments, envelope, artefacts, grant_ids,
                                    scanner_record)
             dest = self.destinations[destination_name]
+            if worker_timeout_cap_s is not None:
+                if dest.worker is None or not 0 < worker_timeout_cap_s < math.inf:
+                    raise _Blocked("invalid worker timeout cap")
+                worker = replace(dest.worker, timeout_s=min(dest.worker.timeout_s, worker_timeout_cap_s))
+                dest = replace(dest, worker=worker)
             if dest.worker is not None:
                 # the worker path writes its own row: "blocked" if the address or the pin is
                 # refused, "sent" once the pinned connection is up and before any request byte
