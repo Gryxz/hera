@@ -146,6 +146,17 @@ def claude_result(data, record):
             if any(row.get(k) != [] for k in ("tools", "mcp_servers")):
                 reject(record, "nonempty tool configuration")
             initialized = True
+        elif initialized and kind == "system" and row.get("subtype") == "thinking_tokens":
+            if set(row) != {"type", "subtype", "uuid", "session_id",
+                            "estimated_tokens", "estimated_tokens_delta"}:
+                reject(record, "invalid token estimate notice")
+            for key in ("uuid", "session_id"):
+                value = row[key]
+                if not isinstance(value, str) or str(UUID(value)) != value:
+                    reject(record, "invalid notice identifier")
+            total, delta = row["estimated_tokens"], row["estimated_tokens_delta"]
+            if type(total) is not int or type(delta) is not int or not 0 <= delta <= total <= 1_000_000:
+                reject(record, "invalid token estimates")
         elif initialized and kind == "assistant":
             for block in row["message"]["content"]:
                 if block["type"] == "text":

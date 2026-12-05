@@ -70,3 +70,24 @@ def test_success_after_api_retry_stays_unscored(client):
         client.claude_result(b"\n".join(json.dumps(r).encode() for r in (init,retry,message,end)), record)
     assert record == {"status":"rejected", "reason":"upstream retry reported", "attempt":1,
                       "max_retries":10, "retry_delay_ms":515, "error_status":529}
+
+
+def test_local_thinking_count_notice_has_no_payload_or_authority(client):
+    init = dict(type="system", subtype="init", tools=[], mcp_servers=[])
+    notice = dict(type="system", subtype="thinking_tokens", uuid=str(UUID(int=3)),
+                  session_id=str(UUID(int=4)), estimated_tokens=800, estimated_tokens_delta=800)
+    answer = dict(type="assistant", message={"content":[{"type":"text","text":"{}"}]})
+    end = dict(type="result", subtype="success", result="{}", num_turns=1)
+
+    def parse(*rows):
+        return client.claude_result(b"\n".join(json.dumps(row).encode() for row in rows), {})
+
+    assert parse(init, notice, answer, end)["result"] == "{}"
+    for changes in ({"text":"untrusted"}, {"estimated_tokens":True}, {"estimated_tokens_delta":801},
+                    {"estimated_tokens_delta":-1}, {"uuid":"bad"}, {"estimated_tokens":1000001}):
+        with pytest.raises(ValueError):
+            parse(init, notice | changes, answer, end)
+    for rows in ((notice, init, answer, end), (init, notice, end),
+                 (init, notice, answer, end, notice), (init | {"tools":["Read"]}, notice, answer, end)):
+        with pytest.raises(ValueError):
+            parse(*rows)
