@@ -1,0 +1,9 @@
+# Recovery search follow-up, protocol 1
+
+Freeze the following rule before running it. This is a retrospective baseline on the eight published v1 candidates. The v1 answers and candidate code were already known. The search receives only a callable for observations; scheduling uses the public lifecycle and cannot use candidate identity, answers or hidden state.
+
+Budget per candidate: 16 event transitions in the candidate and 16 in the reference. Original search: two frozen eight-event traces. New search: full replay from the initial state for each selected prefix plus probe. Charge the entire prefix on every replay, even when shared. Inspect only the final ledger and acknowledgement in both arms. Run all eight candidates to budget, including after finding a defect. No free oracle calls, updates to the priority order, trace minimization, or budget sharing. Generation of the schedules requires no state-machine calls.
+
+Construct public lifecycle prefixes for the initial state (empty), staged submission (a), and durable submission (a,write). In this order probe staging with ack_a and restart/write; probe the durable prefix with restart, ack_b and resubmission a/write; finally probe write at the initial state. Admit a path only if it fits the remaining budget and the eight-event horizon. The priority covers acknowledgement, volatile state, checkpoint survival, ownership of a receipt, and retry idempotence. This schedule spends little on lease reassignment. Report both added AND lost candidate IDs against the original search. The retained trace is the first observed witness. Do not call either implementation outside the charged runner to choose a witness.
+
+Versioned outputs here are independent of the v1 report. Run both deterministic arms once for discovery; timing is descriptive only. Test the transition accounting separately with instrumented callables.
