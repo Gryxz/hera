@@ -90,6 +90,10 @@ def codex_reply(data: bytes, record: dict) -> str:
                                        ("input_tokens", "cached_input_tokens", "output_tokens")
                                        if type(usage.get(key)) is int and 0 <= usage[key] <= 2**53}
             else:
+                record["rejected_phase"] = phase
+                record["rejected_event"] = event
+                if event.startswith("item.") and isinstance(row.get("item"), dict):
+                    record["item_kind_tag"] = label_tag(row["item"].get("type"))
                 raise ValueError("unexpected event order")
         if phase != "done":
             raise ValueError("incomplete turn")
@@ -103,6 +107,13 @@ def codex_reply(data: bytes, record: dict) -> str:
         reason = str(exc) if str(exc) in labels else "invalid event encoding"
         record.update(status="rejected", reason=reason)
         raise ValueError(reason) from None
+
+
+def label_tag(label):
+    """A fixed-size diagnostic for comparing event labels across synthetic reproductions."""
+    if not isinstance(label, str) or not 0 < len(label) <= 64 or not label.isascii():
+        return "unclassified"
+    return hashlib.sha256(label.encode("ascii")).hexdigest()[:16]
 
 
 def reject(record, reason):
@@ -146,6 +157,9 @@ def claude_result(data, record):
         elif initialized and kind == "result" and row.get("subtype") == "success":
             final = row
         else:
+            record["rejected_phase"] = "after_init" if initialized else "before_init"
+            record["event_tag"] = label_tag(kind)
+            record["subtype_tag"] = label_tag(row.get("subtype"))
             reject(record, "unknown Claude event")
     if not final or final.get("is_error") or final.get("num_turns") != 1:
         reject(record, "incomplete Claude turn")

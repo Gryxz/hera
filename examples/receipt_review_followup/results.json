@@ -1,0 +1,35 @@
+{
+  "local": {
+    "hits": {
+      "J": {
+        "events": [
+          "stage",
+          "print",
+          "lose",
+          "retry",
+          "poll"
+        ],
+        "step": 5,
+        "invariant": "receipt",
+        "observed": false,
+        "expected": true
+      }
+    },
+    "unconfirmed": [],
+    "false_alarms": [],
+    "abstained": [
+      "K",
+      "L",
+      "M"
+    ],
+    "candidate_transitions": 20,
+    "reference_transitions": 20,
+    "unused_per_machine": 12
+  },
+  "claude": {
+    "status": "missing"
+  },
+  "codex": {
+    "status": "missing"
+  }
+}

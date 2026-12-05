@@ -39,3 +39,21 @@ def test_codex_preview_rejects_tools_paths_and_skill_markers(client):
                    *(message | {"content":[{"text":s}]} for s in ["SKILL.md","/Users/example","/synthetic/project"])]:
         assert not check([prefix,message])
     assert not check([])
+
+
+def test_unknown_event_diagnostic_contains_no_payload(client):
+    record = {}
+    with pytest.raises(ValueError):
+        client.claude_result(b'{"type":"system","subtype":"synthetic_marker","text":"private data"}', record)
+    assert record["rejected_phase"] == "before_init"
+    assert record["subtype_tag"] == client.label_tag("synthetic_marker")
+    assert "synthetic_marker" not in str(record) and "private data" not in str(record)
+
+
+def test_pre_turn_completed_item_stays_rejected(client):
+    record = {}
+    stream = b'{"type":"thread.started"}\n{"type":"item.completed","item":{"type":"synthetic_marker"}}'
+    with pytest.raises(ValueError):
+        client.codex_reply(stream, record)
+    assert record["rejected_phase"] == "thread" and record["rejected_event"] == "item.completed"
+    assert record["item_kind_tag"] == client.label_tag("synthetic_marker")
