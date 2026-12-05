@@ -21,9 +21,10 @@ Lines starting with `HW` need real hardware or the owner. The loop skips them un
 - [x] A2 (670f402) Rechecked the other failures named in the handover. Validation and the GPU spy fix passed on Linux.
   The real Bubblewrap GPU check skipped, and SANDBOX-3 remained an expected failure under a non-root user.
 
-- [x] A3 Stabilize the DACP CLI adapter-export fixture after Actions run 47431489503.
+- [x] A3 (dc34598) Stabilize the DACP CLI adapter-export fixture after Actions run 47431489503.
   A Linux repeat failed during job creation with `RecordError`. The fixture now uses the fixed test
   job ID and seed. It still runs the production scanner and checks the exported checkpoint state hash.
+  The export test passed 180 consecutive Linux runs with the fixed fixture.
 
 ## B. Owner-approved bug recipes (see CODEX-FIX-RECIPES.md)
 - [x] B1 (3a24706) DATASET-1: use the stricter of the run-time and current class, and write `repo_policy` at run time.
@@ -83,6 +84,8 @@ For each area below, look for new bugs.
 - [x] D14 (ac9173f) UI-1. The DACP overview and detail use the same pinned head.
 
 - [x] T35 preparation. Read-only qualification report and fixture tests. Live calibration remains under HW4.
+
+- [x] T35 calibration manifest check. Offline validation refuses enforced jobs and verifies the ten-round configuration.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

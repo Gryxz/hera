@@ -8,6 +8,16 @@ The first live job requires an approved device and a working sandbox. Complete t
 2. Use an owner-approved public base and dataset. Import the model locally on each participating device and confirm the model tree hash. Start the training worker and its yield monitor under the same account.
 3. Confirm that pairing and sandboxed preflight pass for each worker. Record timings and the idle baseline before selecting the device for the first run.
 
+## Check a calibration manifest offline
+
+Run this against a created job before the live-device session.
+
+```sh
+.venv/bin/python scripts/dacp_live.py calibrate JOB --check-only
+```
+
+The command checks the stored manifest belongs to the job, has `enforce = false`, and allows at least ten rounds. It prints the verified manifest hash for the live log. It reads the state store without starting a round or contacting a worker. A passing result confirms the manifest is ready for the live calibration step.
+
 ## Qualification report
 
 The report reads existing HERA job records. Use the environment that owns the job's state store.

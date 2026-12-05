@@ -1,4 +1,4 @@
-"""Read-only qualification report for a DACP hardware run."""
+"""Read-only preparation and qualification for DACP hardware runs."""
 from __future__ import annotations
 
 import argparse
@@ -8,11 +8,12 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from hera.artifacts.store import ArtifactCorrupt, ArtifactNotFound
-from hera.dacp import coordinator
+from hera.artifacts.store import ArtifactCorrupt, ArtifactNotFound, LocalArtifactStore
+from hera.dacp import coordinator, records
 from hera.ui.readonly import SchemaMismatch, open_readonly
 
 MAX_EVIDENCE_BYTES = 16 * 1024
+CALIBRATION_ROUNDS = 10
 OPERATOR_CHECKS = (
     ("M4", "churn_passed", "churn recorded against the lease and recovery criteria"),
     ("M5", "delivery_checks_passed", "delivery validation results recorded"),
@@ -125,18 +126,41 @@ def _report(job: str, evidence_path: Path | None) -> int:
     return 1 if "FAIL" in outcomes else 3 if "NOT RUN" in outcomes else 0
 
 
+def _check_calibration(job: str) -> int:
+    with closing(open_readonly()) as conn:
+        row = conn.execute("SELECT manifest_hash FROM dacp_jobs WHERE job_id=?", (job,)).fetchone()
+    if row is None:
+        raise ValueError("unknown DACP job")
+    manifest_hash = row[0]
+    manifest = records.decode(LocalArtifactStore().get(manifest_hash), kind="dacp/job")
+    if manifest.job_id != job:
+        raise ValueError("stored manifest does not match the job")
+    if manifest.enforce or manifest.rounds_max < CALIBRATION_ROUNDS:
+        reason = ("requires enforce=false" if manifest.enforce
+                  else f"requires at least {CALIBRATION_ROUNDS} rounds")
+        print(f"calibration refused: {reason}", file=sys.stderr)
+        return 2
+    print(f"Calibration manifest ready | job {job} | manifest {manifest_hash} | {CALIBRATION_ROUNDS} rounds")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     report = commands.add_parser("report", help="summarize recorded M2–M10 evidence")
     report.add_argument("job")
     report.add_argument("--evidence", type=Path)
+    calibration = commands.add_parser("calibrate", help="validate a calibration manifest offline")
+    calibration.add_argument("job")
+    calibration.add_argument("--check-only", required=True, action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "calibrate":
+            return _check_calibration(args.job)
         return _report(args.job, args.evidence)
     except (ValueError, RecursionError, OSError, sqlite3.Error, SchemaMismatch,
             ArtifactNotFound, ArtifactCorrupt) as failure:
-        print(f"report unavailable ({type(failure).__name__})", file=sys.stderr)
+        print(f"{args.command} unavailable ({type(failure).__name__})", file=sys.stderr)
         return 2
 
 

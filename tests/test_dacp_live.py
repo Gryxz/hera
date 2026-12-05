@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from test_dacp_cli import certs, cli_world  # noqa: F401
 from test_ui_dacp import job  # noqa: F401
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dacp_live.py"
@@ -52,3 +53,25 @@ def test_report_reads_a_real_job_and_marks_incomplete_evidence(job, capsys):
 def test_positive_train_time_without_verification_timing_does_not_pass():
     result = live.qualify({"train_wall_ms": 1000}, None, {})
     assert result["M8"][0] == "NOT RUN"
+
+
+@pytest.mark.parametrize(("enforce", "rounds_max", "code", "message"), [
+    (True, 10, 2, "requires enforce=false"),
+    (False, 9, 2, "requires at least 10 rounds"),
+    (False, 10, 0, "Calibration manifest ready"),
+])
+def test_calibration_check_reads_the_manifest_without_starting_a_job(
+        cli_world, tmp_path, capsys, enforce, rounds_max, code, message):
+    from test_dacp_cli import _run_fixture_job_create, _write_job_inputs
+
+    config, layout = _write_job_inputs(cli_world, tmp_path)
+    config.write_text(config.read_text().replace("enforce = true", f"enforce = {str(enforce).lower()}")
+                      .replace("rounds_max = 4", f"rounds_max = {rounds_max}"))
+    assert _run_fixture_job_create(config, layout) == 0
+    (job_id,) = cli_world.conn.execute("SELECT job_id FROM dacp_jobs").fetchone()
+    capsys.readouterr()
+    assert live.main(["calibrate", job_id, "--check-only"]) == code
+    captured = capsys.readouterr()
+    assert message in (captured.out if code == 0 else captured.err)
+    assert cli_world.conn.execute("SELECT status FROM dacp_jobs").fetchone()[0] == "created"
+    assert cli_world.conn.execute("SELECT COUNT(*) FROM dacp_rounds").fetchone()[0] == 0
