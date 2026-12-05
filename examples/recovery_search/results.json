@@ -1,0 +1,234 @@
+{
+  "arms": {
+    "original": {
+      "cases": {
+        "A": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "B": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "C": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "D": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": {
+            "events": [
+              "restart",
+              "b",
+              "write",
+              "b",
+              "b",
+              "b",
+              "b",
+              "a"
+            ],
+            "observed": [
+              [
+                "b"
+              ],
+              null
+            ],
+            "expected": [
+              [],
+              null
+            ]
+          }
+        },
+        "E": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "F": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "G": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "H": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        }
+      },
+      "found": [
+        "D"
+      ],
+      "wall_ns": 30584
+    },
+    "lifecycle": {
+      "cases": {
+        "A": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "B": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "write",
+              "a",
+              "write"
+            ],
+            "observed": [
+              [
+                "a",
+                "a"
+              ],
+              null
+            ],
+            "expected": [
+              [
+                "a"
+              ],
+              null
+            ]
+          }
+        },
+        "C": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "restart",
+              "write"
+            ],
+            "observed": [
+              [
+                "a"
+              ],
+              null
+            ],
+            "expected": [
+              [],
+              null
+            ]
+          }
+        },
+        "D": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "E": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "F": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "ack_a"
+            ],
+            "observed": [
+              [],
+              true
+            ],
+            "expected": [
+              [],
+              false
+            ]
+          }
+        },
+        "G": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "write",
+              "restart"
+            ],
+            "observed": [
+              [],
+              null
+            ],
+            "expected": [
+              [
+                "a"
+              ],
+              null
+            ]
+          }
+        },
+        "H": {
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "write",
+              "ack_b"
+            ],
+            "observed": [
+              [
+                "a"
+              ],
+              true
+            ],
+            "expected": [
+              [
+                "a"
+              ],
+              false
+            ]
+          }
+        }
+      },
+      "found": [
+        "B",
+        "C",
+        "F",
+        "G",
+        "H"
+      ],
+      "wall_ns": 32958
+    }
+  },
+  "added": [
+    "B",
+    "C",
+    "F",
+    "G",
+    "H"
+  ],
+  "lost": [
+    "D"
+  ]
+}
