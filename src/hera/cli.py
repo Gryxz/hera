@@ -242,9 +242,11 @@ def main(argv: list[str] | None = None) -> int:
     setup_wizard.add_parser(sub)
     from .dacp import cli as dacp_cli
     dacp_cli.add_parser(sub)
+    from .experiments import recovery_replay
+    recovery_replay.add_parser(sub)
     a = ap.parse_args(argv)
     early = {"doctor": _doctor, "dacp": dacp_cli.run, "setup": setup_wizard.run, "watch": ui_watch.run,
-             "bench": bench_mod.main}
+             "bench": bench_mod.main, "recovery-critics": recovery_replay.run}
     if a.cmd in early:
         return early[a.cmd](a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
