@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import resource
 import shutil
 import subprocess
@@ -20,6 +19,85 @@ def public_input():
     if hashlib.sha256(data).hexdigest() != PUBLIC_SHA:
         raise ValueError("public exercise differs from the frozen bytes")
     return data
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate field")
+    return result
+
+
+def codex_reply(data: bytes, record: dict) -> str:
+    """Parse one closed, tool-free turn. Persist only fixed diagnostic vocabulary."""
+    counts = record["event_counts"] = {}
+    try:
+        if len(data) > 256 * 1024:
+            raise ValueError("stream size")
+        phase = "initial"
+        active = {}
+        finished = set()
+        reply = None
+        lines = data.splitlines()
+        if len(lines) > 256:
+            raise ValueError("event count")
+        for line in lines:
+            row = json.loads(line.decode("utf8"), object_pairs_hook=unique_keys)
+            if not isinstance(row, dict):
+                raise ValueError("event shape")
+            event = row.get("type")
+            if event not in ("thread.started", "turn.started", "item.started", "item.completed", "turn.completed"):
+                raise ValueError("unknown or failed event")
+            counts[event] = counts.get(event, 0) + 1
+            if phase == "initial" and event == "thread.started":
+                phase = "thread"
+            elif phase == "thread" and event == "turn.started":
+                phase = "turn"
+            elif phase == "turn" and event in ("item.started", "item.completed"):
+                item = row.get("item")
+                if not isinstance(item, dict):
+                    raise ValueError("item shape")
+                kind, ident = item.get("type"), item.get("id")
+                if kind not in ("agent_message", "reasoning"):
+                    raise ValueError("unverified item kind")
+                if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or ident in finished:
+                    raise ValueError("invalid or repeated item")
+                if event == "item.started":
+                    if ident in active:
+                        raise ValueError("duplicate start")
+                    active[ident] = kind
+                else:
+                    if active.pop(ident, kind) != kind:
+                        raise ValueError("item kind changed")
+                    finished.add(ident)
+                    if kind == "agent_message":
+                        text = item.get("text")
+                        if reply is not None or not isinstance(text, str) or not text.strip():
+                            raise ValueError("ambiguous or empty answer")
+                        if len(text.encode("utf8")) > 16384:
+                            raise ValueError("answer size")
+                        reply = text
+            elif phase == "turn" and event == "turn.completed" and not active and reply is not None:
+                phase = "done"
+                usage = row.get("usage")
+                if isinstance(usage, dict):
+                    record["usage"] = {key: usage[key] for key in
+                                       ("input_tokens", "cached_input_tokens", "output_tokens")
+                                       if type(usage.get(key)) is int and 0 <= usage[key] <= 2**53}
+            else:
+                raise ValueError("unexpected event order")
+        if phase != "done":
+            raise ValueError("incomplete turn")
+        return reply
+    except (ValueError, RecursionError) as exc:
+        # Decoder exceptions may contain input. Keep only our fixed diagnostic labels.
+        labels = ("stream size", "event count", "event shape", "unknown or failed event",
+                  "item shape", "unverified item kind", "invalid or repeated item",
+                  "duplicate start", "item kind changed", "ambiguous or empty answer",
+                  "answer size", "unexpected event order", "incomplete turn", "duplicate field")
+        reason = str(exc) if str(exc) in labels else "invalid event encoding"
+        record.update(status="rejected", reason=reason)
+        raise ValueError(reason) from None
 
 
 def collect(reviewer, out):
@@ -88,15 +166,7 @@ def collect(reviewer, out):
                 record["usage"] = {k: result.get("usage", {}).get(k) for k in ("input_tokens","output_tokens")}
                 reply = result["result"]
             else:
-                rows = [json.loads(line) for line in response.stdout.splitlines()]
-                items = [r["item"] for r in rows if r["type"] == "item.completed"]
-                record["item_types"] = [i["type"] for i in items if re.fullmatch("[a-z_]{1,40}", i["type"])]
-                turns = [r for r in rows if r["type"] == "turn.completed"]
-                if len(turns) == 1:
-                    record["usage"] = turns[0].get("usage")
-                if len(turns) != 1 or any(i["type"] not in ("agent_message","reasoning") for i in items):
-                    raise ValueError("unverified Codex item or turn")
-                reply = [i["text"] for i in items if i["type"] == "agent_message"][-1]
+                reply = codex_reply(response.stdout, record)
             if len(reply.encode()) > 16384:
                 raise ValueError("oversize reply")
             (out / "reply.raw").write_text(reply)
