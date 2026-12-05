@@ -61,3 +61,15 @@ def test_oversize_extra_cases_and_slots(tmp_path):
     for changes in [{"other": []}, {"A":[None]*3}]:
         with pytest.raises(ValueError):
             rr.decode(json.dumps(blank() | changes).encode())
+
+
+def test_public_collector_refuses_modified_input(tmp_path, monkeypatch):
+    import runpy
+    script = Path(__file__).resolve().parents[1] / "examples/recovery_critics/collect_public.py"
+    ns = runpy.run_path(str(script))
+    read_public = ns["public_input"]
+    original = read_public()
+    monkeypatch.setitem(read_public.__globals__, "HERE", tmp_path)
+    (tmp_path / "public.txt").write_bytes(original + b"private note")
+    with pytest.raises(ValueError, match="frozen bytes"):
+        read_public()
