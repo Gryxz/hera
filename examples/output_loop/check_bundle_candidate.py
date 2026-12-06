@@ -3,9 +3,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
+
+from hera.sandbox import Limits, run
 
 
 def check(candidate: Path) -> int:
@@ -29,14 +30,11 @@ def check(candidate: Path) -> int:
             (root / "manifest.json").write_bytes(manifest)
             if payload is not None:
                 (root / "receipt.txt").write_bytes(payload)
-            try:
-                result = subprocess.run([sys.executable, "-I", str(candidate), str(root)], cwd=root,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-            except subprocess.TimeoutExpired:
-                print(f"FAIL {name}: timed out")
-                passed = False
-                continue
-            ok = result.returncode == 0 if expected else result.returncode > 0
+            result = run([sys.executable, "-I", str(candidate), str(root)], cwd=root,
+                         read_only=(candidate,), limits=Limits(wall_s=10, cpu_s=5, max_output_bytes=8192))
+            operational = (result.mechanism != "none" and not result.timed_out and not result.truncated
+                           and result.returncode is not None)
+            ok = operational and (result.returncode == 0 if expected else result.returncode > 0)
             print(f"{'PASS' if ok else 'FAIL'} {name}")
             passed = passed and ok
     return 0 if passed else 1
