@@ -17,3 +17,15 @@ Build a Python 3.11+ standard-library CLI invoked as `python verifier.py BUNDLE_
 The sandboxed offline pilot passed the correct candidate and detected overfitting in the comparison candidate. A scratch environment copied the already-installed pytest dependencies so the sandboxed runner could import them. No installation was needed. The pilot also flagged one native-only requirement, so the new task's release gate uses independent process exit observations. The acceptance driver currently executes its target as a subprocess and is for trusted fixture self-checks until wired into HERA's sandbox. The seven-case driver rejected a synthetic always-success candidate. The gateway blocked both a forged approval in a private attachment and a private append to approved bytes. The privacy and reviewer suites passed 84 checks, and the new canary regression passed separately.
 
 Next checkpoint is sandboxed verification of the receipt verifier produced by an isolated coding client and assembled by local generative Qwen. Record the before/after artifact hashes, verdict and resource use. The installed embedding model serves retrieval only. No generation or assembly was performed during this offline checkpoint.
+
+## Run one task on the MacBook
+
+Run these commands from the checkout root using the installed Python 3.12. Use a new scratch directory for each run. The collector validates the task hash and client isolation before submitting. The assembly command uses the configured model ID on the existing 127.0.0.1:8080 endpoint, writes only the named file, and checks both versions through HERA's sandbox. Use `frequency` instead of `bundle` in both commands to run the independent second task.
+
+```sh
+stage=$(mktemp -d /tmp/hera-output.XXXXXX)
+python3.12 examples/recovery_critics/collect_public.py codex "$stage/codex" --trial bundle
+PYTHONPATH=src python3.12 -m examples.output_loop.assemble_bundle "$stage/codex/reply.raw" "$stage/assembly" --task bundle
+```
+
+Choose a fresh output directory if rerunning assembly from a saved raw reply. That reuses the coding-client output without another hosted submission. Both candidate versions and the assembly diff are saved under the assembly directory. An isolated offline replay of the verifier alone uses `PYTHONPATH=src python3.12 examples/output_loop/check_bundle_candidate.py PATH_TO_VERIFIER`.
