@@ -145,6 +145,27 @@ def test_a_path_with_a_directory_is_used_as_given(home, tmp_path, capsys):
     assert cli.main(["report", "--html", str(tmp_path / "missing" / "x.html")]) == 2
 
 
+@pytest.mark.parametrize("filter_args", [
+    ["--task", "invented-one-task"], ["--since", "2026-11-01"],
+    ["--task", ""], ["--since", "2026-11-01", "--task", "invented-one-task"],
+])
+def test_filtered_html_report_refuses_before_read_or_write(home, tmp_path, capsys, monkeypatch, filter_args):
+    def unexpected_store_read():
+        pytest.fail("incompatible flags opened the report store")
+
+    monkeypatch.setattr(readonly, "open_readonly", unexpected_store_read)
+    capsys.readouterr()
+    assert cli.main(["report", "--html", "scoped.html", *filter_args]) == 2
+    result = capsys.readouterr()
+    assert not result.out and "--html" in result.err and filter_args[0] in result.err
+    assert not (home / "reports").exists()
+
+    target = tmp_path / "existing.html"
+    target.write_text("existing content")
+    assert cli.main(["report", "--html", str(target), "--force", *filter_args]) == 2
+    assert target.read_text() == "existing content"
+
+
 def test_report_text_output_unchanged_without_html(hera_home, capsys):
     from hera import report
     assert cli.main(["init"]) == 0
