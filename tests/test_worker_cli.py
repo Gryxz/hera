@@ -269,6 +269,19 @@ def test_sim_one_scenario_json_list_and_errors(capsys):
     assert run(capsys, "sim", "--scenario", "nope")[0] == 2
 
 
+def test_sim_list_json_reports_catalog_without_running_scenarios(capsys, monkeypatch):
+    from hera.dhca import sim
+
+    def unexpected_simulation(*args, **kwargs):
+        pytest.fail("listing scenarios ran a simulation")
+
+    monkeypatch.setattr(sim, "simulate", unexpected_simulation)
+    code, out, err = run(capsys, "sim", "--list", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == [{"scenario": item.name, "description": item.description}
+                               for item in sim.SCENARIOS.values()]
+
+
 # ---------------------------------------------------------------- trust fields and secrets
 
 def test_every_command_has_plain_help(capsys):
