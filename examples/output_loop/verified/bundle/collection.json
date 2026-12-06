@@ -1,0 +1,19 @@
+{
+  "reviewer": "codex",
+  "status": "collected",
+  "prompt_sha256": "fa030b369a4ec791e77f21079e545971b30ad6e2a3b25498f2a7ff188fa21601",
+  "exit_code": 0,
+  "event_counts": {
+    "thread.started": 1,
+    "turn.started": 1,
+    "item.completed": 1,
+    "turn.completed": 1
+  },
+  "usage": {
+    "input_tokens": 11687,
+    "cached_input_tokens": 0,
+    "output_tokens": 1077
+  },
+  "wall_s": 25.506122375139967,
+  "max_child_rss_mib": 112.375
+}
