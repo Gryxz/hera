@@ -2837,7 +2837,7 @@ def _sim_parser(sub) -> None:
     sm.add_argument("--scenario", default="all", help="a scenario name, or 'all' (default)")
     sm.add_argument("--seed", type=int, default=None, help="random seed (default: each scenario's own)")
     sm.add_argument("--list", action="store_true", help="list the scenarios and stop")
-    sm.add_argument("--json", action="store_true", help="print the results as JSON")
+    sm.add_argument("--json", action="store_true", help="print the scenario list or results as JSON")
 
 
 def _sim_secs(ms: int | None) -> str:
@@ -2848,8 +2848,12 @@ def _sim(a) -> int:
     import json
     from .dhca import sim
     if a.list:
-        for s in sim.SCENARIOS.values():
-            print(f"{s.name:<16} {s.description}")
+        if a.json:
+            print(json.dumps([{"scenario": entry.name, "description": entry.description}
+                              for entry in sim.SCENARIOS.values()], indent=2))
+        else:
+            for s in sim.SCENARIOS.values():
+                print(f"{s.name:<16} {s.description}")
         return 0
     names = list(sim.SCENARIOS) if a.scenario == "all" else [a.scenario]
     if any(n not in sim.SCENARIOS for n in names):
