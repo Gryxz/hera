@@ -29,3 +29,27 @@ PYTHONPATH=src python3.12 -m examples.output_loop.assemble_bundle "$stage/codex/
 ```
 
 Choose a fresh output directory if rerunning assembly from a saved raw reply. That reuses the coding-client output without another hosted submission. Both candidate versions and the assembly diff are saved under the assembly directory. An isolated offline replay of the verifier alone uses `PYTHONPATH=src python3.12 examples/output_loop/check_bundle_candidate.py PATH_TO_VERIFIER`.
+
+## Verified deliveries
+
+The M1 Pro produced both candidates using the installed Codex CLI with Sol and assembled each with local Qwen3.5-9B through MLX. Both clients' stages ran serially. The Codex preview passed with zero tool inventories on both public packets. Qwen reproduced each candidate byte for byte. Both direct and assembled versions passed all seven respective acceptance cases under Seatbelt. The receipt verifier also rejected six additional boundary fixtures covering symlinks, nonregular files, hidden names, the manifest size limit, and uppercase digests.
+
+| Task | Codex wall time | Codex peak RSS | Qwen wall time | Verification of both versions |
+| --- | ---: | ---: | ---: | ---: |
+| Bundle verifier | 25.51 s | 112.38 MiB | 115.23 s | 1.60 s |
+| Word frequency | 8.67 s | 111.59 MiB | 19.21 s | 1.53 s |
+
+The assembly and verification process peaked at 26.30 MiB and 26.16 MiB RSS, respectively for the two runs. Those figures omit the persistent MLX server. Its peak memory and billed cost are unavailable. The evidence folders include the approved prompt digest, accepted Codex and Qwen replies, final artifact and hash, and assembly diff. The completed trials used Codex. Claude Code is an available collector option with separate eligibility checks. Live DACP remained idle.
+
+Replay both deliveries with no model calls from the checkout root:
+
+```sh
+PYTHONPATH=src python3.12 - <<'PY'
+from pathlib import Path
+from examples.output_loop.assemble_bundle import TASKS
+for task, (filename, check) in TASKS.items():
+    source = (Path("examples/output_loop/verified") / task / filename).resolve()
+    if check(source):
+        raise SystemExit(1)
+PY
+```
