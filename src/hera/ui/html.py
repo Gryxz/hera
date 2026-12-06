@@ -160,12 +160,31 @@ def render(v: Mapping[str, object], *, generated_at: float) -> str:
     if details:
         nav += '<a href="#dacp-1">DACP</a>'
     nav += "</nav>"
+    return _document(nav + "".join(parts), generated_at=generated_at)
+
+
+def _document(body: str, *, generated_at: float) -> str:
     stamp = _t("generated " + _utc(generated_at) + " UTC; read-only snapshot of the state store")
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
             f"<title>HERA report</title><style>{STYLE}</style></head><body>"
-            f"<h1>HERA report</h1><p class=\"note\">{stamp}</p>{nav}" + "".join(parts) + "</body></html>\n")
+            f"<h1>HERA report</h1><p class=\"note\">{stamp}</p>{body}</body></html>\n")
 
+
+def render_attempts(conn, *, generated_at: float, task_id: str | None, since: float | None) -> str:
+    """Render only the safe projection of matching finished attempts."""
+    from ..report import attempt_listing
+
+    rows = [(_t(r["task_id"]), _n(r["seq"]), _t(r["id"]), _t(_utc(r["started_at"])), _t(r["status"]))
+            for r in attempt_listing(conn, since=since, task_id=task_id, limit=ROW_LIMIT + 1)]
+    filters = []
+    if task_id is not None:
+        filters.append("task " + repr(task_id))
+    if since is not None:
+        filters.append("started on or after " + _utc(since) + " UTC")
+    note = f'<p class="note">{_t(", ".join(filters))}</p>'
+    table = _table(("task", "attempt", "id", "started (UTC)", "status"), rows)
+    return _document(note + _section("attempts", "Finished attempts", table), generated_at=generated_at)
 
 
 def collect_all(conn) -> dict:

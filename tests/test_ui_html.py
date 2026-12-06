@@ -3,6 +3,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 
 import pytest
 
@@ -145,25 +146,51 @@ def test_a_path_with_a_directory_is_used_as_given(home, tmp_path, capsys):
     assert cli.main(["report", "--html", str(tmp_path / "missing" / "x.html")]) == 2
 
 
-@pytest.mark.parametrize("filter_args", [
-    ["--task", "invented-one-task"], ["--since", "2026-11-01"],
-    ["--task", ""], ["--since", "2026-11-01", "--task", "invented-one-task"],
+@pytest.mark.parametrize(("options", "included"), [
+    (["--task", "task-selected"], {"old-attempt", "new-attempt"}),
+    (["--since", "2026-11-01"], {"new-attempt", "other-attempt"}),
+    (["--task", "task-selected", "--since", "2026-11-01"], {"new-attempt"}),
+    (["--task", "task-missing"], set()),
+    (["--task", ""], set()),
 ])
-def test_filtered_html_report_refuses_before_read_or_write(home, tmp_path, capsys, monkeypatch, filter_args):
-    def unexpected_store_read():
-        pytest.fail("incompatible flags opened the report store")
+def test_filtered_html_report_only_includes_scoped_attempts(home, tmp_path, capsys, monkeypatch, options, included):
+    cutoff = time.mktime(time.strptime("2026-11-01", "%Y-%m-%d"))
+    markers = {"old-attempt", "new-attempt", "other-attempt", "running-attempt"}
+    with sqlite3.connect(paths.db_path()) as conn:
+        conn.executemany(
+            "INSERT INTO attempts(id,task_id,seq,status,started_at,summary) VALUES(?,?,?,?,?,?)",
+            [("old-attempt", "task-selected", 1, "submitted", cutoff - 1, "private-summary-canary"),
+             ("new-attempt", "task-selected", 2, "submitted", cutoff, "private-summary-canary"),
+             ("other-attempt", "other-task", 1, "submitted", cutoff + 1, "private-summary-canary"),
+             ("running-attempt", "task-selected", 3, "running", cutoff + 2, "private-summary-canary")],
+        )
 
-    monkeypatch.setattr(readonly, "open_readonly", unexpected_store_read)
-    capsys.readouterr()
-    assert cli.main(["report", "--html", "scoped.html", *filter_args]) == 2
-    result = capsys.readouterr()
-    assert not result.out and "--html" in result.err and filter_args[0] in result.err
-    assert not (home / "reports").exists()
+    def unexpected_global_read(_conn):
+        pytest.fail("scoped report read the global dashboard")
 
+    monkeypatch.setattr(H, "collect_all", unexpected_global_read)
+    target = tmp_path / "report.html"
+    assert cli.main(["report", "--html", str(target), *options]) == 0
+    doc = target.read_text()
+    assert {name for name in markers if name in doc} == included
+    assert "private-summary-canary" not in doc and "pc-2" not in doc and "job-1" not in doc
+    assert all(f'id="{section}"' not in doc for section in ("overview", "workers", "jobs", "experiments", "dacp"))
+    assert CSP in doc
+    assert cli.main(["report", "--html", str(target), *options]) == 2
+    assert target.read_text() == doc
+    assert "--force" in capsys.readouterr().err
+
+
+def test_filtered_html_invalid_date_does_not_touch_destination(home, tmp_path, capsys, monkeypatch):
+    def unexpected_read():
+        pytest.fail("invalid date opened the report store")
+
+    monkeypatch.setattr(readonly, "open_readonly", unexpected_read)
     target = tmp_path / "existing.html"
     target.write_text("existing content")
-    assert cli.main(["report", "--html", str(target), "--force", *filter_args]) == 2
+    assert cli.main(["report", "--html", str(target), "--force", "--since", "not-a-date"]) == 2
     assert target.read_text() == "existing content"
+    assert "--since must be a date" in capsys.readouterr().err
 
 
 def test_report_text_output_unchanged_without_html(hera_home, capsys):

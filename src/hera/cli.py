@@ -161,7 +161,7 @@ def _report_parser(sub) -> None:
     rp.add_argument("--html", metavar="PATH",
                     help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
                          "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path. "
-                         "Incompatible with --task and --since")
+                         "With --task or --since, shows matching finished attempts")
     rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
 
 
@@ -1242,7 +1242,7 @@ def _dispute_resolve(a) -> int:
     return 0
 
 
-def _report_html(a) -> int:
+def _report_html(a, *, since: float | None = None) -> int:
     import os
     import time
     from pathlib import Path
@@ -1271,10 +1271,13 @@ def _report_html(a) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:
-        data = ui_html.collect_all(conn)
+        generated_at = time.time()
+        if a.task is not None or since is not None:
+            doc = ui_html.render_attempts(conn, generated_at=generated_at, task_id=a.task, since=since)
+        else:
+            doc = ui_html.render(ui_html.collect_all(conn), generated_at=generated_at)
     finally:
         conn.close()
-    doc = ui_html.render(data, generated_at=time.time())
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= os.O_TRUNC if a.force else os.O_EXCL
     try:
@@ -1297,18 +1300,15 @@ def _report(a) -> int:
     import json
     import time
     from . import report
-    if a.html:
-        if a.task is not None or a.since is not None:
-            print("error: --html cannot be combined with --task or --since", file=sys.stderr)
-            return 2
-        return _report_html(a)
     since = None
-    if a.since:
+    if a.since is not None:
         try:
             since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
         except (ValueError, OverflowError):
             print("error: --since must be a date like 2026-11-01", file=sys.stderr)
             return 2
+    if a.html:
+        return _report_html(a, since=since)
     conn = _open_db()
     if conn is None:
         return 2
