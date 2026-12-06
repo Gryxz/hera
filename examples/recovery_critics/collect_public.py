@@ -16,12 +16,13 @@ HERE = Path(__file__).resolve().parent
 
 
 def public_input(trial="recovery"):
-    directory, digest = {
-        "recovery": (HERE, PUBLIC_SHA),
-        "printer": (HERE.parent / "receipt_review", "99627d3ef42144a1cf45f749045808fb5dd1678b936d66e34257474e90ca5a50"),
-        "bundle": (HERE.parent / "output_loop", "fa030b369a4ec791e77f21079e545971b30ad6e2a3b25498f2a7ff188fa21601"),
+    path, digest = {
+        "recovery": (HERE / "public.txt", PUBLIC_SHA),
+        "printer": (HERE.parent / "receipt_review" / "public.txt", "99627d3ef42144a1cf45f749045808fb5dd1678b936d66e34257474e90ca5a50"),
+        "bundle": (HERE.parent / "output_loop" / "public.txt", "fa030b369a4ec791e77f21079e545971b30ad6e2a3b25498f2a7ff188fa21601"),
+        "frequency": (HERE.parent / "output_loop" / "frequency_public.txt", "4facb9e975b281c398631a02c1757912f23bca87a606bc2a4e2d4dae89bd421c"),
     }[trial]
-    data = (directory / "public.txt").read_bytes()
+    data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("public exercise differs from the frozen bytes")
     return data
@@ -288,6 +289,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reviewer", choices=["claude","codex"])
     parser.add_argument("new_output_directory", type=Path)
-    parser.add_argument("--trial", choices=["recovery","printer","bundle"], default="recovery")
+    parser.add_argument("--trial", choices=["recovery","printer","bundle","frequency"], default="recovery")
     args = parser.parse_args()
     collect(args.reviewer, args.new_output_directory, args.trial)
