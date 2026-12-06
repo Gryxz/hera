@@ -19,6 +19,7 @@ def public_input(trial="recovery"):
     directory, digest = {
         "recovery": (HERE, PUBLIC_SHA),
         "printer": (HERE.parent / "receipt_review", "99627d3ef42144a1cf45f749045808fb5dd1678b936d66e34257474e90ca5a50"),
+        "bundle": (HERE.parent / "output_loop", "fa030b369a4ec791e77f21079e545971b30ad6e2a3b25498f2a7ff188fa21601"),
     }[trial]
     data = (directory / "public.txt").read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
@@ -287,6 +288,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reviewer", choices=["claude","codex"])
     parser.add_argument("new_output_directory", type=Path)
-    parser.add_argument("--trial", choices=["recovery","printer"], default="recovery")
+    parser.add_argument("--trial", choices=["recovery","printer","bundle"], default="recovery")
     args = parser.parse_args()
     collect(args.reviewer, args.new_output_directory, args.trial)
