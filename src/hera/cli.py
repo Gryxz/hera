@@ -160,7 +160,8 @@ def _report_parser(sub) -> None:
     rp.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
     rp.add_argument("--html", metavar="PATH",
                     help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
-                         "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path")
+                         "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path. "
+                         "Incompatible with --task and --since")
     rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
 
 
@@ -1297,6 +1298,9 @@ def _report(a) -> int:
     import time
     from . import report
     if a.html:
+        if a.task is not None or a.since is not None:
+            print("error: --html cannot be combined with --task or --since", file=sys.stderr)
+            return 2
         return _report_html(a)
     since = None
     if a.since:
