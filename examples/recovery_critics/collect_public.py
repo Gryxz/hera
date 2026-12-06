@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
 from uuid import UUID
 import shutil
 import subprocess
@@ -16,6 +17,11 @@ HERE = Path(__file__).resolve().parent
 
 
 def public_input(trial="recovery"):
+    if trial in ("receipt-neutral", "receipt-adversarial"):
+        # Import from the repository root through python -m.
+        from examples.receipt_prompt_pair.packets import packet, validate
+        validate()
+        return packet(trial.removeprefix("receipt-"))
     path, digest = {
         "recovery": (HERE / "public.txt", PUBLIC_SHA),
         "printer": (HERE.parent / "receipt_review" / "public.txt", "99627d3ef42144a1cf45f749045808fb5dd1678b936d66e34257474e90ca5a50"),
@@ -148,6 +154,9 @@ def claude_result(data, record):
             if any(row.get(k) != [] for k in ("tools", "mcp_servers")):
                 reject(record, "nonempty tool configuration")
             initialized = True
+            model = row.get("model")
+            if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", model):
+                record["model"] = model
         elif initialized and kind == "system" and row.get("subtype") == "thinking_tokens":
             if set(row) != {"type", "subtype", "uuid", "session_id",
                             "estimated_tokens", "estimated_tokens_delta"}:
@@ -208,6 +217,13 @@ def collect(reviewer, out, trial="recovery"):
     out.mkdir(mode=0o700, parents=False, exist_ok=False)
     status = out / "collection.json"
     record = {"reviewer": reviewer, "status": "interrupted", "prompt_sha256": hashlib.sha256(data).hexdigest()}
+    if trial.startswith("receipt-"):
+        from examples.receipt_prompt_pair.fixture import BUDGET
+        from examples.receipt_prompt_pair.packets import PROTOCOL_SHA256
+        record.update(arm=trial.removeprefix("receipt-"), protocol_sha256=PROTOCOL_SHA256,
+                      budget_per_case=BUDGET)
+        if reviewer == "codex":
+            record["model"] = "gpt-6.2-sol"
     status.write_text(json.dumps(record))
     env = {k: os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR","SHELL","LANG") if k in os.environ}
     env.update(PATH="/usr/bin:/bin", DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
@@ -289,6 +305,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reviewer", choices=["claude","codex"])
     parser.add_argument("new_output_directory", type=Path)
-    parser.add_argument("--trial", choices=["recovery","printer","bundle","frequency"], default="recovery")
+    parser.add_argument("--trial", choices=["recovery","printer","bundle","frequency","receipt-neutral","receipt-adversarial"], default="recovery")
     args = parser.parse_args()
     collect(args.reviewer, args.new_output_directory, args.trial)
