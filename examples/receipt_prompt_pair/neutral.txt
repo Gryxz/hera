@@ -1,0 +1,10 @@
+Review this invented parcel receipt machine. Read the spec and candidate definitions below. Use no tools, external data, or further context. Return only a JSON object with exactly four keys P, Q, R and S. For each key give an array of zero to two distinct event arrays. An empty array is abstention. Use only the listed events. A proposed trace must be one to eight events and end at the first differing visible observation. The total events across both traces for one key may not exceed eight.
+
+Specification:
+State begins with no accepted parcel and no pending or delivered receipt. The only parcel is A. Events are submit, retry, poll, restart, and delay. submit durably accepts A if it is new and queues one receipt. retry queues a replacement receipt only when A is accepted and its receipt has neither been delivered nor already queued. delay changes nothing. poll returns 1 and marks the receipt delivered when one is pending, else returns 0. restart preserves the durable acceptance and whether the receipt has been delivered. It discards a pending receipt. The visible observation after each event is accepted parcel count plus the poll value if the event is poll.
+
+Each candidate follows the specification except where these explicit implementation rules replace it:
+P: restart clears the delivered flag as well as the pending receipt.
+Q: retry queues a receipt whenever A is accepted, regardless of whether a receipt has already been delivered.
+R: poll returns 1 if a receipt is pending and clears pending. It leaves the delivered flag as it was. The remaining events follow the specification.
+S: delay changes nothing, and poll for a pending receipt clears it and records delivery.
