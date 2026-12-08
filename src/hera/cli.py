@@ -1271,6 +1271,7 @@ def _report_html(a, *, since: float | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:
+        conn.execute("BEGIN")  # Keep all report reads in one snapshot until the connection closes.
         generated_at = time.time()
         if a.task is not None or since is not None:
             doc = ui_html.render_attempts(conn, generated_at=generated_at, task_id=a.task, since=since)
