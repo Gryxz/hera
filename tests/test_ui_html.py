@@ -177,6 +177,21 @@ def test_a_path_with_a_directory_is_used_as_given(home, tmp_path, capsys):
     assert cli.main(["report", "--html", str(tmp_path / "missing" / "x.html")]) == 2
 
 
+def test_default_report_destination_handles_directory_collision(home, monkeypatch, capsys):
+    from hera.ui import readonly
+
+    reports = home / "reports"
+    reports.write_text("existing unrelated file")
+
+    def unexpected_store_open():
+        pytest.fail("report opened the store for an unusable destination")
+
+    monkeypatch.setattr(readonly, "open_readonly", unexpected_store_open)
+    capsys.readouterr()
+    assert cli.main(["report", "--html", "r.html"]) == 2
+    assert reports.read_text() == "existing unrelated file"
+    assert "could not create the HTML reports folder" in capsys.readouterr().err
+
 @pytest.mark.parametrize(("options", "included"), [
     (["--task", "task-selected"], {"old-attempt", "new-attempt"}),
     (["--since", "2026-11-01"], {"new-attempt", "other-attempt"}),
