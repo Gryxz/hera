@@ -1339,6 +1339,12 @@ Do:
      (round, worker, reason), `committed`, `rolled_back`, `abandoned` counts, `final_decision` (from
      `gate.final_gate`, 40 held-out items), `state_sha256`.
      The spot draw uses a fixed test key (32 bytes of `0x11`); the "evaluator's recompute" is an honest fake run.
+     Two configurations (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 12). By default (`spot_draw=False`) a spot
+     check runs only where `enforce_spot_all` is set (`dacp-lazy` checks every delivery, every round): this is the
+     pinned baseline, and every per-scenario test below runs it unless it names `spot_draw=True`. The test flag
+     `spot_draw=True` is the protocol-faithful configuration that the production coordinator always runs: the keyed
+     draw with that key and the manifest's `spot_num`/`spot_den` (1/4) in every other scenario too. It is tested by
+     `test_keyed_spot_draw_keeps_every_safety_property`. Nothing is tuned for it.
   6. Scenarios (function `scenarios() -> dict[str, Scenario]`), all with `records.example_job(slots=3, n_tensors=2,
      n_params=64, round_deadline_ms=1000)` (three slots for three workers; a round's deadline is its 1000 simulated
      ms; `steps_h=10` and the tolerances are the example's, which are calibrated for this toy: see T03 step 6),
@@ -1367,9 +1373,17 @@ Tests:
   numbers. If your results fall outside them, write a question; do not tune the gate or a tolerance.
   - test_honest_converges: `losses_e6[-1] * 1000 <= losses_e6_initial` (the probe loss of the genesis state);
     no slot rejection; `rolled_back <= 3`; `abandoned == 0`; `final_decision.action == "promote"`.
-  - test_corrupted_worker_is_rejected_and_run_still_converges: every entry of `rejected` names the corrupt worker;
-    it is rejected in rounds 1, 2 and 3; every rejection reason is `probe` or `norm_cap`; the convergence bound of
-    the honest test holds; `final_decision.action == "promote"`.
+  - test_corrupted_worker_is_rejected_and_run_still_converges (default configuration, no spot draw): every entry
+    of `rejected` names the corrupt worker; it is rejected in rounds 1, 2 and 3; every rejection reason is `probe`
+    or `norm_cap`; the convergence bound of the honest test holds; `final_decision.action == "promote"`.
+  - test_keyed_spot_draw_keeps_every_safety_property (the `spot_draw=True` configuration): honest and churn: no
+    slot rejection, the convergence bound, `promote`. Corrupt: only the corrupt worker is rejected; every reason is
+    `probe`, `canary`, `norm_cap` or `spot` (the draw can replace a poisoned delta that passed the probe); the
+    convergence bound; `promote`; its `state_sha256` is pinned as a second constant. Mixed: the per-layer
+    assertions of the mixed test hold unchanged (the run is identical to the default one). Calibration: no
+    `slot_rejected` or `slot_replaced` entry for `spot`, at least one `slot_replaced_would`, and the final loss
+    above the initial loss / 10. The `example_job` tolerances, `spot_num`/`spot_den`, the honest pinned hash and
+    the default `spot_draw=False` stay unchanged.
   - test_mixed_faults_are_caught_by_the_expected_layer: every `nan` delivery is rejected with `finite`; every
     `replay` delivery after the worker's first round with `receipt`; every `label_flip` delivery with `probe` or
     `canary`; a rejected `scale10` delivery has reason `norm_cap`, `probe` or `canary`; no honest worker is ever

@@ -71,6 +71,55 @@ def test_the_keyed_spot_draw_is_wired_but_off_by_default():
     assert {why for _, _, why in run("dacp-honest", spot_draw=True).rejected} == set()
 
 
+CORRUPT_KEYED_SPOT_SHA256 = "f9b79370b3adf049efd84da7229ce7d5efd8134f7e282239e8f364d8bf472ca0"
+
+
+def test_keyed_spot_draw_keeps_every_safety_property():
+    """The protocol-faithful configuration (architect answers 2026-12-02, section 12): `spot_draw=True` runs the
+    keyed draw (`SPOT_KEY`, the manifest's `spot_num`/`spot_den`) as the production coordinator always does. The
+    named scenarios keep the draw off by default (the pinned baseline); this pins that turning it on breaks no
+    safety property in any of them."""
+    for name in ("dacp-honest", "dacp-churn"):
+        r = run(name, spot_draw=True)
+        assert r.spots and all(ok for *_, ok in r.spots)                  # the draw ran; no honest delivery failed
+        assert r.rejected == ()
+        assert converged(r)
+        assert r.final_decision.action == "promote"
+
+    r = run("dacp-corrupt", spot_draw=True)
+    assert r.spots
+    assert r.rejected and {w for _, w, _ in r.rejected} == {"w3"}
+    assert {why for _, _, why in r.rejected} <= {"probe", "canary", "norm_cap", "spot"}
+    assert converged(r)
+    assert r.final_decision.action == "promote"
+    assert r.state_sha256 == CORRUPT_KEYED_SPOT_SHA256
+
+    r = run("dacp-mixed", spot_draw=True)                                 # the per-layer assertions, unchanged
+    assert r.spots
+    by_round = {rd: why for rd, _, why in r.rejected}
+    assert all(w == "w3" for _, w, _ in r.rejected)
+    nan_rounds = fault_rounds("dacp-mixed", "nan")
+    assert nan_rounds and all(by_round.get(rd) == "finite" for rd in nan_rounds)
+    replay_rounds = [rd for rd in fault_rounds("dacp-mixed", "replay")]
+    assert replay_rounds and all(by_round.get(rd) == "receipt" for rd in replay_rounds)
+    flip_rounds = fault_rounds("dacp-mixed", "label_flip")
+    assert flip_rounds and all(by_round.get(rd) in ("probe", "canary") for rd in flip_rounds)
+    for rd in fault_rounds("dacp-mixed", "scale10"):
+        if rd in by_round:
+            assert by_round[rd] in ("norm_cap", "probe", "canary")
+    assert converged(r)
+    assert r.trace == run("dacp-mixed").trace and r.state_sha256 == run("dacp-mixed").state_sha256
+
+    assert run("dacp-lazy", spot_draw=True).trace == run("dacp-lazy").trace   # it already checks every delivery
+
+    r = run("dacp-calibration", spot_draw=True)
+    assert not [ln for ln in lines(r, "slot_rejected") + lines(r, "slot_replaced") if "reason=spot" in ln]
+    assert lines(r, "slot_replaced_would")
+    assert any(not ok for *_, ok in r.spots) and "spot" not in {why for _, _, why in r.rejected}
+    assert r.state_sha256 == run("dacp-calibration").state_sha256        # the failed spot is recorded, not applied
+    assert r.losses_e6[-1] * 10 > r.losses_e6_initial
+
+
 def test_mixed_faults_are_caught_by_the_expected_layer():
     r = run("dacp-mixed")
     by_round = {rd: why for rd, _, why in r.rejected}
