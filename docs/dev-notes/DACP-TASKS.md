@@ -1323,7 +1323,10 @@ Do:
      "flip10", "scale10", "label_flip", "zero", "replay")`. `profile` has the meaning of
      `dhca.sim.SimWorker.profile` (speed 0 = asleep): a worker asleep at a round's start takes no slot; one that
      falls asleep during a round (round `r` lasts from `r * 1000` to `(r + 1) * 1000` simulated ms) loses its lease
-     (`LEASE_ENDED expired`).
+     (`LEASE_ENDED expired`). A worker named in more than one entry is valid only if every entry has a non-empty
+     `fault_rounds`, the sets are pairwise disjoint and every entry has the same `profile` (in a round no entry
+     names, it is honest); anything else, or a `fault` not in `FAULTS`, raises `ValueError` in `simulate` and
+     `simulate_takeover` (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 13).
   3. Faults, applied to an honest fake delta: `nan` sets element 0 to NaN; `flip10` multiplies by -10 (the scaled
      sign-flip attack); `scale10` multiplies by 10; `label_flip` trains toward `-t` instead of `t`; `zero` returns
      zeros with a full-steps receipt; (`label_flip` needs no new backend code: negate the state, run the honest
@@ -1335,15 +1338,28 @@ Do:
   4. `@dataclass(frozen=True) class Scenario: name: str; workers: tuple[SimTrainWorker, ...]; manifest:
      JobManifest; rounds: int; layout: tuple; enforce_spot_all: bool = False`.
   5. `simulate(sc) -> Result` with `trace: tuple[str, ...]` (one line per log kind, deterministic), `losses_e6:
-     tuple[int, ...]` (probe loss of the head after each round), `rejected: tuple[tuple[int, str, str], ...]`
-     (round, worker, reason), `committed`, `rolled_back`, `abandoned` counts, `final_decision` (from
-     `gate.final_gate`, 40 held-out items), `state_sha256`.
+     tuple[int, ...]` (probe loss of the head after each round), `losses_e6_initial: int` (probe loss of the genesis
+     state), `rejected: tuple[tuple[int, str, str], ...]` (round, worker, reason), `spots: tuple[tuple[int, str,
+     int, int, bool], ...]` (one per spot check: round, worker, the norm of the evaluator's delta in millionths,
+     `rel_l2_e6`, ok), `committed`, `rolled_back`, `abandoned` counts, `final_decision` (from `gate.final_gate`, 40
+     held-out items), `state_sha256`.
      The spot draw uses a fixed test key (32 bytes of `0x11`); the "evaluator's recompute" is an honest fake run.
+     Two configurations (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 12). By default (`spot_draw=False`) a spot
+     check runs only where `enforce_spot_all` is set (`dacp-lazy` checks every delivery, every round): this is the
+     pinned baseline, and every per-scenario test below runs it unless it names `spot_draw=True`. The test flag
+     `spot_draw=True` is the protocol-faithful configuration that the production coordinator always runs: the keyed
+     draw with that key and the manifest's `spot_num`/`spot_den` (1/4) in every other scenario too. It is tested by
+     `test_keyed_spot_draw_keeps_every_safety_property`. Nothing is tuned for it.
   6. Scenarios (function `scenarios() -> dict[str, Scenario]`), all with `records.example_job(slots=3, n_tensors=2,
      n_params=64, round_deadline_ms=1000)` (three slots for three workers; a round's deadline is its 1000 simulated
      ms; `steps_h=10` and the tolerances are the example's, which are calibrated for this toy: see T03 step 6),
-     layout two tensors of `[8, 4]`, 30 rounds. Workers take slots in ascending `worker_id` order, one slot per
-     worker per round; a slot nobody can take stays OPEN and is DROPPED at the deadline. The probe, canary and
+     layout two tensors of `[8, 4]`, 30 rounds. Workers take slots in ascending `worker_id` order, never two slots
+     at the same time; a slot nobody can take stays OPEN and is DROPPED at the deadline. Timing, as the contract
+     (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 14): a lease starts at round start or at a re-assignment. The
+     holder delivers at `end - 1` and TICK comes at `end`. A worker that falls asleep during its lease loses it at
+     that moment (`LEASE_ENDED expired`), and that worker is excluded from that slot only. Free slots are offered at
+     round start and right after each expiry, in ascending `worker_id` order, to awake workers that hold no slot at
+     that moment and are not excluded from the slot. A slot still OPEN at TICK is DROPPED. The probe, canary and
      regress sets are any 8 examples (the fake backend scores the state itself); the held-out set has 40.
      - `dacp-honest`: 3 honest workers.
      - `dacp-corrupt`: 2 honest + 1 worker with `flip10` every round.
@@ -1367,9 +1383,17 @@ Tests:
   numbers. If your results fall outside them, write a question; do not tune the gate or a tolerance.
   - test_honest_converges: `losses_e6[-1] * 1000 <= losses_e6_initial` (the probe loss of the genesis state);
     no slot rejection; `rolled_back <= 3`; `abandoned == 0`; `final_decision.action == "promote"`.
-  - test_corrupted_worker_is_rejected_and_run_still_converges: every entry of `rejected` names the corrupt worker;
-    it is rejected in rounds 1, 2 and 3; every rejection reason is `probe` or `norm_cap`; the convergence bound of
-    the honest test holds; `final_decision.action == "promote"`.
+  - test_corrupted_worker_is_rejected_and_run_still_converges (default configuration, no spot draw): every entry
+    of `rejected` names the corrupt worker; it is rejected in rounds 1, 2 and 3; every rejection reason is `probe`
+    or `norm_cap`; the convergence bound of the honest test holds; `final_decision.action == "promote"`.
+  - test_keyed_spot_draw_keeps_every_safety_property (the `spot_draw=True` configuration): honest and churn: no
+    slot rejection, the convergence bound, `promote`. Corrupt: only the corrupt worker is rejected; every reason is
+    `probe`, `canary`, `norm_cap` or `spot` (the draw can replace a poisoned delta that passed the probe); the
+    convergence bound; `promote`; its `state_sha256` is pinned as a second constant. Mixed: the per-layer
+    assertions of the mixed test hold unchanged (the run is identical to the default one). Calibration: no
+    `slot_rejected` or `slot_replaced` entry for `spot`, at least one `slot_replaced_would`, and the final loss
+    above the initial loss / 10. The `example_job` tolerances, `spot_num`/`spot_den`, the honest pinned hash and
+    the default `spot_draw=False` stay unchanged.
   - test_mixed_faults_are_caught_by_the_expected_layer: every `nan` delivery is rejected with `finite`; every
     `replay` delivery after the worker's first round with `receipt`; every `label_flip` delivery with `probe` or
     `canary`; a rejected `scale10` delivery has reason `norm_cap`, `probe` or `canary`; no honest worker is ever
