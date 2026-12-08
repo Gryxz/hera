@@ -269,15 +269,18 @@ def _pass_rates(records, key) -> dict:
 def _candidate_outcomes(records, select) -> tuple[int, int]:
     """(evaluated, passed) over the candidates of the records ``select`` picks: a candidate is
     evaluated once any of its attempts was verified, and passed if any of them passed."""
-    evaluated = passed = 0
+    selected: set[tuple[str, str]] = set()
+    evaluated: set[tuple[str, str]] = set()
+    passed: set[tuple[str, str]] = set()
     for r in records:
-        if not select(r):
-            continue
-        same = [o for o in records if o.task_id == r.task_id and o.candidate == r.candidate]
-        if any(o.verdict is not None for o in same):
-            evaluated += 1
-            passed += any(o.passed for o in same)
-    return evaluated, passed
+        key = (r.task_id, r.candidate)
+        if select(r):
+            selected.add(key)
+        if r.verdict is not None:
+            evaluated.add(key)
+            if r.passed:
+                passed.add(key)
+    return len(selected & evaluated), len(selected & passed)
 
 
 def check_health(conn: sqlite3.Connection, task_ids) -> dict:
