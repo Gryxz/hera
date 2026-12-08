@@ -19,6 +19,8 @@ real run shows one of these as a hot spot:
 - Remove dead flags and comments that cite "bug NN" numbers that only make sense with the local change log.
 - Run ruff and vulture once, and fix what they find.
 - doctor: check the alias in the rc file of the shell in use (not any of .zshrc, .bash_profile, .bashrc).
+- `doctor.check_gateway` finds the test-seams hint by substring; a `test_build` key in `native.describe()` would be sturdier.
+  Today it looks for `native.TEST_SEAMS` in the reason text (RUST-SESSION-HANDOVER.md, builders' questions, R7).
 
 ## Known limits (fix before they matter)
 - DACP faults and the reliability estimator (T23; DACP-ARCHITECT-ANSWERS-2026-12-02.md section 9). The FAULT the
