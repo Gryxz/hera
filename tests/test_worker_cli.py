@@ -252,6 +252,20 @@ def test_probe_rejects_invalid_timeout_before_opening_store(capsys, monkeypatch,
     assert "--timeout must be finite and above 0" in err
 
 
+@pytest.mark.parametrize("timeout", ["inf", "nan", "-inf", "0", "-1"])
+def test_pair_rejects_invalid_timeout_before_processing_pairing_line(capsys, monkeypatch, timeout):
+    from hera.dhca import pairing
+
+    def unexpected_access(*args, **kwargs):
+        pytest.fail("invalid timeout reached pairing data or the store")
+
+    monkeypatch.setattr(pairing, "parse_line", unexpected_access)
+    monkeypatch.setattr(cli, "_open_db", unexpected_access)
+    code, out, err = run(capsys, "pair", "pc-1", "invented-line", f"--timeout={timeout}")
+    assert (code, out) == (2, "")
+    assert "--timeout must be finite and above 0" in err
+
+
 def test_probe_failures_are_plain_errors(home, capsys, seams):
     assert run(capsys, "worker", "probe", "nope", *seams["args"])[0] == 2
     add(capsys)

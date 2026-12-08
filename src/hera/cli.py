@@ -2524,6 +2524,10 @@ def _worker_list(a) -> int:
     return 0
 
 
+def _valid_worker_timeout(timeout: float) -> bool:
+    return 0 < timeout < float("inf")
+
+
 def _worker_probe(a) -> int:
     import dataclasses
     import json
@@ -2531,7 +2535,7 @@ def _worker_probe(a) -> int:
     from .privacy.gateway import Destination, Gateway, Segment, WorkerEndpoint
     from .privacy.grants import GrantStore
     from .privacy.labels import LabelStore
-    if not 0 < a.timeout < float("inf"):
+    if not _valid_worker_timeout(a.timeout):
         print("error: --timeout must be finite and above 0", file=sys.stderr)
         return 2
     conn = _open_db()
@@ -2725,6 +2729,9 @@ def _pair(a) -> int:
         print("error: the worker name must be 1 to 32 lowercase letters, digits or dashes, and not 'local'",
               file=sys.stderr)
         return 2
+    if not _valid_worker_timeout(a.timeout):
+        print("error: --timeout must be finite and above 0", file=sys.stderr)
+        return 2
     try:
         line = PR.parse_line(a.line)
     except PR.PairingError as e:
@@ -2735,9 +2742,9 @@ def _pair(a) -> int:
         print(f"error: not an acceptable worker address: {problem}", file=sys.stderr)
         return 2
     labels = _check_worker_labels(a.labels)
-    if labels is None or not a.by.startswith("human:") or len(a.by) == 6 or not a.timeout > 0:
+    if labels is None or not a.by.startswith("human:") or len(a.by) == 6:
         print("error: --labels must be a list from: " + ", ".join(_WORKER_LABELS) + "; --by must look like "
-              "human:<name>; --timeout must be above 0", file=sys.stderr)
+              "human:<name>", file=sys.stderr)
         return 2
     conn = _open_db()
     if conn is None:
