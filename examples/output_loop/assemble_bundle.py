@@ -31,16 +31,15 @@ def decode(text: str, filename: str) -> str:
     return code
 
 
-def assemble(raw: Path, destination: Path, task: str):
-    filename, check = TASKS[task]
-    with raw.open("rb") as stream:
-        authored = decode(stream.read(CAP + 1).decode(), filename)
-    destination.mkdir(mode=0o700)
-    direct, assembled = destination / "direct", destination / "assembled"
-    direct.mkdir()
-    assembled.mkdir()
-    reference = direct / filename
-    reference.write_text(authored)
+def _read_envelope(path: Path) -> str:
+    with path.open("rb") as stream:
+        data = stream.read(CAP + 1)
+    if len(data) > CAP:
+        raise ValueError("artifact envelope too large")
+    return data.decode("utf-8")
+
+
+def _transform(authored: str, filename: str) -> tuple[str, float]:
     request = {"model": MODEL, "temperature": 0, "max_tokens": 4000,
                "chat_template_kwargs": {"enable_thinking": False},
                "messages": [
@@ -61,9 +60,29 @@ def assemble(raw: Path, destination: Path, task: str):
     if choice.get("finish_reason") != "stop" or choice["message"].get("tool_calls"):
         raise ValueError("local assembly did not complete as a single text response")
     model_text = choice["message"]["content"]
-    (destination / "qwen.raw.json").write_text(model_text)
+    return model_text, assembly_s
+
+
+def assemble(raw: Path, destination: Path, task: str, *, replay: Path | None = None):
+    filename, check = TASKS[task]
+    authored = decode(_read_envelope(raw), filename)
+    if replay is not None:
+        model_text = _read_envelope(replay)
+        code = decode(model_text, filename)
+        assembly_s = None
+    destination.mkdir(mode=0o700)
+    direct, assembled = destination / "direct", destination / "assembled"
+    direct.mkdir()
+    assembled.mkdir()
+    reference = direct / filename
+    reference.write_text(authored)
+    if replay is None:
+        model_text, assembly_s = _transform(authored, filename)
+    (destination / "qwen.raw.json").write_bytes(model_text.encode("utf-8"))
+    if replay is None:
+        code = decode(model_text, filename)
     artifact = assembled / filename
-    artifact.write_text(decode(model_text, filename))
+    artifact.write_text(code)
     diff = difflib.unified_diff(authored.splitlines(True), artifact.read_text().splitlines(True),
                                 fromfile=f"direct/{filename}", tofile=f"assembled/{filename}")
     (destination / "assembly.diff").write_text("".join(diff))
@@ -72,7 +91,8 @@ def assemble(raw: Path, destination: Path, task: str):
     direct_ok = check(reference) == 0
     print("Qwen assembled candidate")
     assembled_ok = check(artifact) == 0
-    report = dict(model=MODEL, assembly_s=assembly_s, verify_s=time.monotonic() - start,
+    report = dict(model=MODEL if replay is None else None, assembly_mode="fresh" if replay is None else "replay",
+                  model_calls=1 if replay is None else 0, assembly_s=assembly_s, verify_s=time.monotonic() - start,
                   direct_ok=direct_ok, assembled_ok=assembled_ok,
                   direct_sha256=hashlib.sha256(reference.read_bytes()).hexdigest(),
                   artifact_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())
@@ -85,5 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("raw_reply", type=Path)
     parser.add_argument("new_output_directory", type=Path)
     parser.add_argument("--task", choices=TASKS, default="bundle")
+    parser.add_argument("--replay", type=Path, metavar="SAVED_QWEN_REPLY",
+                        help="verify both saved envelopes offline in a fresh output directory")
     args = parser.parse_args()
-    raise SystemExit(assemble(args.raw_reply, args.new_output_directory, args.task))
+    raise SystemExit(assemble(args.raw_reply, args.new_output_directory, args.task, replay=args.replay))
