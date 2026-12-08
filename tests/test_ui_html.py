@@ -227,14 +227,15 @@ def test_filtered_html_report_only_includes_scoped_attempts(home, tmp_path, caps
     assert "--force" in capsys.readouterr().err
 
 
-def test_filtered_html_invalid_date_does_not_touch_destination(home, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("date", ["not-a-date", "2026-2-01", "2026-02-1", "2026-02-29"])
+def test_filtered_html_invalid_date_does_not_touch_destination(home, tmp_path, capsys, monkeypatch, date):
     def unexpected_read():
         pytest.fail("invalid date opened the report store")
 
     monkeypatch.setattr(readonly, "open_readonly", unexpected_read)
     target = tmp_path / "existing.html"
     target.write_text("existing content")
-    assert cli.main(["report", "--html", str(target), "--force", "--since", "not-a-date"]) == 2
+    assert cli.main(["report", "--html", str(target), "--force", "--since", date]) == 2
     assert target.read_text() == "existing content"
     assert "--since must be a date" in capsys.readouterr().err
 
