@@ -126,3 +126,34 @@ def test_format_followup_rejects_original_receipts_and_forged_append(tmp_path, p
     with pytest.raises(ValueError, match="unapproved format follow-up"):
         collector.collect("claude", tmp_path / "out", "receipt-format-adversarial")
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("body", [
+    b'```json\n{"P":[],"Q":[],"R":[],"S":[]}\n```',
+    b'{"P":[["poll"],["poll"]],"Q":[],"R":[],"S":[]}',
+    b'{"P":[],"P":[],"Q":[],"R":[],"S":[]}',
+    b'{"P":[],"Q":[],"R":[],"S":[],"private":"invented-secret"}',
+])
+def test_collectable_but_invalid_reply_records_rejection(tmp_path, pair, body):
+    scorer, packets = pair
+    source = tmp_path / "collection"
+    source.mkdir()
+    evidence = tmp_path / "evidence"
+    header = json.loads(write(source, packets).read_text())
+    header.pop("reply")
+    header["reviewer"] = header.pop("client")
+    (source / "collection.json").write_text(json.dumps(header))
+    raw = source / "reply.raw"
+    raw.write_bytes(body)
+
+    scorer.import_collection(source, evidence)
+
+    assert scorer.compare(evidence)["codex neutral"] == {"status": "rejected"}
+    saved = json.loads((evidence / "codex-neutral.json").read_text())
+    assert "reply" not in saved and "invented-secret" not in str(saved)
+    assert raw.read_bytes() == body
+    header["prompt_sha256"] = "wrong-digest"
+    (source / "collection.json").write_text(json.dumps(header))
+    with pytest.raises(ValueError, match="frozen prompt"):
+        scorer.import_collection(source, tmp_path / "mismatched")
+    assert not list((tmp_path / "mismatched").glob("*.json"))

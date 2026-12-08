@@ -66,9 +66,15 @@ def import_collection(source, directory, *, protocol=packets, clients=CLIENTS):
              ("prompt_sha256", "protocol_sha256", "budget_per_case", "status")}
     value.update(client=client, arm=arm)
     if metadata["status"] == "collected":
-        value["model"] = metadata.get("model")
-        value["reply"] = json.loads(read_small(source / "reply.raw").decode(),
-                                    object_pairs_hook=unique, parse_constant=reject_constant)
+        try:
+            reply = json.loads(read_small(source / "reply.raw").decode(),
+                               object_pairs_hook=unique, parse_constant=reject_constant)
+            proposals(reply)
+        except (ValueError, RecursionError):
+            # Keep the original bytes in the collection. Only the outcome belongs in the evidence.
+            value["status"] = "rejected"
+        else:
+            value.update(model=metadata.get("model"), reply=reply)
     elif metadata["status"] == "blocked_before_submission":
         value["status"] = "blocked"
     directory.mkdir(parents=True, exist_ok=True)
@@ -151,13 +157,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, default=HERE / "evidence")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--import-collection", type=Path)
+    parser.add_argument("--import-collection", type=Path, action="append", default=[])
     parser.add_argument("--format-followup", action="store_true")
     args = parser.parse_args()
     mode = {"protocol": followup, "clients": ("claude",)} if args.format_followup else {}
     try:
-        if args.import_collection:
-            import_collection(args.import_collection, args.evidence, **mode)
+        for source in args.import_collection:
+            import_collection(source, args.evidence, **mode)
         result = compare(args.evidence, **mode)
     except (ValueError, OSError) as exc:
         parser.exit(2, f"invalid comparison evidence: {exc}\n")
