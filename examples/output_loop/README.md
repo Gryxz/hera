@@ -53,3 +53,14 @@ for task, (filename, check) in TASKS.items():
         raise SystemExit(1)
 PY
 ```
+
+## Check subscription headroom
+
+From the checkout root, use the same previously trusted, empty scratch directory the Claude Code subscription preflight uses. Both probes query the installed clients without an inference prompt. Claude is checked with its Sonnet alias. Codex is checked through its app-server account rate limits. The output contains only normalized percentages and reset timestamps. Codex can be checked on its own when Claude explicitly requests a decision.
+
+```sh
+python3.12 -m examples.output_loop.quota_status --claude-cwd /tmp/EXISTING-EMPTY-TRUSTED-DIR
+python3.12 -m examples.output_loop.quota_status --provider codex
+```
+
+Treat a full weekly window as the end of the authorized week. With weekly headroom and a full session window, run offline work and recheck after the reported session reset. Unverified limits need a fresh check before submission. The percentage-points-per-hour figure is the remaining weekly percentage divided by time to reset. Use it to spot lag or an unusually expensive batch. It is not a per-call token budget. Claude Code's usage screen has rounded percentages and may take time to refresh. Neither reading reflects work still in flight.
