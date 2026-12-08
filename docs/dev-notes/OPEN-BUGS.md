@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Gateway and Rust follow-ups (WORK-QUEUE section R)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| GATEWAY-PROXY-1 | low | `privacy/gateway.py` `Gateway._post`: `urllib.request.Request(...)`, then `remote_proxy_for` | A remote model URL that `urlsplit` rejects (`https://[::1/v1`) passes `add_destination` and `_decide` and gets its "sent" row; then `ValueError` escapes `_post` and `send`. It comes first from building the urllib `Request` (its `request_host` runs `urlparse`), before the transport is chosen, so it happens under every `HERA_GATEWAY` mode and without `HERA_HTTPS_PROXY`; `remote_proxy_for`, which the R7-A integration review named, would raise the same right after. The caller gets no `SendResult` for that row, and `BaseProvider.complete` passes the `ValueError` past the agent loop's provider-error handling. Nothing is transmitted. Same code path as the refuted GATEWAY-3, whose "fail-closed in effect" still holds but which assumed the proxy was needed; recorded again because the R7-A review re-found it and WORK-QUEUE R12 turns it into a transport error. Test: `tests/test_gateway_proxy_url.py`. | A provider URL in config that `urlsplit` rejects (the config keeps it; only the snapshot drops it) |
+
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
@@ -43,7 +49,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 
 ### Refuted by the skeptics (tests deleted, listed so nobody re-reports them)
 - GATEWAY-2: The NO_PROXY bypass is real but harmless: it needs the user's own environment or system settings, and the result is a direct TLS connection to the provider they already approved, so the safety rule (local sends never leave through a proxy) still holds; test deleted.
-- GATEWAY-3: It is only reachable through the user's own malformed provider URL in config plus HERA_HTTPS_PROXY, and nothing is transmitted: the error is a loud ValueError from the user's own typo, so it is fail-closed in effect; test deleted.
+- GATEWAY-3: It is only reachable through the user's own malformed provider URL in config plus HERA_HTTPS_PROXY, and nothing is transmitted: the error is a loud ValueError from the user's own typo, so it is fail-closed in effect; test deleted. Recorded again as GATEWAY-PROXY-1 (WORK-QUEUE R11).
 - LABELS-3: Only the exception type differs: the run, continue, freeze and worker call sites catch Exception, and the providers check/probe/pair call sites that do traceback are already OPEN BUG CLI-3, which shows that even a ValueError from a TOML parse error is not caught there, so changing the type would fix nothing.
 - DECIDE-3: calibrate has no callers in src/ and fit_temperature keeps T within [0.05, 20], so only a direct library call with a temperature like 1e-320 gives NaN; the module only promises to refuse NaN inputs, so this is harmless.
 - DECIDE-4: A collision needs a NUL inside decision_type, and the only caller in src/ (the orchestrator) uses fixed NUL-free types; with a NUL-free type the NUL-joined bytes are unambiguous, so this is reachable only by calling the library directly.
