@@ -41,12 +41,8 @@ def _worker_ancestors(conn, content_hash: str) -> set[str]:
     return found
 
 
-# ---------------------------------------------------------------- DACP-F4
+# ---------------------------------------------------------------- DACP-F4 (fixed by T37)
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG DACP-F4: the evaluation candidate theta + delta of a worker "
-                   "delta equal to -theta is the zero state, which put_tensors stores at salt 0 as the shared "
-                   "genesis_state; its label gains the worker delta, so every later preflight on the layout is "
-                   "refused")
 def test_negating_delta_cannot_poison_genesis_lineage(world, monkeypatch, hera_home):
     driver = world.driver()
     assert finish(driver, 1).state is rounds.RoundState.COMMITTED

@@ -18,14 +18,14 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 
 ## Found while designing DACP
 
-DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4 was
-reproduced in the architect answers (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 10).
+DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,
+reproduced in the architect answers (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 10), is fixed by T37 (see
+"Fixed").
 
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
 | DACP-F1 | medium | `dhca/transfer.py:283-305` `scan_artifact` with `privacy/gate.py:22`; contrast `privacy/control_scan.py:39-49` | A stored artifact that *names* SHA-256 hashes in hex (a `hera-tree/1` manifest, a job spec's `inputs`) is scanned as raw bytes. About 1 random hash in 500 holds a digit run the card or tracking rule reads as personal data (measured: 40 of 20,000 single hashes; 47 of 3,000 eight-member manifests). The finding goes into the artifact's label and the gate then permits nothing remote, so that tree or spec can never be sent to a worker, and no grant overrides it. W4.G solved the same problem for control headers only. Content-derived, so retrying does not help. Test: `tests/test_open_dacp.py::test_member_hash_in_a_tree_manifest_does_not_block_sending`. The fix touches the privacy path and waits for the owner's answer to WORK-QUEUE Q5. | any `Dispatcher.run_job` whose input tree manifest or job spec holds such a hash (`hera verify --worker`) |
 | DACP-F2 | low | `worker/runtime.py:300-303` (`put_tree`, `put`), `worker/server.py` (no collection anywhere) | Every job stores its whole workspace tree, stdout and stderr in the worker's `store_root`, and nothing ever removes them: the worker program has no index and no gc. A long-lived worker fills its disk. Test: `tests/test_open_dacp.py::test_a_released_job_leaves_nothing_in_the_worker_store` (after `release`, the 5 objects the job added are all still in `store_root`). The test takes `release` as the point after which a job's products may go; the intended design waits for the owner's answer to WORK-QUEUE Q6, and the test follows that answer. | every job a worker runs |
-| DACP-F4 | medium | `dacp/coordinator.py:983-989` (evaluation candidates) and `:242-243` (`create_job` genesis) with `dacp/labels.py:152-161` `put_tensors` and `:100-111` `_write_label`; `artifacts/index.py:107` `record` keeps the first origin; refused at `coordinator.py:328-348` `_check_job_provenance` | `put_tensors` always starts at salt 0, so a tensor file the coordinator derives from worker data silently becomes any byte-identical object already indexed, and that object's label gains the new parents. In a round after the first, a worker returns `delta = -state`. Its slot is correctly rejected (`probe`) and the round commits, but its evaluation candidate `theta + delta` is all zeros: the zero genesis state at salt 0. The genesis label now derives from the worker's delta, so `_check_job_provenance` refuses every later preflight and slot. The following rounds lease nothing and end ABANDONED, and the job stalls for good. The zero genesis depends only on the B layout, so every job on that base model and layout shares the object and its label. **Impact: every job on that layout created before the fix** is refused at preflight on that machine, because labels are never repaired; only a job created after the fix gets its own genesis object. A denial of service that fails closed. Test: `tests/test_open_dacp.py::test_negating_delta_cannot_poison_genesis_lineage`. Fix: ticket T37. | one training delivery from any participating worker, in any round after the first (`hera dacp run`) |
 
 ### Refuted while writing the tests (listed so nobody re-reports them)
 - DACP-F3 (`dhca/leases.py:39`, `201-204`; `worker/server.py:131`): "`max_lease_total_ms` (30 min) equals the
@@ -77,6 +77,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 
 | ID | Commit | Summary |
 |---|---|---|
+| DACP-F4 | C21: T37 no-alias rule | A tensor file the coordinator derives from worker data takes a fresh salt instead of becoming a byte-identical indexed object, an unchanged state or momentum reuses the predecessor's file, and each job writes its own genesis objects, so a negating delta no longer adds worker ancestry to the genesis label. Labels are never repaired: a job created before the fix whose genesis label was poisoned stays refused at preflight. Test: `tests/test_open_dacp.py::test_negating_delta_cannot_poison_genesis_lineage`. |
 | SCANNERS-7 | D8 | Inspect at most 19 digit groups per window without copying the remaining list. |
 | PROVIDERS-7 | D9 | Include cached input in the provider diagnostic. |
 | TOOLPACKS-6 | D10 | Persist both kinds of command output truncation in tool-use records. |

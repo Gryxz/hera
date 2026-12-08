@@ -239,8 +239,9 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
                    for content_hash in (base_model, train_set, eval_sets, heldout_list)]
         a_file = labels.put_tensors(conn, store, gateway, seeds.make_a(bytes.fromhex(seed_hex), a_layout),
                                     kind="config", parents=parents)
+        # T37: each job gets its own genesis object, at the first salt no indexed object has.
         genesis_state = labels.put_tensors(conn, store, gateway, tensorfile.zeros_like(b_layout),
-                                           kind="checkpoint", parents=parents)
+                                           kind="checkpoint", parents=parents, fresh=True, reuse=False)
         manifest = records.JobManifest(
             **supplied, job_id=job_id, coordinator_id=coordinator_id, seed=seed_hex,
             base_model=base_model, train_set=train_set, eval_sets=eval_sets, heldout_list=heldout_list,
@@ -986,7 +987,7 @@ class RoundDriver:
             candidate = aggregate.sub(theta, aggregate.scale(deliveries[n].delta, -1))
             candidates.append(labels.put_tensors(
                 conn, self.store, self.gateway, candidate, kind="checkpoint",
-                parents=[index.label_id(head.state), index.label_id(delta_hashes[n])], scan=False))
+                parents=[index.label_id(head.state), index.label_id(delta_hashes[n])], scan=False, fresh=True))
         eval1, report1 = evaluate(candidates, ("probe", "canary"))
         baseline = report1.scores[0]
         for slot, score in zip(screened, report1.scores[1:], strict=True):
@@ -1053,10 +1054,13 @@ class RoundDriver:
         new_state, new_velocity, info = aggregate.aggregate_round(theta, velocity, deltas, m)
         for n, cos in zip(accepted, info["cos_e6"], strict=True):
             dstore.upsert_slot(conn, self.job_id, lineage, no, round_.slots[n], cos_e6=cos)
+        # Local candidate only; checkpoints.commit scans the committed state and momentum. Its parents include the
+        # manifest and the head checkpoint, so commit reuses this exact file (T37).
         new_state_hash = labels.put_tensors(
             conn, self.store, self.gateway, new_state, kind="checkpoint",
-            parents=[index.label_id(head.state), *(index.label_id(delta_hashes[n]) for n in deltas)],
-            scan=False)  # local candidate only; checkpoints.commit scans committed state and momentum
+            parents=[index.label_id(self.job_hash), index.label_id(head_hash), index.label_id(head.state),
+                     *(index.label_id(delta_hashes[n]) for n in deltas)],
+            scan=False, fresh=True)
 
         measure_heldout = (m.eval_every and no % m.eval_every == 0) or no == m.rounds_max
         sets = ("probe", "canary", "regress") + (("heldout",) if measure_heldout else ())

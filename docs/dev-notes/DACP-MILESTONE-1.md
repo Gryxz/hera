@@ -778,6 +778,21 @@ well under a second per round (measured here). Wall-clock share is an acceptance
   referenced through `dacp_slots`; bundles through `dacp_checkpoints`.
 - **Worker disk.** A worker's store is never collected (appendix A, F2). M1 documents a manual cleanup command for
   the worker's `store_root` between jobs.
+- **No aliasing (T37; architect answer 2026-12-02, section 10).** The index keeps the first origin of a hash and a
+  label only ever gains parents, so a file the coordinator writes must never land on a byte-identical object that
+  already exists (OPEN-BUGS DACP-F4). A tensor file derived from worker data (evaluation candidates, the pre-gate
+  new state, and the state, momentum and bundle of `checkpoints.commit`) takes the first salt whose hash is neither
+  scanner-blocked nor already indexed (`labels.put_tensors(..., fresh=True)`). The one exception is a `local:dacp`
+  object whose label already lists every requested parent: a re-put after a restart, which changes no label, and
+  the way `commit` reuses the pre-gate state, whose parents include the manifest and the head checkpoint. A state or
+  momentum whose tensors equal the predecessor's (the SGD momentum) names the predecessor's file and writes no
+  label; the gate then evaluated the same tensors at another salt. Each job has its own genesis objects:
+  `create_job` writes `genesis_state` at the first salt that no indexed object has, `checkpoints.genesis` checks
+  that stored file and adds only the manifest as a parent, and the zero momentum takes such a salt too.
+  `recompute` and `_genesis_ok` read the salt from each file, so any salt verifies here and on an importer (6.4
+  step 4 is unchanged). No label is ever repaired: a job created before T37 whose genesis label gained worker
+  ancestry stays refused at preflight, and only a job created after T37 gets its own genesis. Known limit: salts
+  stop at 4095 and each job uses two salts of its layout's zero file, so at the cap `create_job` fails closed.
 
 ### 6.1a Scan cost and the base weights (architect answer, 2026-12-02)
 
