@@ -4,6 +4,7 @@ import re
 import sqlite3
 import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -155,6 +156,25 @@ def test_cli_writes_a_report_from_a_real_store(home, capsys):
     assert "&lt;script&gt;" in doc and "pc-2" in doc
     for bad in FORBIDDEN:
         assert bad not in low, bad
+
+
+def test_html_snapshot_keeps_one_read_view_during_a_concurrent_commit(home, monkeypatch):
+    with closing(sqlite3.connect(paths.db_path())) as writer, writer:
+        writer.execute("CREATE TABLE report_fixture(state TEXT NOT NULL)")
+        writer.execute("INSERT INTO report_fixture VALUES ('before')")
+
+    collect_all = H.collect_all
+
+    def collect_with_interleaved_write(conn):
+        assert conn.execute("SELECT state FROM report_fixture").fetchone()[0] == "before"
+        with closing(sqlite3.connect(paths.db_path())) as writer, writer:
+            writer.execute("UPDATE report_fixture SET state = 'after'")
+        assert conn.execute("SELECT state FROM report_fixture").fetchone()[0] == "before"
+        return collect_all(conn)
+
+    monkeypatch.setattr(H, "collect_all", collect_with_interleaved_write)
+    assert cli.main(["report", "--html", "snapshot.html"]) == 0
+    assert (home / "reports" / "snapshot.html").is_file()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
