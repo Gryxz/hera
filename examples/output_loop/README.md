@@ -41,17 +41,12 @@ The M1 Pro produced both candidates using the installed Codex CLI with Sol and a
 
 The assembly and verification process peaked at 26.30 MiB and 26.16 MiB RSS, respectively for the two runs. Those figures omit the persistent MLX server. Its peak memory and billed cost are unavailable. The evidence folders include the approved prompt digest, accepted Codex and Qwen replies, final artifact and hash, and assembly diff. The completed trials used Codex. Claude Code is an available collector option with separate eligibility checks. Live DACP remained idle.
 
-Replay both deliveries with no model calls from the checkout root:
+Replay both saved envelopes for a delivery into a fresh directory. This command runs both sandboxed verifiers and records the output digests, diff, and verification time. Replay records zero model calls and leaves the historical model and assembly time unknown.
 
 ```sh
-PYTHONPATH=src python3.12 - <<'PY'
-from pathlib import Path
-from examples.output_loop.assemble_bundle import TASKS
-for task, (filename, check) in TASKS.items():
-    source = (Path("examples/output_loop/verified") / task / filename).resolve()
-    if check(source):
-        raise SystemExit(1)
-PY
+stage=$(mktemp -d)
+saved=examples/output_loop/verified/bundle
+PYTHONPATH=src python3.12 -m examples.output_loop.assemble_bundle "$saved/codex.raw.json" "$stage/replayed" --task bundle --replay "$saved/qwen.raw.json"
 ```
 
 ## Check subscription headroom
