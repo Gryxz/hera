@@ -68,6 +68,9 @@ These differences from the Python transport are known and accepted by the plan:
 - Under `HERA_GATEWAY=rust` with the child unusable, a tool send, or a worker send to a host
   name, is blocked as "... did not resolve": the gateway rewrites every resolver exception
   (GW:803, GW:1156). Nothing falls back; `describe` names the cause.
+- One child serves one call at a time. A model send that waits for another call longer than its
+  deadline plus the reply grace ends with `TOOL_TIMEOUT` and nothing sent (NATIVE-2); the Python
+  transport does not wait.
 """
 from __future__ import annotations
 
@@ -81,6 +84,7 @@ import re
 import struct
 import subprocess
 import threading
+import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
@@ -137,6 +141,11 @@ class NativeGatewayError(Exception):
     def __init__(self, message: str, *, may_have_arrived: bool = False) -> None:
         super().__init__(message)
         self.may_have_arrived = may_have_arrived
+
+
+class NativeGatewayBusy(TimeoutError):
+    """Another call held the client past this call's own time; nothing was sent to the child. A
+    `TimeoutError`, as `NativeConnection.connect` raises when the client stays busy."""
 
 
 # Stand-ins for exception classes of `ssl`, `socket` and `http.client`, which this module may not
@@ -414,16 +423,34 @@ class _Child:
     def alive(self) -> bool:
         return self.process.poll() is None
 
-    def write(self, frame: bytes) -> None:
-        """Write one whole frame. A child that is gone, or a pipe that breaks, is `_ChildLost` with
-        nothing written: a frame cut short is refused whole by the child (`truncated_frame`)."""
+    def write(self, frame: bytes, timeout: float) -> None:
+        """Write one whole frame within `timeout` seconds. A child that is gone, or a pipe that
+        breaks, is `_ChildLost` with nothing written: a frame cut short is refused whole by the
+        child (`truncated_frame`). A child that has not taken the frame in time, because it stopped
+        reading its stdin, is killed (NATIVE-2): `NativeGatewayError`, which says the frame may
+        have arrived unless the write failed when the child died."""
         if not self.alive():
             raise _ChildLost(written=False)
-        try:
-            self.process.stdin.write(frame)
-            self.process.stdin.flush()
-        except (OSError, ValueError):
-            raise _ChildLost(written=False) from None
+        failed: list[BaseException] = []
+
+        def put() -> None:
+            try:
+                self.process.stdin.write(frame)
+                self.process.stdin.flush()
+            except (OSError, ValueError) as e:
+                failed.append(e)
+        writer = threading.Thread(target=put, daemon=True)
+        writer.start()
+        writer.join(max(timeout, 0.0))
+        if writer.is_alive():
+            self.process.kill()             # the blocked write fails once the child is gone
+            writer.join(5)
+            if not writer.is_alive():       # closing stdin under a blocked write would wait on it
+                self.kill()
+            raise NativeGatewayError("the gateway child did not read a request in time",
+                                     may_have_arrived=not failed)
+        if failed:
+            raise _ChildLost(written=False)
 
     def read(self, timeout: float) -> Reply:
         """The next reply. No reply in time, or a protocol error, kills the child."""
@@ -451,10 +478,10 @@ class _Child:
     def shutdown(self) -> None:
         """Ask the child to exit (`shutdown`, then end of stdin); kill it if it does not."""
         try:
-            self.write(encode_frame({"type": "shutdown"}))
+            self.write(encode_frame({"type": "shutdown"}), 2)
             self.process.stdin.close()
             self.process.wait(timeout=2)
-        except (_ChildLost, OSError, ValueError, subprocess.TimeoutExpired):
+        except (_ChildLost, NativeGatewayError, OSError, ValueError, subprocess.TimeoutExpired):
             pass
         self.kill()
 
@@ -508,8 +535,9 @@ class Client:
     lost child is never asked again: the result is a `NativeGatewayError` with `may_have_arrived`.
     `hello`, `configure`, `resolve`, `open` and `close` are safe to send again once.
 
-    The lock is re-entrant. Each round trip takes it, and a connection holds it from `open` until
-    it is closed, so no other call can drop the held connection in between (amendment A1)."""
+    The lock is re-entrant. Each round trip takes it, waiting no longer than its own timeout, and a
+    connection holds it from `open` until it is closed, so no other call can drop the held
+    connection in between (amendment A1)."""
 
     def __init__(self, argv: Sequence[str | os.PathLike], *, allow_test_binary: bool = False,
                  test_resolve: Iterable[tuple[str, str]] = (),
@@ -616,8 +644,11 @@ class Client:
     def _request(self, header: dict, body: bytes = b"", *, wanted: list[dict] | None,
                  timeout: float, expect: tuple[str, ...], resend: bool = True) -> Reply:
         """Send one request to a running, configured child and return its reply, restarting the
-        child once by the rule in the class docstring."""
-        with self._lock:
+        child once by the rule in the class docstring. Another call that holds the client for
+        longer than `timeout` makes this one `NativeGatewayBusy`, with nothing sent (NATIVE-2)."""
+        if not self._lock.acquire(timeout=max(timeout, 0.0)):
+            raise NativeGatewayBusy("the gateway child stayed busy past the deadline")
+        try:
             for attempt in (1, 2):
                 child = self._running_child()
                 try:
@@ -633,13 +664,17 @@ class Client:
                     raise NativeGatewayError("the gateway child stopped",
                                              may_have_arrived=lost.written) from None
             raise AssertionError("unreachable")
+        finally:
+            self._lock.release()
 
     def _once(self, child: _Child, header: dict, body: bytes, timeout: float,
               expect: tuple[str, ...]) -> Reply:
-        """Write one frame and read its reply. A reply of the wrong type or id kills the child."""
-        child.write(encode_frame(header, body))
+        """Write one frame and read its reply, both within `timeout` seconds. A reply of the wrong
+        type or id kills the child, and so does a frame it does not read in time."""
+        frame, end = encode_frame(header, body), time.monotonic() + timeout
         try:
-            reply = child.read(timeout)
+            child.write(frame, timeout)
+            reply = child.read(end - time.monotonic())
         except NativeGatewayError:
             self._forget_child()
             raise
@@ -666,7 +701,7 @@ class Client:
         return child
 
     def _hello(self, child: _Child) -> None:
-        child.write(encode_frame({"type": "hello", "proto": PROTOCOL_VERSION}))
+        child.write(encode_frame({"type": "hello", "proto": PROTOCOL_VERSION}), HELLO_TIMEOUT_S)
         reply = child.read(HELLO_TIMEOUT_S)
         if reply.type != "hello_ok":
             raise NativeGatewayError(f"answered hello with {reply.type}")
@@ -931,6 +966,9 @@ class NativeTransport:
             return self._post(gateway, dest, payload, proxies)
         except NativeGatewayUnavailable:
             return _transport_failure("NativeGatewayUnavailable", may_have_arrived=False)
+        except NativeGatewayBusy:               # another call held the client past the deadline
+            return SendResult(sent=False, reason=TOOL_TIMEOUT, transport_error=True,
+                              may_have_arrived=False)
         except NativeGatewayError as e:
             return _transport_failure("NativeGatewayError", may_have_arrived=e.may_have_arrived)
         except Exception:                       # unknown: unrecorded spend is the unsafe side

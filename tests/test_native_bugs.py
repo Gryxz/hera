@@ -153,10 +153,7 @@ def test_a_model_url_with_a_tab_cr_or_lf_gives_the_python_result(tmp_path, clien
 # A send must end within its destination's deadline (`timeout_s`, here 0.5 s) plus the reply grace
 # (`REPLY_GRACE_S`, here 0.2 s). BOUND_S adds room for a slow machine; STALL_S is how long the
 # child reads nothing, well past BOUND_S, after which the child goes on and the send completes.
-NATIVE_2 = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="OPEN BUG NATIVE-2: _Child.write and the client lock have no timeout, so a child that "
-           "stops reading its stdin, or another call holding the client, keeps a send past its deadline")
+# Fixed by a bounded `_Child.write` and a bounded wait for the client lock in `Client._request`.
 BOUND_S, STALL_S = 3.0, 6.0
 
 
@@ -174,7 +171,6 @@ def send_in_thread(client, data: bytes) -> tuple[threading.Thread, list]:
     return thread, results
 
 
-@NATIVE_2
 def test_a_child_that_stops_reading_cannot_hold_a_send_past_its_deadline(tmp_path, clients,
                                                                          monkeypatch):
     monkeypatch.setattr(native, "REPLY_GRACE_S", 0.2)
@@ -196,7 +192,6 @@ def test_a_child_that_stops_reading_cannot_hold_a_send_past_its_deadline(tmp_pat
         sending.join(STALL_S + 30)
 
 
-@NATIVE_2
 def test_a_send_waits_for_a_busy_client_only_until_its_deadline(tmp_path, clients, monkeypatch):
     monkeypatch.setattr(native, "REPLY_GRACE_S", 0.2)
     client, log = clients(tmp_path, replies={"exchange": [{"status": 200, "body": "ok"}]})

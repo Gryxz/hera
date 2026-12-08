@@ -16,12 +16,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-## Gateway and Rust follow-ups (WORK-QUEUE section R)
-
-| ID | Sev | Where | Bug | Reachable from |
-|---|---|---|---|---|
-| NATIVE-2 | low | `privacy/native.py` `_Child.write` and the lock taken by `Client._request` | `_Child.write` writes a frame to the child's stdin with no timeout, and `Client._request` waits for the client lock with no timeout. A child that stops reading its stdin blocks the write of any frame longer than the pipe buffer (64 KiB on macOS and Linux) for as long as it stays that way. The read timeout never starts, so the destination's `timeout_s` is not kept. The writer holds the client lock meanwhile, and every other call waits behind it with no limit; a model send also waits with no limit behind a tool or worker call, which holds the lock from `connect` to `close`. Measured with a stalled fake child: a 1 MiB model send with a 0.5 s deadline returned only when the child read again (6 s); a 13-byte one ended at 0.74 s through the read timeout. R4 review finding (b). Tests: `tests/test_native_bugs.py` (2 strict xfails, child `tests/fixtures/stalling_gateway_child.py`). | A `hera-gateway` child that stops reading stdin while a model or worker payload over 64 KiB is written; any model send while another call holds the client (`HERA_GATEWAY=auto` with the binary installed, or `rust`) |
-
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
@@ -70,6 +64,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | UI-1 | D14 | Read the same pinned rollback head in DACP summaries and details. |
 | GATEWAY-PROXY-1 | R12 | A model URL that `urlsplit` rejects ends as `transport error: ValueError` (`may_have_arrived` False) beside its "sent" row, under every `HERA_GATEWAY` mode and with or without `HERA_HTTPS_PROXY`: `_post` builds the urllib `Request` and runs `remote_proxy_for` inside one `except ValueError`. |
 | NATIVE-1 | R14 | A model URL with a tab, CR or LF gets the Python transport's result through the child too: `NativeTransport._post` reads the URL as urllib does (`_urllib_refusal`: `unwrap`, fragment dropped, `_splittype`, `_splithost`) and, where urllib refuses it before connecting (`InvalidURL`, `ValueError`, `URLError`), returns that transport error with `may_have_arrived` True before any frame is sent. URLs urllib sends are sent as before. |
+| NATIVE-2 | R16 | A send can no longer be held past its deadline by the native transport: `_Child.write` writes on a helper thread and gives up after the call's timeout, killing a child that does not read its stdin (`transport error: NativeGatewayError`, `may_have_arrived` False unless the frame was fully written), and `_once` bounds the write and the read together. `Client._request` waits for the lock no longer than the call's timeout (`NativeGatewayBusy`, a `TimeoutError`); a model send then ends with `TOOL_TIMEOUT` and nothing sent. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
