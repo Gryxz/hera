@@ -51,3 +51,36 @@ def test_limited_week_takes_priority_and_codex_timestamps_are_separate(quota):
     assert quota.recommendation(finished) == ("wait_for_week", "2026-12-08T03:20:00-05:00")
     with pytest.raises(ValueError):
         quota.parse_codex({"primary": primary}, now)
+
+
+def test_claude_waits_for_both_rows_after_loading(quota, monkeypatch):
+    now = datetime(2026, 12, 8, 2, tzinfo=quota.TORONTO)
+    loading = b"Sonnet 5.5 \xc2\xb7 Claude Pro\nLoading usage data..."
+    partial = loading + b"\nCurrent session 11% used Resets 4:19am (America/Toronto)"
+    complete = partial + b"\nCurrent week (all models) 9% used Resets Dec 8 at 10:59pm (America/Toronto)"
+
+    def chunks(fd, timeout):
+        assert fd == 4
+        assert timeout > 6
+        yield loading
+        yield partial
+        yield complete
+        pytest.fail("the probe kept waiting after receiving both limits")
+
+    monkeypatch.setattr(quota, "read_chunks", chunks)
+    assert quota.read_claude_usage(4, now) == quota.parse_claude(complete, now)
+
+
+@pytest.mark.parametrize(
+    ("display", "reason"),
+    [
+        (b"Loading usage data...", "usage_loading_timeout"),
+        (b"Loading usage data... Failed to load usage data: private text", "usage_fetch_failed"),
+        (b"Unrecognized terminal output", "usage_rows_unavailable"),
+    ],
+)
+def test_claude_unavailable_uses_fixed_diagnostic(quota, monkeypatch, display, reason):
+    monkeypatch.setattr(quota, "read_chunks", lambda fd, timeout: iter([display]))
+    now = datetime(2026, 12, 8, 2, tzinfo=quota.TORONTO)
+    with pytest.raises(quota.ClaudeUsageUnavailable, match=f"^{reason}$"):
+        quota.read_claude_usage(4, now)

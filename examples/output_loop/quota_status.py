@@ -27,6 +27,15 @@ CLAUDE_ROWS = re.compile(
     r"\d{1,2}:\d{2}\s*[ap]m)\s*\(America/Toronto\)", re.I,
 )
 CAP = 262_144
+CLAUDE_USAGE_TIMEOUT = 20
+
+
+class ClaudeUsageUnavailable(ValueError):
+    """A fixed diagnostic safe to report without retaining terminal output."""
+
+
+def terminal_text(data: bytes) -> str:
+    return " ".join(ANSI.sub(" ", data.decode("utf8", errors="replace")).split())
 
 
 def window(used, reset, now):
@@ -53,8 +62,7 @@ def claude_reset(label, now):
 
 def parse_claude(data, now):
     # Cursor motion in this view separates visible labels from values. No payload text is retained.
-    clean = ANSI.sub(" ", data.decode("utf8", errors="replace"))
-    clean = " ".join(clean.split())
+    clean = terminal_text(data)
     if not re.search(r"Sonnet\s+[\d.]+\s*·\s*Claude\s+Pro", clean, re.I):
         raise ValueError("Sonnet Pro session was not shown")
     windows = {}
@@ -64,6 +72,21 @@ def parse_claude(data, now):
     if set(windows) != {"session", "week"}:
         raise ValueError("both Claude limits were not visible")
     return windows
+
+
+def read_claude_usage(fd: int, now: datetime) -> dict:
+    data = b""
+    for data in read_chunks(fd, CLAUDE_USAGE_TIMEOUT):
+        clean = terminal_text(data).casefold()
+        if "failed to load usage data" in clean:
+            raise ClaudeUsageUnavailable("usage_fetch_failed")
+        try:
+            return parse_claude(data, now)
+        except ValueError:
+            continue
+    if "loading usage data" in terminal_text(data).casefold():
+        raise ClaudeUsageUnavailable("usage_loading_timeout")
+    raise ClaudeUsageUnavailable("usage_rows_unavailable")
 
 
 def parse_codex(document, now):
@@ -130,15 +153,7 @@ def claude_usage(directory, now):
         proc = subprocess.Popen(command, cwd=directory, stdin=slave, stdout=slave, stderr=slave,
                                 env=safe_env(), start_new_session=True)
         try:
-            last = None
-            for data in read_chunks(master, 6):
-                try:
-                    last = parse_claude(data, now)
-                except ValueError:
-                    continue
-            if last is not None:
-                return last
-            raise ValueError("Claude usage display did not yield a verified snapshot")
+            return read_claude_usage(master, now)
         finally:
             stop(proc)
     finally:
@@ -205,6 +220,8 @@ def main():
             hours_left = (datetime.fromisoformat(week["resets_at"]).timestamp() - now.timestamp()) / 3600
             report[name] = {"status": state, "resume_at": reset, "windows": windows,
                             "weekly_percentage_points_per_hour": round(week["remaining_percent"] / hours_left, 2)}
+        except ClaudeUsageUnavailable as exc:
+            report[name] = {"status": "unverified", "reason": str(exc)}
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             report[name] = {"status": "unverified"}
     print(json.dumps(report, indent=2))

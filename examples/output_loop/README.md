@@ -56,7 +56,7 @@ PY
 
 ## Check subscription headroom
 
-From the checkout root, use the same previously trusted, empty scratch directory the Claude Code subscription preflight uses. Both probes query the installed clients without an inference prompt. Claude is checked with its Sonnet alias. Codex is checked through its app-server account rate limits. The output contains only normalized percentages and reset timestamps. Codex can be checked on its own when Claude explicitly requests a decision.
+From the checkout root, use the same previously trusted, empty scratch directory the Claude Code subscription preflight uses. Both probes query the installed clients without an inference prompt. Claude is checked with its Sonnet alias. Codex is checked through its app-server account rate limits. The output contains normalized percentages and reset timestamps or a fixed reason when the Claude usage screen fails, times out while loading, or lacks the required rows. The check waits up to 20 seconds and returns as soon as both windows are verified. Codex can be checked on its own when Claude explicitly requests a decision.
 
 ```sh
 python3.12 -m examples.output_loop.quota_status --claude-cwd /tmp/EXISTING-EMPTY-TRUSTED-DIR
