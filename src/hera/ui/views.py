@@ -223,12 +223,13 @@ def _dacp_head(conn: sqlite3.Connection, job_id: str):
         (job_id, f"dacp:{job_id}:head")).fetchone()
 
 
-def dacp_jobs(conn: sqlite3.Connection) -> tuple[DacpJob, ...]:
+def dacp_jobs(conn: sqlite3.Connection, *, limit: int | None = None) -> tuple[DacpJob, ...]:
     if not _has_tables(conn, "dacp_jobs", "dacp_rounds", "dacp_checkpoints"):
         return ()
     out = []
     for job_id, status, task_id in conn.execute(
-            "SELECT job_id, status, task_id FROM dacp_jobs ORDER BY created_at DESC, job_id"):
+            "SELECT job_id, status, task_id FROM dacp_jobs ORDER BY created_at DESC, job_id LIMIT ?",
+            (-1 if limit is None else limit,)):
         head = _dacp_head(conn, job_id)
         by_state = tuple((r[0], r[1]) for r in conn.execute(
             "SELECT state, COUNT(*) FROM dacp_rounds WHERE job_id=? GROUP BY state ORDER BY state", (job_id,)))
