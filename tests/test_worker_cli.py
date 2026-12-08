@@ -241,6 +241,17 @@ def test_probe_refuses_a_certificate_that_is_not_the_pinned_one(home, capsys, se
     assert not [e for e in seams["log"] if e[0] == "request"]                  # nothing was sent
 
 
+@pytest.mark.parametrize("timeout", ["inf", "nan", "-inf", "0", "-1"])
+def test_probe_rejects_invalid_timeout_before_opening_store(capsys, monkeypatch, timeout):
+    def unexpected_read():
+        pytest.fail("invalid timeout opened the store")
+
+    monkeypatch.setattr(cli, "_open_db", unexpected_read)
+    code, out, err = run(capsys, "worker", "probe", "pc-1", f"--timeout={timeout}")
+    assert (code, out) == (2, "")
+    assert "--timeout must be finite and above 0" in err
+
+
 def test_probe_failures_are_plain_errors(home, capsys, seams):
     assert run(capsys, "worker", "probe", "nope", *seams["args"])[0] == 2
     add(capsys)

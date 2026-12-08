@@ -2531,6 +2531,9 @@ def _worker_probe(a) -> int:
     from .privacy.gateway import Destination, Gateway, Segment, WorkerEndpoint
     from .privacy.grants import GrantStore
     from .privacy.labels import LabelStore
+    if not 0 < a.timeout < float("inf"):
+        print("error: --timeout must be finite and above 0", file=sys.stderr)
+        return 2
     conn = _open_db()
     if conn is None:
         return 1
@@ -2550,9 +2553,6 @@ def _worker_probe(a) -> int:
         except CredentialError as e:
             hint = "" if (a.client_cert or a.client_key) else " (or pass --client-cert and --client-key)"
             print(f"error: {e}{hint}", file=sys.stderr)
-            return 2
-        if not a.timeout > 0:
-            print("error: --timeout must be above 0", file=sys.stderr)
             return 2
         dest = Destination(a.worker_id, row[0], worker=WorkerEndpoint(fingerprint=row[1], client_cert=cert,
                                                                       client_key=key, timeout_s=a.timeout))
