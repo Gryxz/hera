@@ -10,21 +10,21 @@ No replacement is taken from an unavailable local recomputation.
 |---|---|---|---|
 | T01 | done | f910806 | boundary tests pass vacuously for third-party/pure rules, as the ticket says |
 | T02 | done | 05c199e | record codec; protocol.py gained aliases only; tests: 11 in test_dacp_records.py |
-| T03 | done | da14bb7 | nine records. Ticket types `n_candidates` as SMALL while design 4.2 says 1..9: followed the ticket. Records use `kw_only=True` dataclasses because optional fields sit mid-list. |
+| T03 | done | da14bb7 | nine records. Ticket types `n_candidates` as SMALL while design 4.2 says 1..9: design wins, 1..9 (fixed in the 2026-12-01 review). Records use `kw_only=True` dataclasses because optional fields sit mid-list. |
 | T04 | done | 1800cee | HDT1 codec; reference vector matches (112 bytes, expected SHA-256) |
 | T05 | done | 1fbde15 | HTK1 codec in tensorfile.py; `select` also refuses negative positions (a negative index would wrap) |
-| T09 | done, with questions | c7549c7 | `dacp/rounds.py`; 45 tests. Questions below. |
+| T09 | done | c7549c7 | `dacp/rounds.py`; 45 tests. Its four questions below are answered ("Architect answers", 2026-12-01; T09a 83e6312). |
 | T10 | done | b9e06ba | schema v15, `dacp/store.py`, 12 gc roots; 11 tests in test_dacp_store.py |
 | T13 | done | 39648dc | `train` workload in `inference/__init__.py`; 6 tests in test_dacp_jobspec.py |
 | T09a | done | 83e6312 | restart deadline for TRAINING, `EVAL1_DONE` guard, spot replacement as ACCEPTED attempt+1 `local`, `replaced()`; store needed no change; rounds/store tests updated and added |
-| T17 | done, with questions | 9fc129d | `Job.pin_worker`/`expect_sizes`; `start`/`advance`/`censor`; `train` accepted and pin-required; size match before download; 17 tests in test_dacp_dispatch_hooks.py |
+| T17 | done | 9fc129d | `Job.pin_worker`/`expect_sizes`; `start`/`advance`/`censor`; `train` accepted and pin-required; size match before download; 17 tests in test_dacp_dispatch_hooks.py. Three fixed output slots: "Architect answers, review 2", item 2. |
 | T06 | done | 40327bd | `dacp/seeds.py`; 9 tests; all reference vectors match |
-| T07 | done | 6b9f96f | `dacp/aggregate.py`; 9 tests; `test_bytes_are_stable` pins SHA-256 `c7bc6789...989b` (computed once here, to be confirmed equal on macOS CI) |
-| T08 | done, with a question | f03f842 | `dacp/verify.py`, `dacp/gate.py`; 10 tests in test_dacp_verify.py |
-| T11 | done, with a question | b3b2dcf | `dacp/labels.py`; 8 tests. See the scanner question below. |
+| T07 | done | 6b9f96f | `dacp/aggregate.py`; 9 tests; `test_bytes_are_stable` pins SHA-256 `c7bc6789...989b` (computed once here; confirmed equal on macOS by several full runs, architect answers 2026-12-02 section 18) |
+| T08 | done | f03f842 | `dacp/verify.py`, `dacp/gate.py`; 10 tests in test_dacp_verify.py. Tolerances confirmed: "Architect answers, review 2", item 3. |
+| T11 | done | b3b2dcf | `dacp/labels.py`; 8 tests. The scanner question below is answered ("Architect answers, review 2", item 1: fields renamed, scanner untouched). |
 | T16 | done | 6fd24e9 | worker `mirror` mode, protocol enum, scheduler validator; 7 tests in test_dacp_mirror_mode.py; test_worker_server, test_dhca_protocol, test_dhca_scheduler green |
-| T12 | done, with a question | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests |
-| T18 | done, with questions | 83d64ff | `dacp/checkpoints.py`; 14 tests |
+| T12 | done | a4c370c | `dacp/trainer/{core,__main__,fake_backend}.py`, `TrainerBackend` in interfaces.py; 11 tests. `layout_for(job, state_layout)` confirmed: "Architect answers, review 2", item 3. |
+| T18 | done | 83d64ff | `dacp/checkpoints.py`; 14 tests. Signatures and `verify_chain` confirmed: "Architect answers, review 2", item 3. |
 | T15 | done | 773a870 | Worker-local train planning, limits, controls, output slots and fake-backend tests. Train invokes Python with `PYTHONSAFEPATH=1` so the workspace cannot shadow the trainer. The public WorkerRuntime protocol remains byte-pinned; its concrete signature test checks its existing parameters plus the three T15 options. Live device check remains pending. |
 | T20 | done | d529a80 | Sandboxed local evaluation and recomputation; output file bounds and types checked. Safe Python path prevents the input tree from shadowing the trainer. Fake recomputation matches the worker delta. |
 | T21 | done | 19f1b1d | `dacp/coordinator.py` creates a scanned job manifest, experiment, job row and pinned genesis checkpoint after public-input and worker validation. `JobManifest.created_ms` now accepts 0..`2**53-1` using its own field kind; `COUNT` is unchanged. Tests: test_dacp_job_create.py, test_dacp_records.py. |
@@ -36,10 +36,10 @@ No replacement is taken from an unavailable local recomputation.
 | T27 | done | this commit | Finds local mirror heads, re-hashes and recomputes the checkpoint chain, and evaluates candidates locally before publishing an adopted prefix. Persists the importer identity and lineage through a local Handover. |
 | T28 | done | this commit | Adds the `hera dacp` CLI for artifact imports, job creation and operation, preflight, manual rollback, mirror import, and adapter export. Uses the configured privacy policy, worker destination helper, and explicit local backend. |
 | T30 | done | see commit | In-memory checkpoint verification and simulated takeover. A hash-corrupt object returns no adopted head and B stops. A verified prefix is resumed by B's own two workers on lineage 1. |
-| T31 | done, live checks pending | this commit | The architect resolved 15ac087 with a sibling monitor. Train offers require a fresh heartbeat and no control flags. |
+| T31 | done, live checks pending | 45bb607 | The architect answers (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 1) resolved the question of 5414805 with a sibling monitor. Train offers require a fresh heartbeat and no control flags. |
 | T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
-| T33 | done, live checks pending | this commit | Header-only layout emission and MLX backend. The strict worker preflight record remains unchanged. |
-| T34 | done, live checks pending | this commit | PyTorch CPU and CUDA share device-independent layout emission and return measurement-only preflight reports. |
+| T33 | done, live checks pending | 9d16951 | Header-only layout emission and MLX backend, as the architect answers (section 2) decided for the question of e480cad. The strict worker preflight record remains unchanged. |
+| T34 | done, live checks pending | 3cd21f7 | PyTorch CPU and CUDA share device-independent layout emission and return measurement-only preflight reports, as the architect answers (section 3) decided for the question of df18f96. |
 | T35 | partial, hardware pending | this commit | Read-only M2–M10 report and calibration manifest check. Missing measurements stay ungraded and operator evidence is bound to the current checkpoint. |
 | T36 | done | this commit | Adds the DACP user guide, current command and data-build reference, explicit verification layers and unverified hardware/backend status; adds the DACP findings with no test yet to OPEN-BUGS. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
@@ -104,26 +104,29 @@ helpers receive the caller's `at`.
 - T25 follow-up: the existing job's eval-set hash is stored in its manifest, which GC does not traverse
   as an artifact tree. An offline GC past grace can collect an unpinned eval set. Job-input rooting across
   long idle periods is separate from the exact leased-worker replay files protected here.
+  Answered by the architect answers (section 15): root `eval_sets` and `a_file` with append-only experiment
+  `input` links (`eval-sets`, `lora-a`) written by `create_job`, as the takeover import already does; not with
+  pins. Not built yet.
 - T33: resolved by the architect answers (section 2). The local sandbox emits and validates a separate layout file.
 - T34: resolved by the architect answers (section 3). CUDA and CPU share the same header-only layout and strict measurement contract.
 - T31: resolved by the architect answers (section 1). The sibling process samples capability and publishes control files and a heartbeat.
 - T30: resolved by coordinator instruction. A failed whole-chain integrity check returns no adopted head and B stops. The typed result records verified rounds, adopted head and round, initial and final losses, continuation count, and lineage. B resumes only a verified prefix. A simulated poison tail requires a prior honest round.
-- T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED?
-- T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm.
-- T09: log kinds for non-table cases. With `enforce=False`, a rejecting PROBE logs `slot_rejected_would, slot_accepted`; a rejecting GATE logs `round_rolled_back_would, round_committed`; a rejecting SPOT logs only `slot_replaced_would` (slot unchanged). The AGGREGATED transition and `LEASE_ENDED accepted` log nothing (the tables name no log kind). Confirm.
-- T09: a `release` action is emitted once per LEASED slot dropped at the deadline; the caller finds which slots from the returned round.
-- T03: the ticket types `n_candidates` as SMALL (0..65535) while design 4.2 says 1..9; followed the ticket.
+- T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED? Answered: intended ("Architect answers" below; T09a 83e6312).
+- T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm. Answered: `reload_lease` and the skipped check are right; RESTART on a TRAINING round now sets the deadline ("Architect answers" below; T09a 83e6312).
+- T09: log kinds for non-table cases. With `enforce=False`, a rejecting PROBE logs `slot_rejected_would, slot_accepted`; a rejecting GATE logs `round_rolled_back_would, round_committed`; a rejecting SPOT logs only `slot_replaced_would` (slot unchanged). The AGGREGATED transition and `LEASE_ENDED accepted` log nothing (the tables name no log kind). Confirm. Answered: confirmed ("Architect answers" below).
+- T09: a `release` action is emitted once per LEASED slot dropped at the deadline; the caller finds which slots from the returned round. Answered: confirmed ("Architect answers" below).
+- T03: the ticket types `n_candidates` as SMALL (0..65535) while design 4.2 says 1..9; followed the ticket. Answered: the design wins, 1..9 ("Architect answers" below).
 
 T10 notes:
 - Bumping `SCHEMA_VERSION` to 15 broke existing tests that hard-code 14 or list the tables of a stepped-back store. Updated them (expectation only, no check weakened): `== 14` became `== 15` in test_store, test_artifact_index, test_decisions, test_dhca_schema, test_experiments_store, test_toolpack_store, test_sessiona_integrate, test_sessionc_integrate; the "newer than this build" test now uses user_version 16; the stepped-back-store tests also drop the v15 tables (`_DROP_V15`, `_V15_TABLES` in test_store.py); the ledger gc-root test excludes the `dacp_*` roots from its ledger-only comparison.
 - `tests/test_doctor.py::test_a_healthy_machine_is_all_ok` and `test_healthy_output_says_ready_and_json_has_counts_and_verdict` fail on this Linux box with and without my changes (checked with `git stash`); unrelated.
 - Choices the ticket left open: `dacp_slots.worker_id`, `lease_job_id` and `round_spec` are nullable (an OPEN slot has none yet); `dacp_slots` and `dacp_spot_checks` have a foreign key `job_id -> dacp_jobs` like `dacp_rounds` (only `dacp_checkpoints.job_id` has none, per the ticket's note); `dacp_rounds.base_checkpoint` is NOT NULL; a slot's `excluded` is not a column, so `load_round` rebuilds it from the workers of the slot's earlier attempt rows plus its own worker when its state is OPEN or DROPPED-after-a-lease-fault. `deadline_ms` and `last_now_ms` are monotonic and are not stored.
 
-T13 notes: `WORKLOADS` now has five entries, so `tests/test_inference_router.py` was updated (not weakened): the tuple check includes "train", `set(PREFERENCE) == set(WORKLOADS) - {"train"}` (the router has no preference list for `train`; no adapter declares it, so `route` refuses at step 2 with `no_adapter`), and the parametrized round-trip tests also run a `train` spec. Question: should `router.PREFERENCE` get a `train` entry, or is `train` meant to bypass the inference router entirely (T17 and T21 will say)? `train_spec(base_model=...)` takes the bare 64-hex hash and adds the `sha256:` prefix itself.
+T13 notes: `WORKLOADS` now has five entries, so `tests/test_inference_router.py` was updated (not weakened): the tuple check includes "train", `set(PREFERENCE) == set(WORKLOADS) - {"train"}` (the router has no preference list for `train`; no adapter declares it, so `route` refuses with `no_adapter` before it reads the snapshot), and the parametrized round-trip tests also run a `train` spec. Question: should `router.PREFERENCE` get a `train` entry, or is `train` meant to bypass the inference router entirely (T17 and T21 will say)? Answered: `train` bypasses the router and gets no `PREFERENCE` entry ("Architect answers" below; architect answers 2026-12-02, section 7). `train_spec(base_model=...)` takes the bare 64-hex hash and adds the `sha256:` prefix itself.
 
 T17 notes and questions:
 - `_pick` used to call `self.sleep` for its look-again pause; it now sets `run.pick_wait_ms` and `advance` returns it, so `advance` never sleeps and `run_job` sleeps the same value as before.
-- Question: the worker (`_on_result`) lists record, stdout, stderr but drops duplicates by hash, so an empty stdout and stderr give two entries and `outputs[3:]` (the ticket's "beyond the first three") would then start one place early. The T15 worker should list the three slots even when two hashes are equal, or `_verify` should skip by hash. I followed the ticket literally (`outputs[3:]`); the tests give the command distinct stdout and stderr.
+- Question: the worker (`_on_result`) lists record, stdout, stderr but drops duplicates by hash, so an empty stdout and stderr give two entries and `outputs[3:]` (the ticket's "beyond the first three") would then start one place early. The T15 worker should list the three slots even when two hashes are equal, or `_verify` should skip by hash. I followed the ticket literally (`outputs[3:]`); the tests give the command distinct stdout and stderr. Answered: the T15 worker lists all three slots, a repeated hash twice ("Architect answers, review 2", item 2).
 - `Job.expect_sizes` refuses 0 and non-integers (ValueError); the ticket did not say.
 - The in-process worker refuses `train` specs (T15 not built), so the tests give it a stand-in `_plan`; behaviour tests for the three old `run_job` scenarios are the existing ones in test_dhca_dispatch.py, which pass unchanged through the split.
 
@@ -315,7 +318,9 @@ that committed round is retained locally and the mirror result records `worker-o
 No metadata is relabeled and no bytes are sent. The successful replication and catch-up fixtures use the supported
 SGD setting with a non-unit learning rate, where the persisted checkpoint objects do not alias worker outputs.
 This origin collision is an operational limitation of byte-identical artifacts under the current global index; any
-future change must preserve the prohibition on transmitting worker-origin outputs.
+future change must preserve the prohibition on transmitting worker-origin outputs. The architect answers (section 10)
+keep this refusal; new ticket T37 (no-alias rule) gives derived files a fresh salt so they stop aliasing worker
+outputs. Not built yet.
 
 
 ## T27 takeover notes (2026-12-02)
@@ -331,7 +336,9 @@ future change must preserve the prohibition on transmitting worker-origin output
 - The six-round fake source uses Nesterov with two legitimate workers completing different step counts. This
   avoids the T26 identical-delta alias and a separate SGD alias found in the red fixture. When zero SGD momentum
   shares the genesis hash, committing it again adds predecessor ancestry to that hash, and the existing
-  worker-origin lineage check refuses round-three preflight. Both origin checks remain in force.
+  worker-origin lineage check refuses round-three preflight. Both origin checks remain in force. The architect
+  answers (section 10) keep both checks; T37 reuses the predecessor's momentum when its tensors are unchanged and
+  gives each job its own genesis object (OPEN BUG DACP-F4 first). Not built yet.
 
 ## T28 CLI notes (2026-12-02)
 

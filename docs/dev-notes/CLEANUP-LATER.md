@@ -19,3 +19,11 @@ real run shows one of these as a hot spot:
 - Remove dead flags and comments that cite "bug NN" numbers that only make sense with the local change log.
 - Run ruff and vulture once, and fix what they find.
 - doctor: check the alias in the rc file of the shell in use (not any of .zshrc, .bash_profile, .bashrc).
+
+## Known limits (fix before they matter)
+- DACP faults and the reliability estimator (T23; DACP-ARCHITECT-ANSWERS-2026-12-02.md section 9). The FAULT the
+  round driver records for a DACP content fault is an audit record. Because its epoch already has an accepted
+  transport result, `reliability.outcomes_from_records` drops it, so DACP content faults (spot-check mismatches
+  included) do not lower the worker's `c_i`. Known M1 limit: nothing reads `estimates` or `load_reliability` in
+  production. Before a consumer is wired for workers that run DACP jobs, add a separate post-acceptance correctness
+  record, without loosening the epoch rule (`dhca/reliability.py` stays unchanged).
