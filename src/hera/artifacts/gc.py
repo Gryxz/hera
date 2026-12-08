@@ -125,7 +125,10 @@ def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | No
     for f in sorted(store.tmp_dir.iterdir()):
         if f.suffix not in (".tmp", ".part"):
             continue
-        st = os.lstat(f)
+        try:
+            st = os.lstat(f)
+        except FileNotFoundError:
+            continue  # A writer can publish or discard a temporary file after the listing.
         if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= grace:
             result.candidates.append(Candidate("temp", f.name, f, st.st_size))
     return result

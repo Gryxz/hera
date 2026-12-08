@@ -13,6 +13,7 @@ from hera.artifacts import index, manifest as artifact_manifest
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import checkpoints, records, store as dstore
 from hera.store import db
+from test_dacp_job_create import JOB_ID, SEED, SPOT_KEY
 from test_dacp_round_dispatch import RoundWorld, certs  # noqa: F401
 from test_dhca_dispatch import _write_creds
 from test_dhca_dispatch import FAST, NOW
@@ -54,7 +55,7 @@ def _write_job_inputs(world, tmp_path):
         "heldout_list": world.inputs["heldout_list"],
     }
     params = world.params(rounds_max=4)
-    params.update(slots=1, min_accept=1, outer_opt="nesterov", outer_lr_milli=500, outer_mu_milli=500)
+    params.update(slots=1, min_accept=1, layer_to=0, outer_opt="nesterov", outer_lr_milli=500, outer_mu_milli=500)
     cfg = tmp_path / "job.toml"
     cfg.write_text(
         "[inputs]\n" + "".join(f"{key} = {_atom(value)}\n" for key, value in values.items())
@@ -66,11 +67,24 @@ def _write_job_inputs(world, tmp_path):
     return cfg, layout
 
 
+def _run_fixture_job_create(cfg, layout):
+    from hera.dacp import cli as dacp_cli
+
+    # Pin the invented job inputs while exercising the actual scanner and CLI.
+    draws = iter((SEED, SPOT_KEY))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dacp_cli.dispatch, "new_job_id", lambda: JOB_ID)
+        patch.setattr(dacp_cli, "secrets", SimpleNamespace(token_hex=lambda _n: next(draws)))
+        return cli.main(["dacp", "job", "create", "--config", str(cfg), "--layout", str(layout),
+                         "--by", "human:test"])
+
+
 def _create_job(cli_world, tmp_path, capsys):
     cfg, layout = _write_job_inputs(cli_world, tmp_path)
-    assert cli.main(["dacp", "job", "create", "--config", str(cfg), "--layout", str(layout),
-                     "--by", "human:test"]) == 0
-    out = capsys.readouterr().out
+    status = _run_fixture_job_create(cfg, layout)
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    out = captured.out
     match = re.search(r"job: ([0-9a-f-]{36})\nmanifest: ([0-9a-f]{64})", out)
     assert match, out
     return match.group(1), match.group(2)
@@ -218,3 +232,54 @@ def test_import_wires_local_unindexed_evaluator_and_fresh_spot_key(cli_world, tm
     assert measured[0][0][4:6] == (("g", "candidate"), ("probe",))
     assert measured[0][0][6].backend == "fake"
     assert measured[0][1]["work_root"]
+
+
+def test_preflight_emit_layout_then_job_create_round_trip(cli_world, tmp_path, capsys, monkeypatch):
+    from hera.dacp import localrun
+    from hera.dacp.trainer import core
+
+    source = tmp_path / "local-model"
+    source.mkdir()
+    (source / "weights").write_bytes(b"invented weights for local preflight")
+    assert cli.main(["dacp", "model", "import", str(source), "--by", "human:test"]) == 0
+    model = capsys.readouterr().out.strip()
+    cfg, layout = _write_job_inputs(cli_world, tmp_path)
+    cfg.write_text(cfg.read_text().replace(cli_world.base_hash, model))
+    layout.unlink()
+    # Exercise the actual trainer entry at the sandbox boundary, with no network credentials.
+    paths.certs_dir().rename(tmp_path / "unused-certs")
+
+    def run_entry(store, entry, tree, config, *, work_root, emit_layout):
+        assert config.backend == "fake" and config.gpu is None and not config.allow_unsandboxed
+        cwd = work_root / "test-trainer"
+        store.materialize(tree, cwd)
+        assert core.run(entry, config.backend, str(cwd), config.model_dir, None, emit_layout=emit_layout) == 0
+        return {"exit": 0, "timed_out": False, "files": {"out/layout.json": (cwd / "out/layout.json").read_bytes()}}
+
+    monkeypatch.setattr(localrun, "run_entry", run_entry)
+    assert cli.main(["dacp", "preflight", "--config", str(cfg), "--emit-layout", str(layout)]) == 0
+    assert capsys.readouterr().out.strip() == "2 layout entries"
+    assert _run_fixture_job_create(cfg, layout) == 0
+
+
+def test_emit_layout_refuses_a_non_public_model(cli_world, tmp_path, monkeypatch, capsys):
+    from hera.dacp import localrun
+
+    cfg, layout = _write_job_inputs(cli_world, tmp_path)
+    cfg.write_text(cfg.read_text().replace(cli_world.base_hash, "11" * 32))
+    monkeypatch.setattr(localrun, "run_entry", lambda *args, **kwargs: pytest.fail("unlabelled model reached runner"))
+    assert cli.main(["dacp", "preflight", "--config", str(cfg), "--emit-layout", str(layout)]) == 3
+    assert "LabelRefused" in capsys.readouterr().err
+
+
+def test_preflight_mode_flags_are_exclusive(cli_world, tmp_path):
+    cfg, layout = _write_job_inputs(cli_world, tmp_path)
+    assert cli.main(["dacp", "preflight", "--config", str(cfg), "--emit-layout", str(layout), "--worker", "pc-1"]) == 3
+    assert cli.main(["dacp", "preflight", "--job", "job-id"]) == 3
+
+
+def test_job_create_refuses_a_layout_that_does_not_match_the_config(cli_world, tmp_path):
+    cfg, layout = _write_job_inputs(cli_world, tmp_path)
+    layout.write_text(json.dumps([["l0.q_proj", 4, 2]]))
+    assert cli.main(["dacp", "job", "create", "--config", str(cfg), "--layout", str(layout),
+                     "--by", "human:test"]) == 3

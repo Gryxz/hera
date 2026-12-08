@@ -361,7 +361,7 @@ def call_command(conn: sqlite3.Connection, pack_hash: str, arguments, *, use: Us
     row, p, did = _authorised(conn, pack_hash, "command", store)
     n_args = len(arguments.get("args", [])) if isinstance(arguments, dict) and isinstance(
         arguments.get("args"), list) else 0
-    exit_code, builtin = None, True
+    exit_code, builtin, truncated = None, True, False
     try:
         if p is None:
             raise _Stop("refused", f"error: x_{row.name} is not available: it is not approved, or its stored copy does not load")
@@ -373,7 +373,7 @@ def call_command(conn: sqlite3.Connection, pack_hash: str, arguments, *, use: Us
                           allow_unsandboxed=allow_unsandboxed, node=node, read_only=list(c.readable_paths))
         if r.error is not None:
             raise _Stop("nonzero" if r.could_not_start else "refused", "error: " + r.error)
-        text, builtin, exit_code = r.text, False, r.returncode
+        text, builtin, exit_code, truncated = r.text, False, r.returncode, r.truncated
         outcome = "timeout" if r.returncode is None else "ok" if r.returncode == 0 else "nonzero"
     except _Stop as s:
         text, outcome = s.text, s.outcome
@@ -389,8 +389,8 @@ def call_command(conn: sqlite3.Connection, pack_hash: str, arguments, *, use: Us
     else:
         label = label_bytes(label_store, policy, artefact_id=aid, repo_id=repo_id, data=data)
     uid = _record(conn, use, pack_hash=pack_hash, decision_id=did, kind="command", outcome=outcome,
-                  exit_code=exit_code, t0=t0, n_args=n_args, result_bytes=len(data), truncated=False, seq=None)
-    return ToolResult(data, label, aid, outcome, exit_code, False, None, uid)
+                  exit_code=exit_code, t0=t0, n_args=n_args, result_bytes=len(data), truncated=truncated, seq=None)
+    return ToolResult(data, label, aid, outcome, exit_code, truncated, None, uid)
 
 
 def _http_params(p: P.ToolPack, arguments) -> list[tuple[str, str]]:

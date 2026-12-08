@@ -109,3 +109,16 @@ def test_no_spot_key_in_any_view_or_output(job):
     assert not denied
     for output in (repr(data), repr(report), repr(render.sections(data)), html.render(report, generated_at=0.0)):
         assert SECRET not in output and "spot_key" not in output
+
+
+def test_dacp_overview_and_detail_show_the_same_pinned_head(job):
+    conn = db.connect(paths.db_path())
+    try:
+        (earlier,) = conn.execute("SELECT checkpoint_hash FROM dacp_checkpoints WHERE job_id=? AND round=1",
+                                  (job,)).fetchone()
+        index.pin(conn, earlier, f"dacp:{job}:head", actor="human:test")
+        assert views.dacp_detail(conn, job).head_round == 1
+        (summary,) = views.dacp_jobs(conn)
+        assert summary.head_round == 1
+    finally:
+        conn.close()

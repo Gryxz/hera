@@ -214,17 +214,25 @@ def _has_tables(conn: sqlite3.Connection, *names: str) -> bool:
     return all(n in found for n in names)
 
 
+def _dacp_head(conn: sqlite3.Connection, job_id: str):
+    # An active rollback pins an earlier head. Otherwise use canonical verified ordering.
+    return conn.execute(
+        "SELECT checkpoint_hash,round,lineage FROM dacp_checkpoints c WHERE job_id=? AND verified=1 "
+        "ORDER BY EXISTS(SELECT 1 FROM artifact_pins p WHERE p.name=? AND p.hash=c.checkpoint_hash) DESC, "
+        "round DESC,lineage DESC,checkpoint_hash ASC LIMIT 1",
+        (job_id, f"dacp:{job_id}:head")).fetchone()
+
+
 def dacp_jobs(conn: sqlite3.Connection) -> tuple[DacpJob, ...]:
     if not _has_tables(conn, "dacp_jobs", "dacp_rounds", "dacp_checkpoints"):
         return ()
     out = []
     for job_id, status, task_id in conn.execute(
             "SELECT job_id, status, task_id FROM dacp_jobs ORDER BY created_at DESC, job_id"):
-        head = conn.execute("SELECT MAX(round) FROM dacp_checkpoints WHERE job_id=? AND verified=1",
-                            (job_id,)).fetchone()[0]
+        head = _dacp_head(conn, job_id)
         by_state = tuple((r[0], r[1]) for r in conn.execute(
             "SELECT state, COUNT(*) FROM dacp_rounds WHERE job_id=? GROUP BY state ORDER BY state", (job_id,)))
-        out.append(DacpJob(job_id, status, task_id, head, by_state))
+        out.append(DacpJob(job_id, status, task_id, head[1] if head else None, by_state))
     return tuple(out)
 
 
@@ -285,12 +293,7 @@ def dacp_detail(conn: sqlite3.Connection, job_id: str) -> DacpDetail | None:
     if job is None:
         return None
     status, task_id, experiment_id = job
-    # An active rollback pins an earlier head. Otherwise use canonical verified ordering.
-    head = conn.execute(
-        "SELECT checkpoint_hash,round,lineage FROM dacp_checkpoints c WHERE job_id=? AND verified=1 "
-        "ORDER BY EXISTS(SELECT 1 FROM artifact_pins p WHERE p.name=? AND p.hash=c.checkpoint_hash) DESC, "
-        "round DESC,lineage DESC,checkpoint_hash ASC LIMIT 1",
-        (job_id, f"dacp:{job_id}:head")).fetchone()
+    head = _dacp_head(conn, job_id)
     head_round = head[1] if head else None
     head_lineage = head[2] if head else None
     steps = 0 if not head_round else None

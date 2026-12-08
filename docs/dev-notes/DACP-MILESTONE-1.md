@@ -882,7 +882,7 @@ the result.
 ### 7.1 What `capability.py` gains (T31)
 
 `CapabilityRecord` has `on_battery`, `cpu_load_1m`, `ram_available_gb` and per-GPU `vram_free_gb`
-(`capability.py:49-56`, `80-104`), and no thermal field.
+alongside the thermal fields below.
 
 | New field | Source | Unknown when |
 |---|---|---|
@@ -905,13 +905,13 @@ whether the GPU is reachable inside it. `ProbeReply` is unchanged (the worker's 
 - An unknown field never pauses (this is courtesy to the device owner, not a privacy or verdict decision), and it is
   recorded as unknown.
 
-The worker program samples every 10 s outside the sandbox.
-- **Before a round:** if the state is not `RUN` the worker answers the offer `busy` (an existing reply,
-  `dhca/protocol.py:236`); the slot goes back to OPEN and another worker may take it.
-- **During a round:** on `PAUSE` the worker creates the file `yield` in its control directory, which the sandbox sees
+The worker's sibling monitor process samples every 10 s outside the sandbox and publishes a `monitor` heartbeat.
+- **Before a round:** the worker answers a train offer `busy` unless the heartbeat is within 30 seconds and both
+  control flags are absent. The slot goes back to OPEN and another worker may take it.
+- **During a round:** on `PAUSE` the monitor creates the file `yield` in the worker's control directory, which the sandbox sees
   read-only. The trainer checks for it after every step; when present it writes the delta and a receipt with
   `yielded = true` and exits. A partial delta with `steps_done ≥ min_steps` is a valid contribution; a smaller one is
-  dropped. On `THROTTLE` the worker creates `throttle`, and the trainer sleeps for one step's measured duration after
+  dropped. On `THROTTLE` the monitor creates `throttle`, and the trainer sleeps for one step's measured duration after
   each step.
 - **Resume:** there is no resume inside a round. The worker takes part again in the next round it is offered, from
   the then-current head. "Checkpoint every N local steps" is therefore unnecessary in M1: the global checkpoint is

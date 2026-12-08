@@ -1292,7 +1292,7 @@ Do:
        (`tomllib`); draws `job_id` (`dispatch.new_job_id`), seed and spot key (`secrets.token_hex(32)`); calls
        `create_job`; prints job id and manifest hash. The B and A layouts come from `--layout LAYOUT.json`
        (a list of `[name, out, in]`), which `hera dacp preflight --emit-layout` writes (T33/T34).
-     - `hera dacp preflight --job ID --worker W`; `hera dacp run JOB [--rounds N]`; `hera dacp status [JOB]
+     - `hera dacp preflight --emit-layout OUT.json --config JOB.toml`; `hera dacp preflight --job ID --worker W`; `hera dacp run JOB [--rounds N]`; `hera dacp status [JOB]
        [--json]` (rounds, slots, head, `metrics`); `hera dacp rollback JOB --to-round K --by human:NAME` (design
        section 6.3: move the head pin, ledger `note`, next lineage); `hera dacp workers JOB --add W | --remove W`;
        `hera dacp mirrors JOB --add W | --remove W`; `hera dacp import --mirror-store PATH [--job HASH] --by
@@ -1417,7 +1417,8 @@ Must not: give B access to A's `spot_key`.
 
 ## T31 — Capability additions and the worker's yield monitor
 Depends on: T15, T19
-Files: src/hera/capability.py, src/hera/worker/server.py, docs/CAPABILITY.md, tests/test_dacp_yield.py (new)
+Files: src/hera/capability.py, src/hera/dacp/yieldmon.py (new), src/hera/worker/server.py,
+docs/CAPABILITY.md, tests/test_dacp_yield.py (new)
 Do:
   1. `capability.py`: add `parse_pmset_therm(text: str) -> str | None` mapping the `CPU_Speed_Limit` value of
      `pmset -g therm` output: 100 -> `"nominal"`, 80..99 -> `"fair"`, 50..79 -> `"serious"`, below 50 ->
@@ -1427,10 +1428,10 @@ Do:
      `unknown` when null. `SCHEMA_VERSION` of the capability record becomes 2. Add
      `LocalCapabilityProvider.sample_load() -> dict` returning only `on_battery`, `thermal_state`, `cpu_load_1m`,
      `cores_logical`, `ram_available_gb` without running the other detectors.
-  2. `worker/server.py`: when `train_enabled`, start a daemon thread that every 10 s builds an
-     `eligibility.Sample` from `sample_load()`, calls `eligibility.decide`, and calls
-     `service.set_control(eligibility.control_for(mode))`; `eligible()` for T15 step 7 returns `mode == "RUN"`. The
-     thread reads time with `time.monotonic_ns` and never raises (any exception -> treat every field as None).
+  2. Start a sibling process with `python -m hera.dacp.yieldmon --control-dir DIR`. Every 10 s it applies
+     `eligibility.decide` to `sample_load()`, updates the yield/throttle flags, and publishes a `monitor`
+     heartbeat. Sampling exceptions give an all-unknown sample. Train offers are eligible only if the
+     heartbeat is within 30 s and neither flag exists. Keep the listener's import allowlist intact.
   3. Document the two fields and the unverified thermal mapping in `docs/CAPABILITY.md`.
 Tests:
   - test_parse_pmset_therm_samples: three invented sample texts (limit 100, 70, absent) -> `nominal`, `serious`,
@@ -1504,7 +1505,7 @@ Do:
   7. `preflight`: a 512×512 matmul on the GPU; load the model; time 3 training steps at micro-batch 1 and 1 at
      micro-batch 2 on a synthetic prompt of `seq_cap` tokens; fill every `PreflightReport` field;
      `vocab_probe` = SHA-256 of the little-endian u32 token ids of the fixed text `"HERA dacp probe: 0123
-     abc."`. Also return the B and A layouts so that `hera dacp preflight --emit-layout` can write them.
+     abc."`. Implement header-only `layout(...)` separately (architect answers, section 2).
   8. `tokenize`: the model's tokenizer, no special tokens added beyond what the template contains.
 Tests (all opt-in):
   - test_preflight_reports_device_ok.

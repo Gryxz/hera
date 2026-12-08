@@ -99,7 +99,7 @@ the handover. Two items follow from it.
 
 ## C. DACP tickets (DACP-TASKS.md; all CI-provable with the `fake` backend)
 T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2).
-- [ ] C18 T15 hardening grafted from loop C02.
+- [x] C18 (d706265, Alex) T15 hardening grafted from loop C02.
   - Read: MERGE-PLAYBOOK-GRYXZ.md section 3 step 4, "T15 hardening from loop C02"; DACP-TASKS.md "## T15".
   - Files: `src/hera/worker/runtime.py`, `src/hera/worker/server.py`, new tests in `tests/test_worker_runtime.py`
     and `tests/test_dacp_worker.py` (new tests only).
@@ -109,7 +109,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     port the `-I` launch flag.
   - Accept: `pytest tests/test_worker_runtime.py tests/test_dacp_worker.py` plus the isolation set.
   - Source: inventory A-T15H; old queue line "T15 hardening from loop C02".
-- [ ] C19 T20 grafts from loop C03 (local evaluation validation).
+- [x] C19 (f5ca4c1, Alex) T20 grafts from loop C03 (local evaluation validation).
   - Read: MERGE-PLAYBOOK-GRYXZ.md section 3 step 4, "T20 grafts from loop C03"; DACP-TASKS.md "## T20".
   - Files: `src/hera/dacp/localrun.py`, `src/hera/dacp/coordinator.py`, new tests in `tests/test_dacp_localrun.py`.
   - Do: `evaluate` refuses when `records.encode(manifest)` differs from the stored job bytes;
@@ -181,7 +181,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
   - Accept: `pytest tests/test_dacp_sim.py` with `test_duplicate_worker_entries_must_be_disjoint` and
     `test_unknown_fault_is_refused`; existing tests unchanged and green.
   - Source: inventory A-T29b.
-- [ ] C13 T31 capability fields and the yield monitor as a sibling process.
+- [x] C13 (45bb607, Alex: 173 passed, 6 skipped; live checks are HW4) T31 capability fields and the yield monitor as a sibling process.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 1 "Exact changes" first, then DACP-TASKS.md "## T31".
   - Files: `src/hera/capability.py`, `docs/CAPABILITY.md`, new `src/hera/dacp/yieldmon.py`,
     `src/hera/worker/server.py` (no new import statement), new `tests/test_dacp_yield.py`.
@@ -192,7 +192,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     checks. The existing capability, allow-list and boundary tests are unchanged. The `pmset therm` and
     `nvidia-smi` live checks are opt-in.
   - Source: old queue C13; inventory A-T31.
-- [ ] C16 T33 shared layout plumbing (`--emit-layout`) and MLX backend code with opt-in tests.
+- [x] C16 (9d16951, Alex; live checks are HW4m) T33 shared layout plumbing (`--emit-layout`) and MLX backend code with opt-in tests.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 2, then DACP-TASKS.md "## T33".
   - Files: `src/hera/interfaces.py`, `src/hera/dacp/records.py`, `src/hera/dacp/trainer/core.py`,
     `src/hera/dacp/trainer/__main__.py`, `src/hera/dacp/trainer/fake_backend.py`, `src/hera/dacp/localrun.py`,
@@ -205,7 +205,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     only inside methods. `PreflightReport`, `ENTRIES`, `TRAIN_ENTRIES`, the worker files and the allow-lists are
     unchanged. The live half is HW4m.
   - Source: old queue C16; inventory A-T33.
-- [ ] C17 T34 torch backend code (CUDA/CPU) with CPU tests. after: C16
+- [x] C17 (3cd21f7, Alex: 32 passed, 3 skipped on CPU; CUDA live checks are HW4w) T34 torch backend code (CUDA/CPU) with CPU tests. after: C16
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 3, then DACP-TASKS.md "## T34" (where they conflict on CUDA
     `compute_dtype`, the ticket text wins).
   - Files: new `src/hera/dacp/trainer/torch_backend.py`, `pyproject.toml` (extra `dacp-cuda` only), new
@@ -324,13 +324,13 @@ For each area below, look for new bugs.
 - Files: new `tests/test_open_<area>.py` (or new tests in the existing one) and `docs/dev-notes/OPEN-BUGS.md` only.
 - Accept: `pytest tests/test_open_<area>.py` shows each new test as a strict xfail; the item is `[x]` with a commit.
 - Source: old queue section D; LANES.md rule 2 (hunt then fix).
-- [ ] D1 scanners
-- [ ] D2 providers. Do not record the truncated Content-Length case (R7) here; it waits for Q15.
-- [ ] D3 toolpacks
-- [ ] D4 artifacts
-- [ ] D5 cli
-- [ ] D6 the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
-- [ ] D7 the new `src/hera/ui/` code and `hera bench`
+- [x] D1 (19256f7, Alex: SCANNERS-7, fixed in ff62b9b) scanners
+- [x] D2 (6bb09b0, Alex: PROVIDERS-7, fixed in 2f0171e) providers. Do not record the truncated Content-Length case (R7) here; it waits for Q15.
+- [x] D3 (5f604f7, Alex: TOOLPACKS-6, fixed in 8c395d6) toolpacks
+- [x] D4 (b70a6dd, Alex: ARTIFACTS-6, fixed in 3d7681e) artifacts
+- [x] D5 (efbbcc8, Alex: CLI-7, fixed in 50dd816 and a68b850) cli
+- [x] D6 (33c93f0, Alex: DACP-1, fixed in 41e673c) the new `src/hera/dacp/` code (records, tensorfile, rounds, aggregate, checkpoints, labels)
+- [x] D7 (1b2f92b, Alex: UI-1, fixed in ac9173f) the new `src/hera/ui/` code and `hera bench`
 
 ## P. CLI fallback (DR-CLI-PROVIDERS.md section 13)
 P1 is merged (08cee72, review fix 6230dff). P2, P3 and P4 need Linux with bwrap, so they are in the HW section as
@@ -626,3 +626,12 @@ Not loop items; Alex or Connor does them by hand. Step 0 order is in HANDOVER-AL
 
 - Full Linux suite at `9aa7266` reported 5,520 passed, 43 skipped, 1 xfailed and 3 failed. The failures involved an OpenSSL trust-store enumeration assumption, an unreaped but exited grandchild, and the expected refusal when this container blocks Bubblewrap. The corrected checks and dispatcher hooks then passed together (94 tests).
 - Full Linux suite at `b26cdec` (2026-12-03, root container, no bwrap, proxy variables set): 6 failed, 6035 passed, 59 skipped in 1356 s. Three `test_dacp_cli.py` run tests fail with `SandboxUnavailable` (no bwrap); two `test_doctor.py` tests fail on the ambient-proxy WARN (A3); `test_teacher_review_recording.py::test_a_failing_recorder_changes_nothing_about_the_task` is the known flake (A4).
+
+- 2026-12-08 consolidation (branch `consolidate/20261208`). Alex's `alex/dacp-t35-preparation` was built against the
+  2 Dec queue. Items marked "(…, Alex)" above were done there; each was checked against the older item text, not
+  this file's Accept lines, so the first loop pass re-runs each one's Accept commands. Also done on that branch:
+  - A3 (old numbering; dc34598): the DACP CLI adapter-export fixture uses a fixed job ID and seed (180 Linux repeats).
+  - T35 preparation (05a22a5, 32c2a96): read-only qualification report and offline calibration-manifest check. C29's
+    script and the live calibration remain open.
+  - [?] F3 follow-up: the malformed-PEM cross-check sees extra certificate-store entries on the cloud OpenSSL. It
+    needs a strict certificate-loading ticket, or it waits for device verification.

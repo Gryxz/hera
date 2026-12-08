@@ -1,6 +1,8 @@
 """T15 worker training with invented artifacts and the fake backend."""
 import dataclasses
 import json
+import os
+import sys
 
 import pytest
 
@@ -116,6 +118,45 @@ def test_model_materialization_and_worker_argv(tmp_path, monkeypatch):
     assert argv[6] == "torch" and argv[-2:] == ["--control-dir", str(tmp_path / "control")]
     assert limits.memory_mb is None and str(tmp_path / "models" / model) in read_only
     assert gpu is None
+
+
+def test_model_plan_ignores_stale_staging_directory(tmp_path):
+    svc = service(tmp_path, train_backends=("torch",))
+    source = tmp_path / "model-source"
+    source.mkdir()
+    (source / "weights").write_bytes(b"invented model bytes")
+    model = svc.store.put_tree(source)
+    models = tmp_path / "models"
+    (models / f"{model}.tmp").mkdir()
+    (models / f"{model}.tmp" / "partial").write_bytes(b"old incomplete copy")
+    h = spec(svc, tmp_path, backend="torch", model=model)
+    plan = svc._plan(h)
+    assert not isinstance(plan, str)
+    assert plan[0] == [sys.executable, "-m", "hera.dacp.trainer", "--entry", "train", "--backend", "torch",
+                       "--model-dir", str(models / model), "--control-dir", str(tmp_path / "control")]
+    assert (models / model / "weights").read_bytes() == b"invented model bytes"
+    assert set(path.name for path in models.iterdir()) == {MODEL, model, f"{model}.tmp"}
+
+
+def test_control_directory_and_flags_have_owner_only_permissions(tmp_path):
+    prior = os.umask(0o022)
+    try:
+        svc = service(tmp_path)
+        svc.set_control("yield")
+    finally:
+        os.umask(prior)
+    assert (tmp_path / "control").stat().st_mode & 0o777 == 0o700
+    flag = tmp_path / "control" / "yield"
+    assert flag.stat().st_mode & 0o777 == 0o600
+    svc.set_control("yield")
+    assert service(tmp_path).control_dir == svc.control_dir and not flag.exists()
+
+
+def test_config_normalizes_backend_list_and_refuses_non_boolean(tmp_path, certs):
+    valid = dict(train_enabled=True, train_backends=["fake"], models_root="models", control_dir="control")
+    assert config(tmp_path, certs, **valid).train_backends == ("fake",)
+    with pytest.raises(ValueError, match="boolean"):
+        config(tmp_path, certs, **(valid | {"train_enabled": 1}))
 
 
 def test_ineligible_and_control_flags(tmp_path):

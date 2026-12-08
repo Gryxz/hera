@@ -2,6 +2,7 @@
 
 Convergence carries integration's T15 and T20–T24 implementations. The loop's C01–C06 implementations
 were superseded. Its T15 and T20 hardening is tracked in the work queue.
+T15 hardening uses private staging directories, exclusive control flag creation, and immutable backend configuration.
 T24 records an unreadable or tampered sampled recomputation input as unavailable for that round.
 No replacement is taken from an unavailable local recomputation.
 
@@ -35,10 +36,11 @@ No replacement is taken from an unavailable local recomputation.
 | T27 | done | this commit | Finds local mirror heads, re-hashes and recomputes the checkpoint chain, and evaluates candidates locally before publishing an adopted prefix. Persists the importer identity and lineage through a local Handover. |
 | T28 | done | this commit | Adds the `hera dacp` CLI for artifact imports, job creation and operation, preflight, manual rollback, mirror import, and adapter export. Uses the configured privacy policy, worker destination helper, and explicit local backend. |
 | T30 | done | see commit | In-memory checkpoint verification and simulated takeover. A hash-corrupt object returns no adopted head and B stops. A verified prefix is resumed by B's own two workers on lineage 1. |
-| T31 | SKIPPED-UNCLEAR | ef6fddd | The worker import allowlist does not permit the capability sampler or DACP eligibility policy required by the ticket. |
+| T31 | done, live checks pending | this commit | The architect resolved 15ac087 with a sibling monitor. Train offers require a fresh heartbeat and no control flags. |
 | T32 | done | this commit | Builds deterministic train and evaluation HTK1 artifacts and the held-out ID list. Validates distinct class tokens and tokenized row metadata. Raw text stays in the temporary local tree, and dataset tokenization uses the sandbox. |
-| T33 | SKIPPED-UNCLEAR | 52b2d96 | MLX preflight is required to return A/B layouts, but the trainer passes every return key to the strict preflight record. |
-| T34 | SKIPPED-UNCLEAR | 2132855 | Inherits the same unresolved preflight layout contract from T33. |
+| T33 | done, live checks pending | this commit | Header-only layout emission and MLX backend. The strict worker preflight record remains unchanged. |
+| T34 | done, live checks pending | this commit | PyTorch CPU and CUDA share device-independent layout emission and return measurement-only preflight reports. |
+| T35 | partial, hardware pending | this commit | Read-only M2–M10 report and calibration manifest check. Missing measurements stay ungraded and operator evidence is bound to the current checkpoint. |
 | T36 | done | this commit | Adds the DACP user guide, current command and data-build reference, explicit verification layers and unverified hardware/backend status; adds the DACP findings with no test yet to OPEN-BUGS. |
 | T14 | split | | T14a (bwrap, `wsl-cuda`): done, 748462d (tests/test_dacp_sandbox_gpu.py, 11 pass + 1 skip without bwrap; live check not run). T14b (Seatbelt, `metal`): waits for SANDBOX-1 on a real Mac |
 | T29 | done, with questions | 3efb612 | `dacp/sim.py`; 14 tests in test_dacp_sim.py; observed numbers match the ticket (see question 1 below) |
@@ -102,9 +104,9 @@ helpers receive the caller's `at`.
 - T25 follow-up: the existing job's eval-set hash is stored in its manifest, which GC does not traverse
   as an artifact tree. An offline GC past grace can collect an unpinned eval set. Job-input rooting across
   long idle periods is separate from the exact leased-worker replay files protected here.
-- T33: How should the MLX backend return A/B layouts for `preflight --emit-layout`? T33 step 7 requires layouts alongside the measurements, but `trainer/core.py::_entry_preflight` unpacks the complete dictionary into `PreflightReport`, whose exact fields exclude layouts. Should the trainer emit a separate validated layout artifact, or should the record format change? Neither path is defined in the ticket.
-- T34: Step 3 inherits T33's preflight layout requirement. Should the same preflight contract apply to both CUDA and CPU model loading? The existing strict report accepts neither layout.
-- T31: What approved dependency path should the worker monitor use for `LocalCapabilityProvider.sample_load` and `dacp.eligibility`? The existing worker import allowlist excludes both modules, and AGENTS.md forbids changing the allowlist to permit new imports. The allowlist remains unchanged.
+- T33: resolved by the architect answers (section 2). The local sandbox emits and validates a separate layout file.
+- T34: resolved by the architect answers (section 3). CUDA and CPU share the same header-only layout and strict measurement contract.
+- T31: resolved by the architect answers (section 1). The sibling process samples capability and publishes control files and a heartbeat.
 - T30: resolved by coordinator instruction. A failed whole-chain integrity check returns no adopted head and B stops. The typed result records verified rounds, adopted head and round, initial and final losses, continuation count, and lineage. B resumes only a verified prefix. A simulated poison tail requires a prior honest round.
 - T09 / design 4.7: the table moves TRAINING -> SCREENING (`run_eval_1`) when every slot is terminal or DELIVERED or SCREENED, so `run_eval_1` can start while a slot still awaits its SCREEN verdict. Implemented literally. Is that intended, or should SCREENING wait until no slot is DELIVERED?
 - T09: the tables give no action for RESTART, only "reload their leases". Used a new action string `reload_lease`, once per LEASED slot (the ticket's action list has no such string). RESTART is also exempt from the time-went-backward check (a restart starts a new monotonic clock) and does not touch `deadline_ms`; the caller must rebase it. Confirm.
@@ -344,3 +346,55 @@ future change must preserve the prohibition on transmitting worker-origin output
   fork contract.
 - The run fixture uses one fake worker, no mirrors, and compatible Nesterov settings. All existing provenance,
   privacy, scanner, and worker-origin checks remain enabled.
+
+## T20 convergence validation (2026-12-04)
+
+- Validate local runner backend, entry, sandbox flag and wall time before launch. Resolve the configured model
+  directory and retain the tokenizer's model-directory argument.
+- Evaluation verifies canonical manifest bytes and public input labels before starting the subprocess.
+  Both local runners accept only single-link regular output files.
+- Ten regression cases reproduced the gaps. The 89 focused local runner, takeover, coordinator, boundary,
+  network isolation and authority isolation tests passed after the fixes.
+
+## T31 sibling monitor (2026-12-04)
+
+- Capability schema 2 reports optional thermal state and the highest NVIDIA temperature. The cheap load
+  sampler uses battery, thermal, logical cores, load and available memory only.
+- A separate monitor publishes yield or throttle flags and an owner-only heartbeat. The worker refuses
+  train offers without a fresh heartbeat or while a flag is present. Preflight and the worker import
+  allowlist retain their existing behavior.
+- Focused verification reported 173 passed and 6 skipped. A Linux CLI smoke test observed the heartbeat;
+  recorded probe samples cover the temperature mappings pending real-device checks.
+
+## T33 local layout and MLX backend (2026-12-04)
+
+- The coordinator validates layout requests and outputs against the exact layer range and target names.
+  Layout emission requires a public model tree, no worker connection and a CPU-only sandbox.
+- Added the MLX backend with frozen base weights and A matrices, trainable B matrices, and strict
+  measurement-only worker preflight. Header and fake backend tests run without Metal.
+- Three existing CLI workflows require a usable OS sandbox and report SandboxUnavailable on this cloud
+  instance. The same failures reproduced on the convergence base. The real Metal tests await HW4.
+
+## T34 PyTorch backend (2026-12-04)
+
+- The backend uses local safetensors and frozen base weights. It trains B with AdamW in PEFT orientation,
+  keeps A frozen, and uses the same header-only layout for CPU and CUDA. CPU preflight reports float32
+  and Linux memory counters; CUDA reports float16 and CUDA memory counters.
+- The focused run in an isolated CPU environment passed 32 tests with 3 skips. The tiny locally generated
+  model verified zero-B logits, frozen weights, layout, training, evaluation, and the nine preflight fields.
+  CUDA sandbox and numerical-noise measurements await HW4.
+
+## T31 constructor compatibility (2026-12-04)
+
+- Retain optional defaults for callers constructing CapabilityRecord directly.
+  The full-suite collection had exposed four fixtures using the previous constructor. The capability,
+  runtime, model CLI, lock, session, worker and isolation regression run passed 338 tests.
+
+## T33 MLX arithmetic follow-up (2026-12-04)
+
+- A tiny fake model exercising real MLX CPU arithmetic caught two problems in MLX gradient
+  checkpointing. The checkpoint helper lives in `mlx.nn.utils` and discrete prompt indices
+  need an explicit stop-gradient at the checkpoint boundary.
+- The optional MLX CPU run covered the zero-B identity, frozen parameters, training loss,
+  and evaluation. It used synthetic device memory counters. Metal and the production model
+  remain live checks.

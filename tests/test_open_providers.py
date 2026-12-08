@@ -97,3 +97,13 @@ def test_unreported_usage_estimate_counts_utf8_bytes():
     p = OpenAICompatProvider("mock", "default", "m", gw, ledger)
     reply = p.complete([Message("user", "hera:user:t", b"hi")], max_tokens=4096)
     assert reply.usage.output_tokens >= 300
+
+
+def test_plain_provider_check_accepts_fully_cached_input():
+    from hera.providers.check import plain_results
+    from hera.types import ModelReply, Usage
+
+    reply = ModelReply(text="ready", usage=Usage(input_tokens=0, output_tokens=1, cache_read_tokens=4),
+                       usage_reported=True)
+    check = next(result for result in plain_results(reply) if result.name == "usage present and parseable")
+    assert check.status == "pass"

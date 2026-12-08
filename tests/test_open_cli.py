@@ -75,3 +75,12 @@ def test_string_false_is_not_read_as_true(tmp_path, key):
     except ValueError:
         return                                  # refusing a non-boolean is the fix
     assert getattr(spec, key) is False
+
+
+def test_report_force_to_directory_returns_a_cli_error(hera_home, tmp_path, capsys):
+    _init_home("")
+    target = tmp_path / "report-dir"
+    target.mkdir()
+    assert cli.main(["report", "--html", str(target), "--force"]) == 2
+    assert "cannot write HTML report" in capsys.readouterr().err
+    assert target.is_dir()

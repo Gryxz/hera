@@ -1248,7 +1248,11 @@ def _report_html(a) -> int:
     target = Path(a.html)
     if target.name == a.html:                     # a bare file name: under <HERA_HOME>/reports/
         target = paths.hera_home() / "reports" / a.html
-        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            print(f"error: cannot write HTML report to {target}", file=sys.stderr)
+            return 2
     elif not target.parent.is_dir():
         print(f"error: the folder {target.parent} does not exist", file=sys.stderr)
         return 2
@@ -1268,12 +1272,20 @@ def _report_html(a) -> int:
     finally:
         conn.close()
     doc = ui_html.render(data, generated_at=time.time())
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-    fd = os.open(target, flags, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(doc.encode("utf-8"))
-    if os.name == "posix":
-        os.chmod(target, 0o600)                   # an overwritten file keeps its old mode otherwise
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    flags |= os.O_TRUNC if a.force else os.O_EXCL
+    try:
+        fd = os.open(target, flags, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            if os.name == "posix":
+                os.fchmod(f.fileno(), 0o600)
+            f.write(doc.encode("utf-8"))
+    except FileExistsError:
+        print(f"error: {target} exists; give --force to overwrite it", file=sys.stderr)
+        return 2
+    except OSError:
+        print(f"error: cannot write HTML report to {target}", file=sys.stderr)
+        return 2
     print(target.resolve())
     return 0
 

@@ -67,6 +67,7 @@ import socketserver
 import ssl
 import stat
 import sys
+import tempfile
 import threading
 import time
 from typing import Callable
@@ -191,6 +192,7 @@ class WorkerConfig:
         if not isinstance(self.train_backends, (tuple, list)) or any(
                 backend not in ("mlx", "torch", "fake") for backend in self.train_backends):
             raise ValueError("train_backends must contain only mlx, torch or fake")
+        object.__setattr__(self, "train_backends", tuple(self.train_backends))
         if not isinstance(self.train_gpu, str) or (self.train_gpu and self.train_gpu not in sandbox.GPU_MODES):
             raise ValueError("train_gpu is not supported by this worker")
         if not isinstance(self.models_root, str) or not isinstance(self.control_dir, str):
@@ -365,21 +367,24 @@ class WorkerService:
                  probe: Callable[[], P.ProbeReply], mode: str = "jobs",
                  train_enabled: bool = False, train_backends: tuple = (), train_gpu: str = "",
                  models_root: str = "", control_dir: str = "",
-                 eligible: Callable[[], bool] = lambda: True) -> None:
+                 eligible: Callable[[], bool] = lambda: True,
+                 clear_control_on_start: bool = True) -> None:
         if runtime.lease is not slot:
             raise ValueError("the runtime must run under the service's lease slot")
         if mode not in ("jobs", "serve", "mirror"):
             raise ValueError('mode must be "jobs", "serve" or "mirror"')
         self.mode = mode
         self.train_enabled = train_enabled
-        self.train_backends = train_backends
+        self.train_backends = tuple(train_backends)
         self.train_gpu = train_gpu
         self.models_root = models_root
         self.control_dir = control_dir
         self.eligible = eligible
+        self._control_lock = threading.Lock()
         if control_dir:
-            os.makedirs(control_dir, exist_ok=True)
-            self.set_control("")
+            os.makedirs(control_dir, mode=0o700, exist_ok=True)
+            if clear_control_on_start:
+                self.set_control("")
         self.worker_id = worker_id
         self.store = store
         self.runtime = runtime
@@ -402,16 +407,20 @@ class WorkerService:
             raise ValueError("unknown control state")
         if not self.control_dir:
             raise ValueError("control_dir is not configured")
-        for name in ("yield", "throttle"):
-            path = os.path.join(self.control_dir, name)
-            if name == state:
-                with open(path, "a"):
-                    pass
-            else:
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
+        with self._control_lock:
+            for name in ("yield", "throttle"):
+                path = os.path.join(self.control_dir, name)
+                if name == state:
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    except FileExistsError:
+                        continue
+                    os.close(fd)
+                else:
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
 
     # -- entry point ------------------------------------------------------------------------------
     def handle(self, body: bytes) -> tuple[int, bytes]:
@@ -466,13 +475,16 @@ class WorkerService:
                     return "busy"
                 model_dir = None
                 if not (spec.params["entry"] == "tokenize" and spec.params["backend"] == "fake"):
-                    model_hash = spec.model_ref[7:]
+                    model_hash = check_id(spec.model_ref[7:])
                     model_dir = os.path.join(self.models_root, model_hash)
                     if not os.path.isdir(model_dir):
                         if not self.store.has(model_hash):
                             return "unsupported"
-                        self.store.materialize(model_hash, model_dir + ".tmp")
-                        os.rename(model_dir + ".tmp", model_dir)
+                        os.makedirs(self.models_root, mode=0o700, exist_ok=True)
+                        with tempfile.TemporaryDirectory(prefix=".hera-model-", dir=self.models_root) as temp:
+                            staged = os.path.join(temp, "model")
+                            self.store.materialize(model_hash, staged)
+                            os.rename(staged, model_dir)
                 argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", spec.params["entry"],
                         "--backend", spec.params["backend"]]
                 if model_dir:
@@ -1165,6 +1177,26 @@ class _Pairing:
         return pin, context
 
 
+def _train_eligible(control_dir: str, now_s: float) -> bool:
+    try:
+        heartbeat = os.path.join(control_dir, "monitor")
+        monitor = os.stat(heartbeat, follow_symlinks=False)
+        if not stat.S_ISREG(monitor.st_mode) or abs(now_s - monitor.st_mtime) > 30:
+            return False
+        for flag in ("yield", "throttle"):
+            try:
+                os.lstat(os.path.join(control_dir, flag))
+            except FileNotFoundError:
+                continue
+            return False
+        # A publisher withdraws the previous heartbeat before touching the flags.
+        current = os.stat(heartbeat, follow_symlinks=False)
+        return (monitor.st_dev, monitor.st_ino, monitor.st_mtime_ns) == (
+            current.st_dev, current.st_ino, current.st_mtime_ns)
+    except OSError:
+        return False
+
+
 class WorkerServer:
     """The worker program: service + listener, built from a `WorkerConfig`."""
 
@@ -1188,11 +1220,20 @@ class WorkerServer:
                 return local_probe(cfg.worker_id, mechanism, sandbox_ok=mechanism != "none", mode=cfg.mode)
         self.config = cfg
         self.forwarder = forwarder
+        def eligible() -> bool:
+            return not cfg.train_enabled or _train_eligible(cfg.control_dir, time.time())
+
         self.service = WorkerService(worker_id=cfg.worker_id, store=store, runtime=runtime, slot=slot,
                                      max_wall_s=cfg.max_wall_s, max_blob_bytes=cfg.max_blob_bytes,
                                      probe=probe, mode=cfg.mode, train_enabled=cfg.train_enabled,
                                      train_backends=cfg.train_backends, train_gpu=cfg.train_gpu,
-                                     models_root=cfg.models_root, control_dir=cfg.control_dir)
+                                     models_root=cfg.models_root, control_dir=cfg.control_dir, eligible=eligible,
+                                     clear_control_on_start=False)
+        if cfg.train_enabled:
+            control = os.lstat(cfg.control_dir)
+            if (not stat.S_ISDIR(control.st_mode) or control.st_mode & 0o022
+                    or (hasattr(os, "geteuid") and control.st_uid != os.geteuid())):
+                raise ValueError("control_dir must be a directory owned by this account and writable only by it")
         if cfg.pairing_file:
             pairing = _Pairing(cfg, pair_clock or time.time, self.service.lease_held)
         self.server = _MutualTLSServer((cfg.host, cfg.port), self.service, context, pin,
