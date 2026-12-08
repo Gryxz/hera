@@ -406,9 +406,10 @@ def user_agent(request: Received) -> str:
 
 
 def assert_each_transport_ran(scenario: Scenario, py: Outcome, rust: Outcome) -> None:
-    """The child carried the Rust run and did not carry the Python one. Until the row names its
-    transport (OPEN BUG R7-A) this is the proof, and the model path needs it most: its URL is
-    loopback http, which urllib would post just as well if the child were skipped."""
+    """The child carried the Rust run and did not carry the Python one, as the requests made of the
+    child and the wire show. This proof does not rest on the row's `transport` key (checked in
+    `test_every_row_names_the_transport_that_carried_it`), and the model path needs it most: its
+    URL is loopback http, which urllib would post just as well if the child were skipped."""
     assert py.asked == []
     if scenario.path == MODEL:
         assert rust.asked == ["exchange"]
