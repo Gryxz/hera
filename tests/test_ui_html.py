@@ -263,6 +263,18 @@ def test_report_force_requires_html_before_reading_store(capsys, monkeypatch, op
     assert not output.out and "--force requires --html" in output.err
 
 
+def test_empty_html_destination_never_falls_back_to_stdout(capsys, monkeypatch):
+    def unexpected_read():
+        pytest.fail("an explicit empty destination opened the report store")
+
+    monkeypatch.setattr(cli, "_open_db", unexpected_read)
+    monkeypatch.setattr(readonly, "open_readonly", unexpected_read)
+    assert cli.main(["report", "--html", ""]) == 2
+    out, err = capsys.readouterr()
+    assert not out
+    assert "--html requires a nonempty destination" in err
+
+
 def test_report_text_output_unchanged_without_html(hera_home, capsys):
     from hera import report
     assert cli.main(["init"]) == 0
