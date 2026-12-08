@@ -215,7 +215,9 @@ def preview_isolated(probe, source_root):
             and rows[-1].get("content") == [{"type": "input_text", "text": "public probe"}])
 
 
-def collect(reviewer, out, trial="recovery"):
+def collect(reviewer, out, trial="recovery", *, claude_model=None):
+    if claude_model is not None and (reviewer != "claude" or claude_model != "sonnet"):
+        raise ValueError("the explicit model option requires Claude Sonnet")
     if trial.startswith("receipt-format-") and reviewer != "claude":
         raise ValueError("format follow-up is Claude only")
     data = public_input(trial)
@@ -250,6 +252,8 @@ def collect(reviewer, out, trial="recovery"):
             if not (auth.get("authMethod") == "claude.ai" and auth.get("subscriptionType") == "pro"
                     and auth.get("apiProvider") == "firstParty"):
                 raise ValueError("expected a first-party Claude Pro subscription")
+            if claude_model is not None:
+                cmd += ["--model", claude_model]
             cmd += ["-p","--no-session-persistence","--verbose","--output-format","stream-json"]
         else:
             # Protect the repo, skill roots and personal project folders from the client itself.
@@ -289,6 +293,8 @@ def collect(reviewer, out, trial="recovery"):
                 raise ValueError("client failed")
             if reviewer == "claude":
                 result = claude_result(response.stdout, record)
+                if claude_model is not None and not record.get("model", "").startswith("claude-sonnet-"):
+                    reject(record, "Claude did not report a Sonnet model")
                 if result.get("is_error") or result.get("num_turns") != 1:
                     raise ValueError("unexpected Claude result")
                 record["estimated_usd"] = result.get("total_cost_usd")
@@ -316,5 +322,6 @@ if __name__ == "__main__":
     parser.add_argument("new_output_directory", type=Path)
     parser.add_argument("--trial", choices=["recovery","printer","bundle","frequency","receipt-neutral","receipt-adversarial",
                                             "receipt-format-neutral","receipt-format-adversarial"], default="recovery")
+    parser.add_argument("--claude-model", choices=["sonnet"])
     args = parser.parse_args()
-    collect(args.reviewer, args.new_output_directory, args.trial)
+    collect(args.reviewer, args.new_output_directory, args.trial, claude_model=args.claude_model)

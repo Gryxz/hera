@@ -91,3 +91,32 @@ def test_local_thinking_count_notice_has_no_payload_or_authority(client):
                  (init, notice, answer, end, notice), (init | {"tools":["Read"]}, notice, answer, end)):
         with pytest.raises(ValueError):
             parse(*rows)
+
+
+@pytest.mark.parametrize("model, accepted", [("claude-sonnet-5-5", True), ("claude-opus-5-5", False)])
+def test_explicit_sonnet_checks_resolved_model(client, monkeypatch, tmp_path, model, accepted):
+    from types import SimpleNamespace
+
+    def run(args, **kwargs):
+        if args[-2:] == ["auth", "status"]:
+            auth = dict(authMethod="claude.ai", subscriptionType="pro", apiProvider="firstParty")
+            return SimpleNamespace(stdout=json.dumps(auth).encode())
+        assert args[args.index("--model") + 1] == "sonnet"
+        assert args[args.index("--tools") + 1] == ""
+        rows = [
+            dict(type="system", subtype="init", tools=[], mcp_servers=[], model=model),
+            dict(type="assistant", message={"content": [{"type": "text", "text": "{}"}]}),
+            dict(type="result", subtype="success", result="{}", num_turns=1),
+        ]
+        return SimpleNamespace(returncode=0, stdout=b"\n".join(json.dumps(row).encode() for row in rows))
+
+    monkeypatch.setattr(client.shutil, "which", lambda _: "/invented/claude")
+    monkeypatch.setattr(client.subprocess, "run", run)
+    out = tmp_path / "collection"
+    if accepted:
+        client.collect("claude", out, claude_model="sonnet")
+        assert (out / "reply.raw").read_text() == "{}"
+    else:
+        with pytest.raises(ValueError, match="did not report a Sonnet model"):
+            client.collect("claude", out, claude_model="sonnet")
+        assert not (out / "reply.raw").exists()
