@@ -10,6 +10,7 @@ from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import aggregate, labels, rounds, tensorfile
 from hera.dacp.coordinator import RoundDriver
+from hera.dhca import protocol as P
 from hera.dhca import transfer
 from hera.privacy import gate
 from hera.privacy.labels import LabelStore
@@ -17,6 +18,7 @@ from hera.privacy.scanners import BLOCKING, default_scanners
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
 from test_dhca_dispatch import NOW
+from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
 
 SECOND_JOB_ID = "123e4567-e89b-42d3-a456-426614174001"
 
@@ -103,3 +105,31 @@ def test_member_hash_in_a_tree_manifest_does_not_block_sending(conn, tmp_path):
     tree_label = transfer.scan_artifact(conn, store, tree_hash, **scan)
     assert tree_label.restricted_findings == ()
     assert gate.permitted_destinations([tree_label], [], {"pc-1"}, NOW) == {"pc-1", gate.LOCAL}
+
+
+# ---------------------------------------------------------------- DACP-F2
+
+WRITE_OUTPUT = ["{python}", "-c", "import sys; open('out.txt', 'w').write(open('in.txt').read().upper()); "
+                "print('invented stdout'); sys.stderr.write('invented stderr\\n')"]
+
+
+def _stored(store) -> set[str]:
+    return {path.parent.name + path.name for path in store.objects_dir.glob("*/*")}
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DACP-F2: a worker stores each job's output tree, stdout, stderr "
+                   "and output record in store_root and nothing ever removes them (no index, no gc), so a "
+                   "long-lived worker fills its disk")
+def test_a_released_job_leaves_nothing_in_the_worker_store(tmp_path):
+    svc = make_service(tmp_path)
+    spec = job(svc.store, tmp_path, WRITE_OUTPUT)
+    before = _stored(svc.store)
+    assert call(svc, offer(spec=spec))[0].status == "accepted"
+    assert wait_finished(svc).status == "done"
+    result, _ = call(svc, P.ResultRequest(job_id=JOB_A, epoch=1, lease_nonce=NONCE))
+    assert result.status == "ok" and result.exit_code == 0
+    assert _stored(svc.store) > before            # the outputs wait in the store for the coordinator to fetch
+
+    released, _ = call(svc, P.ReleaseRequest(job_id=JOB_A, epoch=1, lease_nonce=NONCE, reason="accepted"))
+    assert released.released and svc.wait_idle(30)
+    assert _stored(svc.store) <= before           # a released job leaves nothing behind
