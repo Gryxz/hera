@@ -1290,9 +1290,17 @@ def _report_html(a, *, since: float | None = None) -> int:
     return 0
 
 
+def _parse_report_cutoff(value: str) -> float:
+    import re
+    from datetime import datetime
+
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+        raise ValueError("expected YYYY-MM-DD")
+    return datetime.fromisoformat(value).timestamp()
+
+
 def _report(a) -> int:
     import json
-    import time
     from . import report
     if a.force and not a.html:
         print("error: --force requires --html", file=sys.stderr)
@@ -1300,8 +1308,8 @@ def _report(a) -> int:
     since = None
     if a.since is not None:
         try:
-            since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
-        except (ValueError, OverflowError):
+            since = _parse_report_cutoff(a.since)
+        except (ValueError, OverflowError, OSError):
             print("error: --since must be a date like 2026-11-01", file=sys.stderr)
             return 2
     if a.html:
