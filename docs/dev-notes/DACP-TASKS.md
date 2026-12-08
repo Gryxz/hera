@@ -1323,7 +1323,10 @@ Do:
      "flip10", "scale10", "label_flip", "zero", "replay")`. `profile` has the meaning of
      `dhca.sim.SimWorker.profile` (speed 0 = asleep): a worker asleep at a round's start takes no slot; one that
      falls asleep during a round (round `r` lasts from `r * 1000` to `(r + 1) * 1000` simulated ms) loses its lease
-     (`LEASE_ENDED expired`).
+     (`LEASE_ENDED expired`). A worker named in more than one entry is valid only if every entry has a non-empty
+     `fault_rounds`, the sets are pairwise disjoint and every entry has the same `profile` (in a round no entry
+     names, it is honest); anything else, or a `fault` not in `FAULTS`, raises `ValueError` in `simulate` and
+     `simulate_takeover` (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 13).
   3. Faults, applied to an honest fake delta: `nan` sets element 0 to NaN; `flip10` multiplies by -10 (the scaled
      sign-flip attack); `scale10` multiplies by 10; `label_flip` trains toward `-t` instead of `t`; `zero` returns
      zeros with a full-steps receipt; (`label_flip` needs no new backend code: negate the state, run the honest
@@ -1335,9 +1338,11 @@ Do:
   4. `@dataclass(frozen=True) class Scenario: name: str; workers: tuple[SimTrainWorker, ...]; manifest:
      JobManifest; rounds: int; layout: tuple; enforce_spot_all: bool = False`.
   5. `simulate(sc) -> Result` with `trace: tuple[str, ...]` (one line per log kind, deterministic), `losses_e6:
-     tuple[int, ...]` (probe loss of the head after each round), `rejected: tuple[tuple[int, str, str], ...]`
-     (round, worker, reason), `committed`, `rolled_back`, `abandoned` counts, `final_decision` (from
-     `gate.final_gate`, 40 held-out items), `state_sha256`.
+     tuple[int, ...]` (probe loss of the head after each round), `losses_e6_initial: int` (probe loss of the genesis
+     state), `rejected: tuple[tuple[int, str, str], ...]` (round, worker, reason), `spots: tuple[tuple[int, str,
+     int, int, bool], ...]` (one per spot check: round, worker, the norm of the evaluator's delta in millionths,
+     `rel_l2_e6`, ok), `committed`, `rolled_back`, `abandoned` counts, `final_decision` (from `gate.final_gate`, 40
+     held-out items), `state_sha256`.
      The spot draw uses a fixed test key (32 bytes of `0x11`); the "evaluator's recompute" is an honest fake run.
      Two configurations (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 12). By default (`spot_draw=False`) a spot
      check runs only where `enforce_spot_all` is set (`dacp-lazy` checks every delivery, every round): this is the
@@ -1348,8 +1353,13 @@ Do:
   6. Scenarios (function `scenarios() -> dict[str, Scenario]`), all with `records.example_job(slots=3, n_tensors=2,
      n_params=64, round_deadline_ms=1000)` (three slots for three workers; a round's deadline is its 1000 simulated
      ms; `steps_h=10` and the tolerances are the example's, which are calibrated for this toy: see T03 step 6),
-     layout two tensors of `[8, 4]`, 30 rounds. Workers take slots in ascending `worker_id` order, one slot per
-     worker per round; a slot nobody can take stays OPEN and is DROPPED at the deadline. The probe, canary and
+     layout two tensors of `[8, 4]`, 30 rounds. Workers take slots in ascending `worker_id` order, never two slots
+     at the same time; a slot nobody can take stays OPEN and is DROPPED at the deadline. Timing, as the contract
+     (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 14): a lease starts at round start or at a re-assignment. The
+     holder delivers at `end - 1` and TICK comes at `end`. A worker that falls asleep during its lease loses it at
+     that moment (`LEASE_ENDED expired`), and that worker is excluded from that slot only. Free slots are offered at
+     round start and right after each expiry, in ascending `worker_id` order, to awake workers that hold no slot at
+     that moment and are not excluded from the slot. A slot still OPEN at TICK is DROPPED. The probe, canary and
      regress sets are any 8 examples (the fake backend scores the state itself); the held-out set has 40.
      - `dacp-honest`: 3 honest workers.
      - `dacp-corrupt`: 2 honest + 1 worker with `flip10` every round.

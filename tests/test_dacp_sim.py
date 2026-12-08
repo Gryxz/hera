@@ -244,3 +244,39 @@ def test_takeover_counts_only_committed_rounds_and_runs_remaining_elapsed_rounds
     assert result.adopted_round == 9
     assert result.continued_rounds == 20
     assert result.final_loss_e6 * 1000 <= result.initial_loss_e6
+
+
+def with_w3(*entries, rounds=30):
+    honest = (sim.SimTrainWorker("w1"), sim.SimTrainWorker("w2"))
+    return dataclasses.replace(sim.scenarios()["dacp-corrupt"], rounds=rounds, workers=(*honest, *entries))
+
+
+def test_duplicate_worker_entries_must_be_disjoint():
+    """A worker named in several entries (architect answers 2026-12-02, section 13) needs a non-empty `fault_rounds`
+    in every entry, pairwise disjoint sets and one `profile`. Before, the first matching entry won: an entry with an
+    empty `fault_rounds` silently shadowed every later one, and only the first entry's profile counted."""
+    w = sim.SimTrainWorker
+    refused = [
+        ("overlap", (w("w3", "nan", (1, 2)), w("w3", "zero", (2, 3)))),
+        ("non-empty fault_rounds", (w("w3", "nan", (1,)), w("w3", "zero"))),       # an override before a default
+        ("non-empty fault_rounds", (w("w3", "zero"), w("w3", "nan", (1,)))),       # a default shadowing an override
+        ("different profiles", (w("w3", "nan", (1,)), w("w3", "zero", (2,), profile=((0, 1000), (5000, 0))))),
+    ]
+    for why, entries in refused:
+        with pytest.raises(ValueError, match=why):
+            sim.simulate(with_w3(*entries))
+        with pytest.raises(ValueError, match=why):
+            sim.simulate_takeover(with_w3(*entries), takeover_round=2)
+    r = sim.simulate(with_w3(w("w3", "nan", (1,)), w("w3", "nan", (3,)), rounds=3))
+    assert r.rejected == ((1, "w3", "finite"), (3, "w3", "finite"))           # round 2 names no entry: honest
+
+
+def test_unknown_fault_is_refused():
+    """A fault not in `FAULTS` used to run silently as an honest worker (architect answers section 13)."""
+    w = sim.SimTrainWorker
+    for entries in ((w("w3", "flip_10"),), (w("w3", "nan", (1,)), w("w3", "flip_10", (2,)))):
+        with pytest.raises(ValueError, match="unknown fault 'flip_10'"):
+            sim.simulate(with_w3(*entries))
+        with pytest.raises(ValueError, match="unknown fault 'flip_10'"):
+            sim.simulate_takeover(with_w3(*entries), takeover_round=2)
+    assert sim.simulate(with_w3(w("w3", "none"), rounds=1)).rejected == ()
