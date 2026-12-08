@@ -2,12 +2,18 @@
 DACP"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes are invented."""
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from hera.artifacts import index
-from hera.dacp import aggregate, rounds, tensorfile
+from hera.artifacts.store import LocalArtifactStore
+from hera.dacp import aggregate, labels, rounds, tensorfile
 from hera.dacp.coordinator import RoundDriver
+from hera.dhca import transfer
+from hera.privacy import gate
 from hera.privacy.labels import LabelStore
+from hera.privacy.scanners import BLOCKING, default_scanners
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
 from test_dhca_dispatch import NOW
@@ -64,3 +70,36 @@ def test_negating_delta_cannot_poison_genesis_lineage(world, monkeypatch, hera_h
     other = RoundDriver(world.conn, world.objects, world.gateway, world.dispatcher, second_job,
                         clock_ms=world.clock, wall=lambda: NOW, backend_for=dict.fromkeys(WORKERS[:2], "fake"))
     assert other.preflight("pc-1") is not None
+
+
+# ---------------------------------------------------------------- DACP-F1
+
+def _card_like_member() -> bytes:
+    """Clean invented file content whose SHA-256 hex holds a digit run that a blocking rule reads as personal
+    data (about 1 hash in 500)."""
+    for i in range(5_000):
+        data = f"invented member {i}\n".encode()
+        digest = hashlib.sha256(data).hexdigest().encode()
+        if BLOCKING([str(n) for scan in default_scanners() for n in scan(digest)]):
+            return data
+    raise AssertionError("no invented member has a card-like hash")
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DACP-F1: scan_artifact scans a hera-tree/1 manifest as raw "
+                   "bytes, so a clean member whose hex SHA-256 holds a card-like digit run puts a pii finding on "
+                   "the tree's label and the gate permits nothing remote")
+def test_member_hash_in_a_tree_manifest_does_not_block_sending(conn, tmp_path):
+    store = LocalArtifactStore(tmp_path / "objects")
+    member = _card_like_member()
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "member.txt").write_bytes(member)
+    member_hash = labels.record_public(conn, store, member, kind="dataset", parents=())
+    tree_hash = labels.record_public(conn, store, store.get(store.put_tree(tree)), kind="manifest",
+                                     parents=(index.label_id(member_hash),))
+    scan = dict(scanners=default_scanners(), blocking=BLOCKING, clock=lambda: NOW)
+    assert transfer.scan_artifact(conn, store, member_hash, **scan).restricted_findings == ()
+
+    tree_label = transfer.scan_artifact(conn, store, tree_hash, **scan)
+    assert tree_label.restricted_findings == ()
+    assert gate.permitted_destinations([tree_label], [], {"pc-1"}, NOW) == {"pc-1", gate.LOCAL}
