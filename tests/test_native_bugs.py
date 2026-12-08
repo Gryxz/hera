@@ -8,19 +8,23 @@ invented.
 """
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 from fixtures.native_servers import Server
 from hera.privacy import native, translog
-from hera.privacy.gateway import Destination, Gateway, Segment
+from hera.privacy.gateway import TOOL_TIMEOUT, Destination, Gateway, Segment
 from hera.privacy.grants import GrantStore
 from hera.privacy.labels import LabelStore
 from hera.store import db
 
-FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_gateway_child.py"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+FAKE = FIXTURES / "fake_gateway_child.py"
+STALLING = FIXTURES / "stalling_gateway_child.py"
 MODEL_KEY = "Bearer invented-native-bugs-key-7c31"
+MODEL_URL = "http://127.0.0.1:9/v1/chat"           # the fake child never connects anywhere
 
 
 @pytest.fixture(autouse=True)
@@ -36,13 +40,14 @@ def python_selected(monkeypatch):
 
 @pytest.fixture
 def clients():
-    """`make(tmp_path, **script)`: a client of the fake child running `script`, and its log."""
+    """`make(tmp_path, child=FAKE, **script)`: a client of the fake child `child` running `script`,
+    and its log."""
     made = []
 
-    def make(tmp_path, **script):
+    def make(tmp_path, child=FAKE, **script):
         log, path = tmp_path / "fake-log.jsonl", tmp_path / "fake-script.json"
         path.write_text(json.dumps({"log": str(log), **script}))
-        client = native.Client([sys.executable, str(FAKE)], extra_env={"FAKE_GATEWAY_SCRIPT": str(path)})
+        client = native.Client([sys.executable, str(child)], extra_env={"FAKE_GATEWAY_SCRIPT": str(path)})
         made.append(client)
         return client, log
     yield make
@@ -62,8 +67,8 @@ def frames_of(log: Path, kind: str) -> list[dict]:
     return [e for e in map(json.loads, lines) if e["header"]["type"] == kind]
 
 
-def model_gateway(conn, url: str) -> Gateway:
-    dest = Destination("prov", url, {"Authorization": MODEL_KEY}, local=True, timeout_s=2)
+def model_gateway(conn, url: str, timeout_s: float = 2) -> Gateway:
+    dest = Destination("prov", url, {"Authorization": MODEL_KEY}, local=True, timeout_s=timeout_s)
     return Gateway(conn, LabelStore(conn), GrantStore(conn), {"prov": dest}, scanners=[lambda d: []],
                    clock=lambda: 1000.0, monotonic=lambda: 100.0, timeout=5)
 
@@ -142,3 +147,77 @@ def test_a_model_url_with_a_tab_cr_or_lf_gives_the_python_result(tmp_path, clien
     assert rust == py
     assert without_transport(rows(rust_conn), "rust") == without_transport(rows(py_conn), "python")
     assert [e["header"]["target"] for e in frames_of(log, "exchange")] == [r.target for r in received]
+
+
+# ==== NATIVE-2: a send held past its deadline ==================================================
+# A send must end within its destination's deadline (`timeout_s`, here 0.5 s) plus the reply grace
+# (`REPLY_GRACE_S`, here 0.2 s). BOUND_S adds room for a slow machine; STALL_S is how long the
+# child reads nothing, well past BOUND_S, after which the child goes on and the send completes.
+NATIVE_2 = pytest.mark.xfail(
+    strict=True, raises=AssertionError,
+    reason="OPEN BUG NATIVE-2: _Child.write and the client lock have no timeout, so a child that "
+           "stops reading its stdin, or another call holding the client, keeps a send past its deadline")
+BOUND_S, STALL_S = 3.0, 6.0
+
+
+def send_in_thread(client, data: bytes) -> tuple[threading.Thread, list]:
+    """Send `data` to a model through `client`, on a thread of its own. The gateway is built on
+    that thread too: a SQLite connection may only be used on the thread that opened it."""
+    results: list = []
+
+    def send() -> None:
+        gw = model_gateway(db.connect(":memory:"), MODEL_URL, timeout_s=0.5)
+        native.NativeTransport(client).attach(gw)
+        results.append(gw.send("prov", [Segment("m", data)], purpose="p", task_id="t1"))
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    return thread, results
+
+
+@NATIVE_2
+def test_a_child_that_stops_reading_cannot_hold_a_send_past_its_deadline(tmp_path, clients,
+                                                                         monkeypatch):
+    monkeypatch.setattr(native, "REPLY_GRACE_S", 0.2)
+    client, log = clients(tmp_path, child=STALLING,
+                          stop_reading={"after": "configure", "seconds": STALL_S},
+                          replies={"exchange": [{"status": 200, "body": "ok"}]})
+    client.start()
+    stalled = client._child
+    sending, results = send_in_thread(client, b"x" * (1 << 20))     # far more than a pipe buffer holds
+    try:
+        sending.join(BOUND_S)
+        assert not sending.is_alive(), "the send still writes to a child that reads nothing"
+        r, = results
+        assert (r.sent, r.reason, r.transport_error, r.may_have_arrived) == (
+            False, "transport error: NativeGatewayError", True, False)
+        assert stalled.process.poll() is not None               # the stalled child was killed
+        assert frames_of(log, "exchange") == []
+    finally:
+        sending.join(STALL_S + 30)
+
+
+@NATIVE_2
+def test_a_send_waits_for_a_busy_client_only_until_its_deadline(tmp_path, clients, monkeypatch):
+    monkeypatch.setattr(native, "REPLY_GRACE_S", 0.2)
+    client, log = clients(tmp_path, replies={"exchange": [{"status": 200, "body": "ok"}]})
+    busy, done = threading.Event(), threading.Event()
+
+    def hold() -> None:             # another call, as a tool call holds the client from connect to close
+        if client.acquire(5):
+            busy.set()
+            done.wait(STALL_S + 30)
+            client.release()
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert busy.wait(10)
+    sending, results = send_in_thread(client, b"model payload")
+    try:
+        sending.join(BOUND_S)
+        assert not sending.is_alive(), "the send still waits for the client"
+        r, = results
+        assert (r.sent, r.reason, r.transport_error, r.may_have_arrived) == (False, TOOL_TIMEOUT, True, False)
+        assert frames_of(log, "exchange") == []
+    finally:
+        done.set()
+        holder.join(30)
+        sending.join(30)

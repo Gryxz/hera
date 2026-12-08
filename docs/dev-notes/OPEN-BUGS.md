@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Gateway and Rust follow-ups (WORK-QUEUE section R)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| NATIVE-2 | low | `privacy/native.py` `_Child.write` and the lock taken by `Client._request` | `_Child.write` writes a frame to the child's stdin with no timeout, and `Client._request` waits for the client lock with no timeout. A child that stops reading its stdin blocks the write of any frame longer than the pipe buffer (64 KiB on macOS and Linux) for as long as it stays that way. The read timeout never starts, so the destination's `timeout_s` is not kept. The writer holds the client lock meanwhile, and every other call waits behind it with no limit; a model send also waits with no limit behind a tool or worker call, which holds the lock from `connect` to `close`. Measured with a stalled fake child: a 1 MiB model send with a 0.5 s deadline returned only when the child read again (6 s); a 13-byte one ended at 0.74 s through the read timeout. R4 review finding (b). Tests: `tests/test_native_bugs.py` (2 strict xfails, child `tests/fixtures/stalling_gateway_child.py`). | A `hera-gateway` child that stops reading stdin while a model or worker payload over 64 KiB is written; any model send while another call holds the client (`HERA_GATEWAY=auto` with the binary installed, or `rust`) |
+
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
