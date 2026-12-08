@@ -113,6 +113,16 @@ impl ParentMessage {
     }
 }
 
+/// Whether this build accepts the test-seam fields of `configure` (`test_resolve`,
+/// `test_allow_loopback` and `test_connect`), that is, whether this crate was built with its
+/// `test-seams` feature.
+///
+/// The gateway lists `test-seams` in `hello_ok.features` exactly when this is `true` (section 4.6
+/// item 4). It reads this constant rather than a feature of its own: Cargo can turn the feature
+/// on in this crate alone (`--features hera-ipc/test-seams`, or feature unification), and the
+/// fields are accepted whenever it is on here.
+pub const TEST_SEAMS: bool = cfg!(feature = "test-seams");
+
 /// The header of a `configure` message.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -358,6 +368,9 @@ pub struct ExchangeResponse {
     /// The address actually connected to, for the transmission log.
     pub address: String,
     /// SHA-256 of the peer's certificate (DER) as 64 lower-case hex digits; `null` for `http`.
+    ///
+    /// The key is required: decoding refuses a `response` without it, like any missing field.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub peer_cert_sha256: Option<String>,
 }
 
@@ -403,6 +416,9 @@ pub struct Opened {
     /// The address actually connected to, for the transmission log.
     pub address: String,
     /// SHA-256 of the peer's certificate (DER) as 64 lower-case hex digits; `null` for `http`.
+    ///
+    /// The key is required: decoding refuses an `opened` without it, like any missing field.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub peer_cert_sha256: Option<String>,
 }
 
@@ -535,7 +551,10 @@ fn decode_header<T: DeserializeOwned>(header: &[u8], known_types: &[&str]) -> Re
         return Err(IpcError::UnknownType);
     }
 
-    // Parsed again from the text, not from `value`, so a schema error keeps its position.
+    // Parsed again from the text, not with `serde_json::from_value(value)`: `Value` keeps only
+    // the last of a duplicated key, so `"local":false,"local":true` would decode as `true`, while
+    // typed parsing of the text refuses every duplicated field. The schema error has no position
+    // either way (see `IpcError::InvalidMessage`).
     serde_json::from_str(text).map_err(|err| IpcError::InvalidMessage {
         line: err.line(),
         column: err.column(),

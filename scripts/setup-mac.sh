@@ -6,6 +6,9 @@
 #   - Xcode command line tools: `xcode-select --install` (Apple's own dialog does the install)
 #   - Python 3.12: `brew install python@3.12` only when Homebrew is already there; otherwise it
 #     opens the python.org download page. It never downloads or runs an installer itself.
+# If Rust (cargo) is already installed, it also builds HERA's two optional native binaries from rust/
+# (cargo fetches the crates pinned in rust/Cargo.lock). It never installs Rust, and a failed build
+# does not fail setup: HERA then uses its Python transport.
 # Why no pinned python.org .pkg download: the exact .pkg URL is confirmed (python.org release page
 # for 3.12.10: https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg) but the Python
 # Software Foundation's Developer ID Team ID could NOT be confirmed from python.org or Apple docs,
@@ -204,6 +207,35 @@ if ! "$VENV/bin/python" -m pip install -q -e "$target" >/dev/null 2>"$PIPLOG"; t
 fi
 rm -f "$PIPLOG"
 ok "HERA installed in $VENV"
+
+# d2) the native binaries hera-gateway and hera-gpu (optional; docs/COMPATIBILITY.md, "Native binaries (Rust)").
+# Built only when cargo is already on PATH; setup never installs Rust. cargo runs inside rust/ because rustup
+# reads the pinned toolchain from rust-toolchain.toml in the current folder, and RUSTUP_AUTO_INSTALL=0 stops
+# rustup from downloading that toolchain when it is missing. The old copies are removed first, so without
+# cargo, or after a failed build, HERA really does use its Python transport, as the message says.
+NATIVE="$REPO/src/hera/_native"
+# Called as an `if` condition, where set -e is off, so each step stops it explicitly on failure.
+build_native() {  # $1 = file that receives cargo's output
+  (cd "$REPO/rust" && RUSTUP_AUTO_INSTALL=0 cargo build --release --locked --target-dir "$REPO/rust/target" \
+     -p hera-gateway -p hera-gpu) >"$1" 2>&1 || return 1
+  mkdir -p "$NATIVE" || return 1
+  cp "$REPO/rust/target/release/hera-gateway" "$REPO/rust/target/release/hera-gpu" "$NATIVE/" || return 1
+  chmod 755 "$NATIVE/hera-gateway" "$NATIVE/hera-gpu"
+}
+rm -f "$NATIVE/hera-gateway" "$NATIVE/hera-gpu"
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "Rust (cargo) was not found, so HERA will use its Python transport; this is fine."
+else
+  echo "Building HERA's native binaries with cargo (this can take a few minutes)..."
+  CARGOLOG="$(mktemp "${TMPDIR:-/tmp}/hera-cargo.XXXXXX")"
+  if build_native "$CARGOLOG"; then
+    rm -f "$CARGOLOG"
+    ok "Native binaries hera-gateway and hera-gpu in $NATIVE"
+  else
+    rm -f "$NATIVE/hera-gateway" "$NATIVE/hera-gpu"
+    echo "! The native binaries did not build (cargo's output: $CARGOLOG), so HERA will use its Python transport; setup continues."
+  fi
+fi
 
 # e) hera init (safe to repeat; skipped when the store already exists)
 HHOME="${HERA_HOME:-$HOME/.hera}"

@@ -16,3 +16,4 @@ denylist*.toml
 !config/*.example.toml
 # Rust build output (DR-RUST-2)
 rust/target/
+src/hera/_native/

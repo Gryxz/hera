@@ -608,6 +608,13 @@ class Gateway:
         self.connector = connector
         self.monotonic = monotonic        # send_tool's total deadline is measured on this clock
         self.worker_connector = worker_connector   # the worker path's seam (resolver is shared)
+        # DR-RUST-2 section 4.5: with none of the three seams injected, HERA_GATEWAY chooses the
+        # transport; native.select may replace them with the Rust child's (privacy/native.py)
+        self.native = None
+        if (resolver is _system_resolve and connector is _pinned_connect
+                and worker_connector is _worker_connect):
+            from . import native
+            native.select(self)
 
     def add_destination(self, d: Destination, *, key: str | None = None) -> None:
         """Register a destination after the same checks the constructor applies."""
@@ -993,8 +1000,21 @@ class Gateway:
             raise _Blocked("oversize payload")
         return payload
 
+    def _transport(self, name: str) -> str:
+        """`rust` or `python`: the transport that carries a send to `name`, for its row (DR-RUST-2
+        section 4.5, decision 9). Without the child it is Python; with it, the child's own answer
+        (`native.transport_for`), which says python for a proxied send under auto (D-PROXY). An
+        unknown destination reaches no transport; its row names the child's, as no proxy applies."""
+        if self.native is None:
+            return "python"
+        dest = self.destinations.get(name)
+        if dest is None:
+            return "rust" if self.native.carries({}) else "python"
+        return self.native.transport_for(dest)
+
     def _log(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
              scanner: dict, reason: str, payload: bytes) -> None:
+        scanner = {**scanner, "transport": self._transport(name)}
         translog.append(self.conn, destination=name, purpose=purpose, decision=decision,
                         payload=payload, task_id=task_id, artefacts=artefacts,
                         grant_ids=grant_ids, scanner=scanner, reason=reason, at=self.clock())
@@ -1009,6 +1029,7 @@ class Gateway:
 
     def _log_seq(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
                  scanner: dict, reason: str, payload: bytes) -> int:
+        scanner = {**scanner, "transport": self._transport(name)}
         this = translog.append(self.conn, destination=name, purpose=purpose, decision=decision,
                                payload=payload, task_id=task_id, artefacts=artefacts,
                                grant_ids=grant_ids, scanner=scanner, reason=reason, at=self.clock())
@@ -1124,6 +1145,8 @@ class Gateway:
         except ProxyUnsupported:
             return SendResult(sent=False, reason="transport error: ProxyUnsupported",
                               transport_error=True, may_have_arrived=False)
+        if self.native is not None and self.native.carries(proxies):   # the Rust child (D-PROXY)
+            return self.native.post(self, dest, payload, proxies)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect)
         timeout = dest.timeout_s if dest.timeout_s is not None else self.timeout
         try:

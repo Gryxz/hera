@@ -1,5 +1,7 @@
 # Handover to Alex (Dec 2 2026)
 
+> **Superseded on 2026-12-03.** The current handover is [HANDOVER-ALEX-2026-12-03.md](HANDOVER-ALEX-2026-12-03.md).
+
 You are taking over the HERA work the owner is not doing. Everything below is on `main` in `Gryxz/hera`.
 
 ## Read in this order
