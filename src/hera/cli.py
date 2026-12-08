@@ -1253,8 +1253,8 @@ def _report_html(a, *, since: float | None = None) -> int:
         target = paths.hera_home() / "reports" / a.html
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            print(f"error: cannot write HTML report to {target}", file=sys.stderr)
+        except OSError as exc:
+            print(f"error: could not create the HTML reports folder ({type(exc).__name__})", file=sys.stderr)
             return 2
     elif not target.parent.is_dir():
         print(f"error: the folder {target.parent} does not exist", file=sys.stderr)
