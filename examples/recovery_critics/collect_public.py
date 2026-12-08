@@ -17,6 +17,10 @@ HERE = Path(__file__).resolve().parent
 
 
 def public_input(trial="recovery"):
+    if trial in ("receipt-format-neutral", "receipt-format-adversarial"):
+        from examples.receipt_prompt_pair import followup
+        followup.validate()
+        return followup.packet(trial.removeprefix("receipt-format-"))
     if trial in ("receipt-neutral", "receipt-adversarial"):
         # Import from the repository root through python -m.
         from examples.receipt_prompt_pair.packets import packet, validate
@@ -212,6 +216,8 @@ def preview_isolated(probe, source_root):
 
 
 def collect(reviewer, out, trial="recovery"):
+    if trial.startswith("receipt-format-") and reviewer != "claude":
+        raise ValueError("format follow-up is Claude only")
     data = public_input(trial)
     # A fresh output directory reserves one attempt; retain status even on interrupted import.
     out.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -219,8 +225,11 @@ def collect(reviewer, out, trial="recovery"):
     record = {"reviewer": reviewer, "status": "interrupted", "prompt_sha256": hashlib.sha256(data).hexdigest()}
     if trial.startswith("receipt-"):
         from examples.receipt_prompt_pair.fixture import BUDGET
-        from examples.receipt_prompt_pair.packets import PROTOCOL_SHA256
-        record.update(arm=trial.removeprefix("receipt-"), protocol_sha256=PROTOCOL_SHA256,
+        from examples.receipt_prompt_pair import followup, packets
+        format_followup = trial.startswith("receipt-format-")
+        protocol = followup if format_followup else packets
+        prefix = "receipt-format-" if format_followup else "receipt-"
+        record.update(arm=trial.removeprefix(prefix), protocol_sha256=protocol.PROTOCOL_SHA256,
                       budget_per_case=BUDGET)
         if reviewer == "codex":
             record["model"] = "gpt-6.2-sol"
@@ -305,6 +314,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reviewer", choices=["claude","codex"])
     parser.add_argument("new_output_directory", type=Path)
-    parser.add_argument("--trial", choices=["recovery","printer","bundle","frequency","receipt-neutral","receipt-adversarial"], default="recovery")
+    parser.add_argument("--trial", choices=["recovery","printer","bundle","frequency","receipt-neutral","receipt-adversarial",
+                                            "receipt-format-neutral","receipt-format-adversarial"], default="recovery")
     args = parser.parse_args()
     collect(args.reviewer, args.new_output_directory, args.trial)

@@ -8,7 +8,8 @@ import tempfile
 
 from hera.experiments.recovery_replay import read_small, reject_constant, unique
 from .fixture import BASELINE, BUDGET, CASES, CONTROLS, EVENTS, trace
-from .packets import DIGESTS, HERE, PROTOCOL_SHA256, validate
+from . import followup, packets
+from .packets import HERE
 
 CLIENTS = ("claude", "codex")
 UNSCORED = ("not_collected", "rejected", "blocked", "interrupted")
@@ -33,13 +34,13 @@ def proposals(value):
     return value
 
 
-def receipt(path, client, arm):
+def receipt(path, client, arm, *, protocol=packets):
     try:
         value = json.loads(read_small(path).decode(), object_pairs_hook=unique, parse_constant=reject_constant)
     except (ValueError, RecursionError):
         raise ValueError("invalid evidence JSON") from None
-    binding = dict(client=client, arm=arm, prompt_sha256=DIGESTS[arm],
-                   protocol_sha256=PROTOCOL_SHA256, budget_per_case=BUDGET)
+    binding = dict(client=client, arm=arm, prompt_sha256=protocol.DIGESTS[arm],
+                   protocol_sha256=protocol.PROTOCOL_SHA256, budget_per_case=BUDGET)
     if not isinstance(value, dict) or any(value.get(key) != expected for key, expected in binding.items()):
         raise ValueError("evidence does not match frozen prompt, arm or budget")
     status = value.get("status")
@@ -52,14 +53,14 @@ def receipt(path, client, arm):
     return {"status": status, "model": value["model"], "reply": proposals(value["reply"])}
 
 
-def import_collection(source, directory):
+def import_collection(source, directory, *, protocol=packets, clients=CLIENTS):
     """Convert a collector receipt and its native reply to one immutable local arm file."""
-    validate()
+    protocol.validate()
     metadata = json.loads(read_small(source / "collection.json").decode(), object_pairs_hook=unique)
     if not isinstance(metadata, dict):
         raise ValueError("invalid collection status")
     client, arm = metadata.get("reviewer"), metadata.get("arm")
-    if client not in CLIENTS or arm not in DIGESTS:
+    if client not in clients or arm not in protocol.DIGESTS:
         raise ValueError("not a matched receipt collection")
     value = {key: metadata.get(key) for key in
              ("prompt_sha256", "protocol_sha256", "budget_per_case", "status")}
@@ -75,11 +76,11 @@ def import_collection(source, directory):
     with tempfile.NamedTemporaryFile(dir=directory) as temporary:
         temporary.write((json.dumps(value, sort_keys=True) + "\n").encode())
         temporary.flush()
-        current = receipt(Path(temporary.name), client, arm)
-        other_arm = next(name for name in DIGESTS if name != arm)
+        current = receipt(Path(temporary.name), client, arm, protocol=protocol)
+        other_arm = next(name for name in protocol.DIGESTS if name != arm)
         other_path = directory / f"{client}-{other_arm}.json"
         if other_path.exists():
-            other = receipt(other_path, client, other_arm)
+            other = receipt(other_path, client, other_arm, protocol=protocol)
             if current["status"] == other["status"] == "collected" and current["model"] != other["model"]:
                 raise ValueError(f"{client} arms used different models")
         os.link(temporary.name, destination)
@@ -107,15 +108,15 @@ def score(answers, *, baseline=False):
                 used_per_machine=spent, budget_per_machine=len(CASES)*BUDGET)
 
 
-def compare(directory):
-    validate()
+def compare(directory, *, protocol=packets, clients=CLIENTS):
+    protocol.validate()
     baseline = score({case: BASELINE for case in CASES}, baseline=True)
     result = {"local baseline": baseline}
-    for client in CLIENTS:
+    for client in clients:
         arms = {}
-        for arm in DIGESTS:
+        for arm in protocol.DIGESTS:
             try:
-                arms[arm] = receipt(directory / f"{client}-{arm}.json", client, arm)
+                arms[arm] = receipt(directory / f"{client}-{arm}.json", client, arm, protocol=protocol)
             except FileNotFoundError:
                 arms[arm] = {"status": "not_collected"}
         models = {r["model"] for r in arms.values() if r["status"] == "collected"}
@@ -151,11 +152,13 @@ if __name__ == "__main__":
     parser.add_argument("--evidence", type=Path, default=HERE / "evidence")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--import-collection", type=Path)
+    parser.add_argument("--format-followup", action="store_true")
     args = parser.parse_args()
+    mode = {"protocol": followup, "clients": ("claude",)} if args.format_followup else {}
     try:
         if args.import_collection:
-            import_collection(args.import_collection, args.evidence)
-        result = compare(args.evidence)
+            import_collection(args.import_collection, args.evidence, **mode)
+        result = compare(args.evidence, **mode)
     except (ValueError, OSError) as exc:
         parser.exit(2, f"invalid comparison evidence: {exc}\n")
     print(json.dumps(result, indent=2) if args.json else table(result))
