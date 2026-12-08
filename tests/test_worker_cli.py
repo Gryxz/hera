@@ -172,6 +172,17 @@ def test_jobs_list_never_shows_the_lease_nonce(home, capsys):
     assert "running=1" in run(capsys, "worker", "list")[1]
 
 
+def test_jobs_list_keeps_an_explicit_empty_task_filter(home, capsys):
+    add(capsys)
+    seed_lease()
+
+    code, out, err = run(capsys, "jobs", "list", "--json", "--task", "")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == []
+    assert run(capsys, "jobs", "list", "--task", "")[1] == "no jobs yet\n"
+    assert [row["job_id"] for row in json.loads(run(capsys, "jobs", "list", "--json")[1])] == ["job-1"]
+
+
 # ---------------------------------------------------------------- probe (through the gateway only)
 
 def probe_reply(worker_id="pc-1"):

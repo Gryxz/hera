@@ -80,7 +80,7 @@ class JobLease:
 def jobs(conn: sqlite3.Connection, task_id: str | None = None, limit: int = 50) -> tuple[JobLease, ...]:
     q = "SELECT job_id, task_id, worker_id, state, attempt_no, epoch, granted_at FROM job_leases"
     args: tuple = ()
-    if task_id:
+    if task_id is not None:
         q, args = q + " WHERE task_id=?", (task_id,)
     return tuple(JobLease(*r) for r in conn.execute(q + " ORDER BY granted_at DESC, job_id LIMIT ?", (*args, limit)))
 
