@@ -138,6 +138,37 @@ def test_file_mode_is_0600_and_existing_file_needs_force(home, capsys):
     assert target.read_text() != "old" and target.stat().st_mode & 0o777 == 0o600
 
 
+def test_html_force_keeps_previous_report_when_staged_write_fails(home, tmp_path, capsys, monkeypatch):
+    target = tmp_path / "report.html"
+    target.write_text("previous complete report")
+
+    def failed_sync(_fd):
+        raise OSError("invented write failure")
+
+    monkeypatch.setattr(os, "fsync", failed_sync)
+    capsys.readouterr()
+    assert cli.main(["report", "--html", str(target), "--force"]) == 2
+    assert target.read_text() == "previous complete report"
+    assert list(tmp_path.glob(".hera-report-*")) == []
+    assert "cannot write HTML report" in capsys.readouterr().err
+
+
+def test_html_default_preserves_a_destination_created_during_render(home, tmp_path, capsys, monkeypatch):
+    target = tmp_path / "report.html"
+    render = H.render
+
+    def competing_report(*args, **kwargs):
+        target.write_text("a different report")
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(H, "render", competing_report)
+    capsys.readouterr()
+    assert cli.main(["report", "--html", str(target)]) == 2
+    assert target.read_text() == "a different report"
+    assert list(tmp_path.glob(".hera-report-*")) == []
+    assert "--force" in capsys.readouterr().err
+
+
 def test_a_path_with_a_directory_is_used_as_given(home, tmp_path, capsys):
     d = tmp_path / "out"
     d.mkdir()

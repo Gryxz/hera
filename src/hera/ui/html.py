@@ -6,6 +6,9 @@ are formatted with str only. Nothing here starts a server or opens a connection.
 from __future__ import annotations
 
 import html as _html
+import os
+from pathlib import Path
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 
@@ -19,6 +22,32 @@ STYLE = ("body{font:14px/1.4 system-ui,sans-serif;margin:2em;color:#222;backgrou
          "table{border-collapse:collapse}th,td{border:1px solid #bbb;padding:2px 8px;text-align:left;"
          "vertical-align:top}th{background:#eee}.note{color:#666;font-size:.9em}"
          "nav a{margin-right:1em}svg{border:1px solid #bbb;background:#fafafa}")
+
+
+def publish(target: Path, data: bytes, *, force: bool) -> None:
+    """Publish complete HTML bytes without overwriting a concurrently created file unless forced."""
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=".hera-report-",
+            delete=False,
+        ) as tmp:
+            tmp_name = tmp.name
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if force:
+            os.replace(tmp_name, target)
+        else:
+            os.link(tmp_name, target)
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
 
 
 def _t(v: object) -> str:

@@ -1244,7 +1244,6 @@ def _dispute_resolve(a) -> int:
 
 
 def _report_html(a, *, since: float | None = None) -> int:
-    import os
     import time
     from pathlib import Path
     from .ui import html as ui_html
@@ -1279,19 +1278,13 @@ def _report_html(a, *, since: float | None = None) -> int:
             doc = ui_html.render(ui_html.collect_all(conn), generated_at=generated_at)
     finally:
         conn.close()
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
-    flags |= os.O_TRUNC if a.force else os.O_EXCL
     try:
-        fd = os.open(target, flags, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            if os.name == "posix":
-                os.fchmod(f.fileno(), 0o600)
-            f.write(doc.encode("utf-8"))
+        ui_html.publish(target, doc.encode("utf-8"), force=a.force)
     except FileExistsError:
         print(f"error: {target} exists; give --force to overwrite it", file=sys.stderr)
         return 2
-    except OSError:
-        print(f"error: cannot write HTML report to {target}", file=sys.stderr)
+    except OSError as exc:
+        print(f"error: cannot write HTML report to {target} ({type(exc).__name__})", file=sys.stderr)
         return 2
     print(target.resolve())
     return 0
