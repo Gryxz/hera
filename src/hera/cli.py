@@ -1301,6 +1301,9 @@ def _report(a) -> int:
     import json
     import time
     from . import report
+    if a.force and not a.html:
+        print("error: --force requires --html", file=sys.stderr)
+        return 2
     since = None
     if a.since is not None:
         try:

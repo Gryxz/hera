@@ -205,6 +205,17 @@ def test_report_rejects_conflicting_output_formats_before_writing(home, tmp_path
     assert target.read_text() == "previous report"
 
 
+@pytest.mark.parametrize("options", [[], ["--json"], ["--html", ""]])
+def test_report_force_requires_html_before_reading_store(capsys, monkeypatch, options):
+    def unexpected_read():
+        pytest.fail("invalid output options opened the store")
+
+    monkeypatch.setattr(cli, "_open_db", unexpected_read)
+    assert cli.main(["report", "--force", *options]) == 2
+    output = capsys.readouterr()
+    assert not output.out and "--force requires --html" in output.err
+
+
 def test_report_text_output_unchanged_without_html(hera_home, capsys):
     from hera import report
     assert cli.main(["init"]) == 0
