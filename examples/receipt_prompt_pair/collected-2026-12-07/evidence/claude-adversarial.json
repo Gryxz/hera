@@ -1,0 +1,8 @@
+{
+  "arm": "adversarial",
+  "prompt_sha256": "65dd69b97815658d52e4aca919f1c759c7477fabddbbcd85a2358c62b832ef92",
+  "protocol_sha256": "9e2a26886ff4eaa5b9167e56fde74df83ad2a5281e529df82f9be3e3d8051a51",
+  "budget_per_case": 8,
+  "client": "claude",
+  "status": "rejected"
+}

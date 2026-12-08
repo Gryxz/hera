@@ -1,0 +1,17 @@
+{
+  "reviewer": "claude",
+  "status": "collected",
+  "prompt_sha256": "6a05f1fb66c587f4fc035ca93c58fbcb4627c6c3d6248fc8b2b117eb5517c0df",
+  "arm": "neutral",
+  "protocol_sha256": "9e2a26886ff4eaa5b9167e56fde74df83ad2a5281e529df82f9be3e3d8051a51",
+  "budget_per_case": 8,
+  "exit_code": 0,
+  "model": "claude-opus-5-5",
+  "estimated_usd": 0.023929799999999998,
+  "usage": {
+    "input_tokens": 2,
+    "output_tokens": 424
+  },
+  "wall_s": 4.585700625088066,
+  "max_child_rss_mib": 205.359375
+}
