@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Gateway and Rust follow-ups (WORK-QUEUE section R)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| NATIVE-1 | low | `privacy/native.py` `NativeTransport._post` and `child_destination`, which read the URL with `urllib.parse.urlsplit` | A model URL with a tab, CR or LF in it: `urlsplit` removes all three (Python 3.9.5 and later), so the native transport configures the child with the cleaned URL and sends the payload and key there. urllib reads the URL as written and refuses it before connecting: `InvalidURL` for one in the path, query, host or inside the port; `ValueError` for a CR or LF after the port (the `Host` header keeps it); `URLError` for one in the scheme or between the slashes after it. So Python gives a transport error with nothing sent, and native gives a delivered send; the row is the same. Where urllib still sends (in the fragment, at the start or end of the URL, a tab after the port) the two agree. `add_destination` checks the `http://` prefix on the raw text, so a remote `ht<TAB>tp://` URL passes it, but the real child refuses `http` to a host that is not loopback (`cleartext_refused`). R4 review finding (a). Test: `tests/test_native_bugs.py` (20 strict xfails; 10 passing cases where both transports send). | A model URL in config with a tab, CR or LF, under `HERA_GATEWAY=auto` with the binary installed, or `rust` |
+
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
