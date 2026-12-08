@@ -7,6 +7,8 @@ same send also goes through that transport, to a local server on 127.0.0.1. Keys
 invented.
 """
 import json
+import os
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -216,3 +218,66 @@ def test_a_send_waits_for_a_busy_client_only_until_its_deadline(tmp_path, client
         done.set()
         holder.join(30)
         sending.join(30)
+
+
+# ==== NATIVE-3: a failed hello kept for the life of the process ================================
+NATIVE_3 = pytest.mark.xfail(
+    strict=True, raises=AssertionError,
+    reason="OPEN BUG NATIVE-3: shared_client keeps every hello failure in _REFUSED for the life of "
+           "the process, a transient one too, so that binary is never used again")
+posix_only = pytest.mark.skipif(os.name == "nt", reason="the fake binary is a shell script")
+
+
+@pytest.fixture
+def fake_binary(tmp_path, monkeypatch):
+    """`make(**script)`: an executable `hera-gateway` that runs the fake child with `script`, set
+    as HERA_GATEWAY_BIN, as `select` finds a real one. Returns the child's log."""
+    def make(**script) -> Path:
+        log, path = tmp_path / "fake-log.jsonl", tmp_path / "fake-script.json"
+        path.write_text(json.dumps({"log": str(log), **script}))
+        binary = tmp_path / "hera-gateway"
+        binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}"\n')
+        binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+        monkeypatch.setenv("FAKE_GATEWAY_SCRIPT", str(path))
+        monkeypatch.setenv("HERA_GATEWAY_BIN", str(binary))
+        return log
+    return make
+
+
+@posix_only
+@NATIVE_3
+@pytest.mark.parametrize("mode", ["auto", "rust"])
+def test_a_binary_that_failed_hello_once_is_used_by_a_later_gateway(fake_binary, monkeypatch, mode):
+    log = fake_binary(crash=[{"spawn": 1, "on": "hello", "when": "before_reply"}],
+                      replies={"exchange": [{"status": 200, "body": "ok"}]})
+    monkeypatch.setenv("HERA_GATEWAY", mode)
+    first = model_gateway(db.connect(":memory:"), MODEL_URL)      # the first child dies in hello
+    if mode == "auto":
+        assert first.native is None                               # the Python transport
+    else:                                                         # refused, never Python
+        assert first.native.client is None
+        assert send_model(first).reason == "transport error: NativeGatewayUnavailable"
+    conn = db.connect(":memory:")
+    later = model_gateway(conn, MODEL_URL)
+    assert later.native is not None and later.native.client is not None
+    r = send_model(later)
+    assert (r.sent, r.status, r.body) == (True, 200, b"ok")
+    assert json.loads(rows(conn)[-1]["scanner_json"])["transport"] == "rust"
+    assert [e["spawn"] for e in frames_of(log, "exchange")] == [2]
+
+
+@posix_only
+@pytest.mark.parametrize("mode", ["auto", "rust"])
+@pytest.mark.parametrize("script", [{"proto": 2}, {"features": ["test-seams"]}],
+                         ids=["another protocol", "a test build"])
+def test_a_binary_refused_for_what_it_is_stays_refused(fake_binary, monkeypatch, mode, script):
+    log = fake_binary(**script)
+    monkeypatch.setenv("HERA_GATEWAY", mode)
+    gateways = [model_gateway(db.connect(":memory:"), MODEL_URL) for _ in range(2)]
+    assert len(frames_of(log, "hello")) == 1                      # never started again
+    for gw in gateways:
+        if mode == "auto":
+            assert gw.native is None
+        else:                                                     # refused, never Python
+            assert gw.native.client is None
+            assert send_model(gw).reason == "transport error: NativeGatewayUnavailable"

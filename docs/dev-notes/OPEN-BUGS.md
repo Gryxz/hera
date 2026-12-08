@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Gateway and Rust follow-ups (WORK-QUEUE section R)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| NATIVE-3 | low | `privacy/native.py` `shared_client` (`_REFUSED`) | `shared_client` puts every `NativeGatewayUnavailable` from `Client.start` into `_REFUSED` and never starts that binary again in the process. That is right for what the binary is (another protocol version, a test build), but it also keeps a child that crashed, hung past `HELLO_TIMEOUT_S` or broke the protocol during one `hello`. After one such transient failure, every later `Gateway` in the process uses the Python transport under `auto` (its rows say `python`) and refuses every send under `rust` (`NativeGatewayUnavailable`), until the process ends; `hera doctor` keeps reporting the old reason. R4 review finding (c). Tests: `tests/test_native_bugs.py` (2 strict xfails, `auto` and `rust`; 4 passing cases where a binary of another protocol or a test build stays refused and `rust` never falls back). | A `hera-gateway` child whose first `hello` fails once (crash, timeout, broken reply) in a process that builds more than one `Gateway`, under `HERA_GATEWAY=auto` or `rust` |
+
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
