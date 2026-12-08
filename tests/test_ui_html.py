@@ -89,6 +89,38 @@ def test_rows_are_cut_at_500_with_a_note():
     assert "cut at" not in H.render(sample(), generated_at=0.0)
 
 
+@pytest.mark.parametrize(("job_count", "first_disappears"), [(2, False), (4, False), (4, True)])
+def test_archive_report_limits_job_details(home, monkeypatch, job_count, first_disappears):
+    monkeypatch.setattr(H, "ROW_LIMIT", 2)
+    jobs = tuple(views.DacpJob(f"archive-{n}", "complete", None, None, ()) for n in range(job_count))
+    listed = []
+    expanded = []
+
+    def job_list(conn, *, limit=None):
+        listed.append(limit)
+        return jobs[:limit]
+
+    def job_detail(conn, job_id):
+        expanded.append(job_id)
+        if first_disappears and job_id == jobs[0].job_id:
+            return None
+        return views.DacpDetail(job_id, "complete", None, None, (), (), 0, 0, None, (), ())
+
+    monkeypatch.setattr(views, "dacp_jobs", job_list)
+    monkeypatch.setattr(views, "dacp_detail", job_detail)
+    conn = readonly.open_readonly()
+    try:
+        doc = H.render(H.collect_all(conn), generated_at=0.0)
+    finally:
+        conn.close()
+
+    assert listed == [3]
+    assert expanded == ["archive-0", "archive-1"]
+    assert ("archive-0" in doc) is not first_disappears
+    assert "archive-1" in doc and "archive-2" not in doc and "archive-3" not in doc
+    assert ("older DACP jobs omitted" in doc) is (job_count > 2)
+
+
 def test_empty_store_renders_a_valid_document(hera_home):
     assert cli.main(["init"]) == 0
     conn = readonly.open_readonly()

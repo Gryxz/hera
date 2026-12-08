@@ -180,6 +180,8 @@ def render(v: Mapping[str, object], *, generated_at: float) -> str:
                               _t(" ".join(f"slot{s.slot}={s.worker_id or '-'}:{s.state}" for s in r.slots)))
                              for r in rs])
         parts.append(_section("dacp", "DACP", inner))
+    if v.get("dacp_details_truncated"):
+        parts.append(f'<p class="note">Showing up to {ROW_LIMIT} DACP jobs. Other older DACP jobs omitted.</p>')
     parts.append(_section("experiments", "Experiments", _table(
         ("experiment", "kind", "target", "created (UTC)", "status", "incumbent"),
         [(_t(x.id), _t(x.kind), _t(x.target or "-"), _t(_utc(x.created)), _t(x.status), _t("yes" if x.incumbent else "no"))
@@ -223,8 +225,8 @@ def collect_all(conn) -> dict:
     lim = ROW_LIMIT + 1
     task = (views.task_events(conn, task_id, after_seq=max(last_seq - lim, 0), limit=lim) if task_id
             else views.TaskView("", None, ()))
-    djobs = views.dacp_jobs(conn)
-    details = tuple(detail for j in djobs if (detail := views.dacp_detail(conn, j.job_id)) is not None)
+    djobs = views.dacp_jobs(conn, limit=lim)
+    details = tuple(detail for j in djobs[:ROW_LIMIT] if (detail := views.dacp_detail(conn, j.job_id)) is not None)
     return {"overview": views.overview(conn), "task": task, "jobs": views.jobs(conn, limit=lim),
-            "workers": views.workers(conn), "dacp_details": details,
+            "workers": views.workers(conn), "dacp_details": details, "dacp_details_truncated": len(djobs) > ROW_LIMIT,
             "experiments": views.experiments(conn)}
