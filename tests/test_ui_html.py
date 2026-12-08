@@ -193,6 +193,18 @@ def test_filtered_html_invalid_date_does_not_touch_destination(home, tmp_path, c
     assert "--since must be a date" in capsys.readouterr().err
 
 
+def test_report_rejects_conflicting_output_formats_before_writing(home, tmp_path, capsys):
+    target = tmp_path / "report.html"
+    target.write_text("previous report")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as failure:
+        cli.main(["report", "--json", "--html", str(target), "--force"])
+    assert failure.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out and "--html" in output.err and "--json" in output.err
+    assert target.read_text() == "previous report"
+
+
 def test_report_text_output_unchanged_without_html(hera_home, capsys):
     from hera import report
     assert cli.main(["init"]) == 0

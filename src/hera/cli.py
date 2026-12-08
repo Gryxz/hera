@@ -157,11 +157,12 @@ def _report_parser(sub) -> None:
     rp = sub.add_parser("report", help="the learning ledger: pass rates, UNKNOWN rate, dollars per verified task")
     rp.add_argument("--since", help="only attempts started on or after this date (YYYY-MM-DD, local time)")
     rp.add_argument("--task", help="only this task")
-    rp.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
-    rp.add_argument("--html", metavar="PATH",
-                    help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
-                         "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path. "
-                         "With --task or --since, shows matching finished attempts")
+    formats = rp.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
+    formats.add_argument("--html", metavar="PATH",
+                         help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
+                              "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path. "
+                              "With --task or --since, shows matching finished attempts")
     rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
 
 
