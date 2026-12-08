@@ -51,6 +51,16 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 - INFERENCE-1: It is reachable only through the library API: the one network consumer (worker/server.py _plan) already catches RecursionError, and the only product path into Dispatcher.run_job (dhca/dispatch.py run_visible_checks, reached from the CLI) builds the spec locally with a flat argv list, so no real input nests deeply, and when it does the error is harmless because the escaping exception aborts before anything runs.
 - INFERENCE-4: CommandAdapter is never built anywhere in src/, so this is reachable only through the library API, and the runtime's ValueError is a loud, fail-closed refusal raised before any command runs (the dhca argv path goes through the worker server, which handles it).
 
+## Work queue item A4, Dec 8 2026: 1 bug (low)
+
+A4 made the teacher-review flake (failure 6 of the 2026-12-03 integration run) happen on demand. Its test is in
+`tests/test_open_teacher_review.py`. The bug is in the test, not in HERA: do not fix it by dropping the estimate row
+or the resend.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
+
 ## Fixed
 
 | ID | Commit | Summary |
