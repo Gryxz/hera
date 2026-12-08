@@ -769,6 +769,11 @@ well under a second per round (measured here). Wall-clock share is an acceptance
 - **Roots.** The v15 tables reference artifacts with foreign keys, and T10 adds each column to `REFERENCING_TABLES`
   (`artifacts/index.py:38-50`), so gc keeps them. The canonical head of each job is also pinned
   (`index.pin(conn, hash, "dacp:<job_id>:head", actor="rule:dacp-head")`), and the pin moves at each commit.
+  Job inputs that are not table columns (`eval_sets`, `a_file`) are experiment `input` links (`eval-sets`,
+  `lora-a`), written in the job-creating transaction by both `create_job` and the takeover import; gc keeps them
+  through `experiment_artifacts.hash`. `run_job` adds the two links for a job created before this rule, and refuses
+  with a `ValueError` naming the hash, before any round work, when an input is already gone; it never re-creates
+  one (architect answer 2026-12-02, section 15).
 - **Open bugs that must be fixed first.** ARTIFACTS-1 (gc deletes members of a tree that became a root after
   planning) and ARTIFACTS-2 (gc deletes a `.part` that is receiving slices) can corrupt a run if `hera artifact gc
   --apply` runs during training. ARTIFACTS-3 (trees over 64 MiB of manifest) does not apply to DACP's small trees but

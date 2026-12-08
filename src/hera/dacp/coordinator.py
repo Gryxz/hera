@@ -73,6 +73,21 @@ def local_head(conn, job_id: str) -> tuple[str | None, int | None]:
     raise ValueError("pinned head is not a verified descendant of the manual rollback checkpoint")
 
 
+_INPUT_LINKS = (("eval-sets", "eval_sets"), ("lora-a", "a_file"))   # the link names of mirror._publish
+
+
+def _link_job_inputs(conn, store, experiment_id: str, manifest) -> None:
+    """Root the job inputs that are not table columns as experiment `input` links, which gc keeps. An input whose
+    index row or object is already gone is refused by hash and never re-created; a link that exists is kept."""
+    linked = {(row["name"], row["hash"]) for row in experiment_store.links(conn, experiment_id, "input")}
+    for name, field in _INPUT_LINKS:
+        h = getattr(manifest, field)
+        if index.get(conn, h) is None or not store.has(h):
+            raise ValueError(f"the job input {h} ({name}) is no longer stored and cannot be re-created")
+        if (name, h) not in linked:
+            experiment_store.link(conn, experiment_id, "input", name, h)
+
+
 def _manifest_params(params: Mapping[str, object]) -> dict:
     if not isinstance(params, Mapping):
         raise ValueError("params must be a mapping")
@@ -254,6 +269,7 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
         experiment_id = experiment_store.create(
             conn, kind="diloco", target=target, code_commit=code_commit, config_hash=manifest_hash,
             base_model_hash=base_model, dataset_hash=train_set, heldout_hash=heldout_list)
+        _link_job_inputs(conn, store, experiment_id, manifest)
         dstore.insert_job(conn, job_id=job_id, manifest_hash=manifest_hash, experiment_id=experiment_id,
                           task_id="dacp-" + job_id, spot_key=spot_key_hex, participants=participants,
                           mirrors=mirrors, status="created", at=at)
@@ -1151,6 +1167,8 @@ def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.L
         driver = RoundDriver(conn, store, gateway, dispatcher, job["manifest_hash"],
                              clock_ms=clock_ms, wall=wall, backend_for=backends, sleep=sleep)
         with dstore._atomic(conn):
+            # A job created before create_job linked these inputs gets the links here, before any round work.
+            _link_job_inputs(conn, store, driver.experiment_id, driver.manifest)
             if conn.execute(
                     "SELECT 1 FROM experiment_events WHERE experiment_id=? AND type='started'",
                     (driver.experiment_id,)).fetchone() is None:
