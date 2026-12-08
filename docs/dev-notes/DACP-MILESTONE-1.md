@@ -872,6 +872,8 @@ code_commit=...)`; the kind and the `train-shard` role already exist, `store/db.
 - *Manual:* `hera dacp rollback JOB --to-round K --by human:<name>` moves the head pin to the checkpoint of round K
   on the current lineage and records a `note`. Later checkpoints stay in the store (nothing is deleted); the next
   round starts a new lineage (`lineage + 1`) from K, so two checkpoints with the same round never share a lineage.
+  A finished job cannot be rolled back. Continuing from an earlier round of a finished job is an M2 fork and needs
+  its own design. Rolling back a stopped job resumes it.
 - `experiments.promotion.decide` is the final gate's rule. `rollback_due` is not used in M1 (there is no live use of
   the adapter yet).
 

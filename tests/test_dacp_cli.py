@@ -11,7 +11,8 @@ import pytest
 from hera import cli, paths
 from hera.artifacts import index, manifest as artifact_manifest
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import checkpoints, records, store as dstore
+from hera.dacp import checkpoints, coordinator, records, store as dstore
+from hera.experiments import store as experiment_store
 from hera.store import db
 from test_dacp_job_create import JOB_ID, SEED, SPOT_KEY
 from test_dacp_round_dispatch import RoundWorld, certs  # noqa: F401
@@ -175,6 +176,29 @@ def test_rollback_needs_a_human(cli_world, tmp_path, capsys):
     before = dstore.canonical_head(cli_world.conn, job)
     assert cli.main(["dacp", "rollback", job, "--to-round", "0", "--by", "rule:automatic"]) == 3
     assert dstore.canonical_head(cli_world.conn, job) == before
+
+
+def test_rollback_refuses_a_finished_job(cli_world, tmp_path, capsys):
+    job, _ = _create_job(cli_world, tmp_path, capsys)
+    assert cli.main(["dacp", "run", job]) == 0
+    assert "finished" in capsys.readouterr().out
+    conn = cli_world.conn
+    experiment_id = dstore.get_job(conn, job)["experiment_id"]
+
+    def snapshot():
+        head, rollback_lineage = coordinator.local_head(conn, job)
+        pins = conn.execute("SELECT hash,name,actor,pinned_at,note FROM artifact_pins WHERE name=?",
+                            (f"dacp:{job}:head",)).fetchall()
+        return (dstore.get_job(conn, job)["status"], head, rollback_lineage,
+                checkpoints.load(cli_world.objects, head).lineage, [tuple(p) for p in pins],
+                [tuple(e) for e in experiment_store.events(conn, experiment_id)])
+
+    before = snapshot()
+    assert before[0] == "finished" and len(before[4]) == 1
+    # M1: finished is terminal; continuing from an earlier round would be an M2 fork (architect answer section 11).
+    assert cli.main(["dacp", "rollback", job, "--to-round", "1", "--by", "human:owner"]) == 3
+    assert "error: ValueError" in capsys.readouterr().err
+    assert snapshot() == before
 
 
 def test_export_adapter_bytes_hash_to_the_head_state(cli_world, tmp_path, capsys):

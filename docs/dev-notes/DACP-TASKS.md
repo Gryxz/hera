@@ -1305,6 +1305,9 @@ Tests (CLI through `cli.main([...])` with the worker seams monkeypatched as `tes
   - test_job_create_then_status_json: keys `rounds`, `slots`, `head`, `steps_total`, `wire_bytes_total` present.
   - test_run_two_rounds_then_status_shows_two_committed.
   - test_rollback_moves_the_head_and_starts_a_new_lineage; test_rollback_needs_a_human.
+  - test_rollback_refuses_a_finished_job: `finished` is terminal in M1, so `hera dacp rollback` on a finished job
+    is refused with exit 3, and the head pin, lineage, experiment events and job status are unchanged (architect
+    answer 2026-12-02, section 11; a fork from a finished job is an M2 question).
   - test_export_adapter_bytes_hash_to_the_head_state.
   - test_help_lists_every_subcommand.
 Done when: tests/test_dacp_cli.py, tests/test_cli_getting_started.py pass.
