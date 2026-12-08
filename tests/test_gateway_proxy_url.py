@@ -35,9 +35,6 @@ def rows(conn) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM transmissions ORDER BY seq")]
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG GATEWAY-PROXY-1: a model URL urlsplit rejects gets a "
-                   "sent row, then ValueError escapes Gateway._post (urllib's Request, then "
-                   "remote_proxy_for), with or without HERA_HTTPS_PROXY")
 def test_a_url_urlsplit_rejects_under_a_proxy_ends_in_a_result_beside_its_row(conn):
     bad = Destination("bad", "https://[::1/v1", {"Authorization": KEY})
     gw = Gateway(conn, LabelStore(conn), GrantStore(conn), {"bad": bad}, clock=lambda: 1000.0,

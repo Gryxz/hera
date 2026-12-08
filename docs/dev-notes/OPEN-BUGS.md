@@ -16,12 +16,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-## Gateway and Rust follow-ups (WORK-QUEUE section R)
-
-| ID | Sev | Where | Bug | Reachable from |
-|---|---|---|---|---|
-| GATEWAY-PROXY-1 | low | `privacy/gateway.py` `Gateway._post`: `urllib.request.Request(...)`, then `remote_proxy_for` | A remote model URL that `urlsplit` rejects (`https://[::1/v1`) passes `add_destination` and `_decide` and gets its "sent" row; then `ValueError` escapes `_post` and `send`. It comes first from building the urllib `Request` (its `request_host` runs `urlparse`), before the transport is chosen, so it happens under every `HERA_GATEWAY` mode and without `HERA_HTTPS_PROXY`; `remote_proxy_for`, which the R7-A integration review named, would raise the same right after. The caller gets no `SendResult` for that row, and `BaseProvider.complete` passes the `ValueError` past the agent loop's provider-error handling. Nothing is transmitted. Same code path as the refuted GATEWAY-3, whose "fail-closed in effect" still holds but which assumed the proxy was needed; recorded again because the R7-A review re-found it and WORK-QUEUE R12 turns it into a transport error. Test: `tests/test_gateway_proxy_url.py`. | A provider URL in config that `urlsplit` rejects (the config keeps it; only the snapshot drops it) |
-
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
@@ -68,6 +62,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | CLI-7 | D12 | Return a command error when HTML report output cannot be written. |
 | DACP-1 | D13 | Enforce the existing HDT byte cap before assembling tensor data. |
 | UI-1 | D14 | Read the same pinned rollback head in DACP summaries and details. |
+| GATEWAY-PROXY-1 | R12 | A model URL that `urlsplit` rejects ends as `transport error: ValueError` (`may_have_arrived` False) beside its "sent" row, under every `HERA_GATEWAY` mode and with or without `HERA_HTTPS_PROXY`: `_post` builds the urllib `Request` and runs `remote_proxy_for` inside one `except ValueError`. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |

@@ -1141,15 +1141,15 @@ class Gateway:
                 return self._post_worker(dest, payload, record, refuse)
             except Exception:
                 return SendResult(sent=False, reason="internal error")
-        req = urllib.request.Request(dest.url, data=payload, method="POST",
-                                     headers=dict(dest.headers))
         # an explicit ProxyHandler replaces the default one, so ambient proxy settings are never
         # used: a proxy would carry a local send, which skipped every label and scanner check, off
         # this machine. Only an explicit HERA_HTTPS_PROXY is honoured, and only for remote https.
         try:
+            req = urllib.request.Request(dest.url, data=payload, method="POST",
+                                         headers=dict(dest.headers))
             proxies = remote_proxy_for(dest)
-        except ProxyUnsupported:
-            return SendResult(sent=False, reason="transport error: ProxyUnsupported",
+        except ValueError as e:     # a URL urlsplit rejects, or ProxyUnsupported: nothing was sent
+            return SendResult(sent=False, reason=f"transport error: {type(e).__name__}",
                               transport_error=True, may_have_arrived=False)
         if self.native is not None and self.native.carries(proxies):   # the Rust child (D-PROXY)
             return self.native.post(self, dest, payload, proxies)
