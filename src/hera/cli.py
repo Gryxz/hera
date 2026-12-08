@@ -1305,6 +1305,9 @@ def _report(a) -> int:
     if a.force and not a.html:
         print("error: --force requires --html", file=sys.stderr)
         return 2
+    if a.html == "":
+        print("error: --html requires a nonempty destination", file=sys.stderr)
+        return 2
     since = None
     if a.since is not None:
         try:
