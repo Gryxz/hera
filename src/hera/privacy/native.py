@@ -47,6 +47,9 @@ These differences from the Python transport are known and accepted by the plan:
   the reply.
 - The model POST says `User-Agent: hera-gateway/1`; urllib says `Python-urllib/3.x` and adds
   `Connection: close`. Only the bytes on the wire differ, not the result or the row.
+- A model URL with a tab after its port: urllib keeps the tab in the `Host` header, the child
+  sends the host and port without it. Only the bytes on the wire differ. Where else a tab, CR or
+  LF makes urllib refuse a model URL, `_urllib_refusal` refuses it the same way (NATIVE-1).
 - The tool and worker seams name no destination, so with several of one kind on one host and
   port `connect` may open another one than the request is for (`_choose`). `request` then opens
   the right one after the "sent" row is written; if that fails, the result is a transport error
@@ -832,6 +835,49 @@ def _legal_header_value(value) -> bool:
     return isinstance(value, bytes) and _ILLEGAL_HEADER_VALUE.search(value) is None
 
 
+# urllib.parse's `_splittype` and `_splithost`, with which `urllib.request.Request` reads a URL
+_URLLIB_TYPE = re.compile("([^/:]+):(.*)", re.DOTALL)
+_URLLIB_HOST = re.compile("//([^/#?]*)(.*)", re.DOTALL)
+
+
+def _urllib_refusal(url: str, own_headers: Mapping) -> str | None:
+    """The class name of the exception urllib raises for a model POST to `url` before it
+    connects, or None if it would connect (NATIVE-1).
+
+    The rest of this module reads URLs with `urlsplit`, which removes every tab, CR and LF
+    (Python 3.9.5 and later). urllib does not, so `url` is read here as `urllib.request.Request`
+    reads it: `unwrap`, the fragment dropped, `_splittype`, `_splithost`, the host unquoted. It
+    is then checked in urllib's order: a scheme other than http or https, or no host, is
+    `URLError`; a port that is not a number (http.client `_get_hostport`), or a control
+    character or space in the host (`_validate_host`), is `InvalidURL`; the target is checked
+    as `check_request` checks it, and so is the `Host` header urllib adds unless `own_headers`
+    name one (a bare CR or LF there is `ValueError`)."""
+    url = urllib.parse.unwrap(url)
+    url = url.rpartition("#")[0] if "#" in url else url
+    typed = _URLLIB_TYPE.match(url)
+    hosted = _URLLIB_HOST.match(typed.group(2)) if typed else None
+    if typed is None or typed.group(1).lower() not in ("http", "https") or not hosted \
+            or not hosted.group(1):
+        return "URLError"               # "unknown url type", "no host given"
+    host, target = urllib.parse.unquote(hosted.group(1)), hosted.group(2) or "/"
+    colon, bracket = host.rfind(":"), host.rfind("]")
+    name, port = (host[:colon], host[colon + 1:]) if colon > bracket else (host, "")
+    try:
+        int(port or "0")
+    except ValueError:
+        return "InvalidURL"
+    if name[:1] == "[" and name[-1:] == "]":
+        name = name[1:-1]
+    if _TARGET_FORBIDDEN.search(name):
+        return "InvalidURL"
+    own_host = any(str(header).lower() == "host" for header in own_headers)
+    try:
+        check_request(target, {} if own_host else {"Host": host})
+    except (InvalidURL, ValueError) as e:
+        return type(e).__name__
+    return None
+
+
 # ---- the transport ----------------------------------------------------------------------------
 class NativeTransport:
     """The gateway's seams backed by the child. One transport serves one `Gateway`.
@@ -899,6 +945,9 @@ class NativeTransport:
         key = _key_of(gateway, dest)
         if key is None or key not in (d["name"] for d in wanted):
             raise NativeGatewayError("the destination is not configured in the gateway child")
+        refusal = _urllib_refusal(dest.url, dest.headers)
+        if refusal is not None:                 # raised by urllib before it connects
+            return _transport_failure(refusal, may_have_arrived=True)
         parts = urllib.parse.urlsplit(dest.url)
         if "@" in parts.netloc:
             return _userinfo_failure(parts.netloc)

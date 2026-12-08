@@ -16,12 +16,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-## Gateway and Rust follow-ups (WORK-QUEUE section R)
-
-| ID | Sev | Where | Bug | Reachable from |
-|---|---|---|---|---|
-| NATIVE-1 | low | `privacy/native.py` `NativeTransport._post` and `child_destination`, which read the URL with `urllib.parse.urlsplit` | A model URL with a tab, CR or LF in it: `urlsplit` removes all three (Python 3.9.5 and later), so the native transport configures the child with the cleaned URL and sends the payload and key there. urllib reads the URL as written and refuses it before connecting: `InvalidURL` for one in the path, query, host or inside the port; `ValueError` for a CR or LF after the port (the `Host` header keeps it); `URLError` for one in the scheme or between the slashes after it. So Python gives a transport error with nothing sent, and native gives a delivered send; the row is the same. Where urllib still sends (in the fragment, at the start or end of the URL, a tab after the port) the two agree. `add_destination` checks the `http://` prefix on the raw text, so a remote `ht<TAB>tp://` URL passes it, but the real child refuses `http` to a host that is not loopback (`cleartext_refused`). R4 review finding (a). Test: `tests/test_native_bugs.py` (20 strict xfails; 10 passing cases where both transports send). | A model URL in config with a tab, CR or LF, under `HERA_GATEWAY=auto` with the binary installed, or `rust` |
-
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
@@ -69,6 +63,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | DACP-1 | D13 | Enforce the existing HDT byte cap before assembling tensor data. |
 | UI-1 | D14 | Read the same pinned rollback head in DACP summaries and details. |
 | GATEWAY-PROXY-1 | R12 | A model URL that `urlsplit` rejects ends as `transport error: ValueError` (`may_have_arrived` False) beside its "sent" row, under every `HERA_GATEWAY` mode and with or without `HERA_HTTPS_PROXY`: `_post` builds the urllib `Request` and runs `remote_proxy_for` inside one `except ValueError`. |
+| NATIVE-1 | R14 | A model URL with a tab, CR or LF gets the Python transport's result through the child too: `NativeTransport._post` reads the URL as urllib does (`_urllib_refusal`: `unwrap`, fragment dropped, `_splittype`, `_splithost`) and, where urllib refuses it before connecting (`InvalidURL`, `ValueError`, `URLError`), returns that transport error with `may_have_arrived` True before any frame is sent. URLs urllib sends are sent as before. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |

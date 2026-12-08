@@ -97,11 +97,8 @@ def without_transport(written: list[dict], transport: str) -> list[dict]:
 # model URLs with it. urllib reads the URL as it is (`unwrap`, fragment dropped, `_splittype`,
 # `_splithost`), and http.client then refuses a control character in the host or the request
 # target before it connects. Each URL below is a loopback model URL with `{c}` replaced by one of
-# the three; the reason is the Python transport's result ("" for a delivered send).
-NATIVE_1 = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="OPEN BUG NATIVE-1: native reads a model URL with urlsplit, which removes a tab, CR or LF, "
-           "and sends to the cleaned URL where urllib refuses it before connecting")
+# the three; the reason is the Python transport's result ("" for a delivered send). Fixed by
+# `native._urllib_refusal`, which refuses each of them as urllib does.
 INVALID_URL, VALUE_ERROR, URL_ERROR = ("transport error: InvalidURL", "transport error: ValueError",
                                       "transport error: URLError")
 URLS = {
@@ -126,8 +123,7 @@ def url_cases():
     for where, (template, reasons) in URLS.items():
         for name, char in CHARS.items():
             reason = reasons[char] if isinstance(reasons, dict) else reasons
-            yield pytest.param(template, char, reason, id=f"{where}-{name}",
-                               marks=[NATIVE_1] if reason else [])
+            yield pytest.param(template, char, reason, id=f"{where}-{name}")
 
 
 @pytest.mark.parametrize("template, char, python_reason", list(url_cases()))
