@@ -6,14 +6,14 @@ import time
 
 import pytest
 
-from hera.artifacts import gc
+from hera.artifacts import gc, index, manifest
 from hera.dacp import coordinator
 from hera.dhca.dispatch import parse_record
 from test_dacp_job_create import JOB_ID
 from test_dacp_round_commit import start
 from test_dacp_round_dispatch import certs, world  # noqa: F401
 from test_dacp_run import run
-from test_dhca_dispatch import Crash
+from test_dhca_dispatch import Crash, FakeClock, one, results  # noqa: F401
 
 
 def _collect_later(conn, store) -> set[str]:
@@ -55,3 +55,24 @@ def test_an_offline_gc_keeps_the_delivered_outputs_of_an_unfinished_round(world,
     assert [tuple(row) for row in slots] == [(0, "ACCEPTED", ""), (1, "ACCEPTED", "")]
     assert world.conn.execute("SELECT state FROM dacp_rounds WHERE job_id=? AND round=1",
                               (JOB_ID,)).fetchone()[0] == "COMMITTED"
+
+
+# -- GC-2: everything an accepted job's output record names --------------------------------------------------
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="OPEN BUG GC-2: gc keeps an accepted job's output record (job_results) but deletes the "
+                          "stdout, stderr and output tree it names, and the tree's files")
+def test_gc_keeps_everything_an_accepted_job_record_names(one):
+    c, _svc, _bridge, _router = one
+    job = c.job()
+    out = c.dispatcher(FakeClock()).run_job(job)
+    assert out.state == "ACCEPTED"
+    assert results(c.conn) == [(job.job_id, 1, out.record_hash)]      # the record, not the tree
+    record = parse_record(c.store.get(out.record_hash))
+    files = {e["sha256"] for e in manifest.load_tree(c.store, record["tree"])}
+    named = {record["stdout"], record["stderr"], record["tree"], *files}
+
+    removed = _collect_later(c.conn, c.store)
+    assert out.record_hash not in removed
+    assert not named & removed, "gc removed objects that an accepted job's output record names"
+    assert all(c.store.has(h) and index.get(c.conn, h) is not None for h in named)
+    assert manifest.verify_tree(c.store, record["tree"]) is True
