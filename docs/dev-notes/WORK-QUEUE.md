@@ -378,22 +378,22 @@ credential (OD-4).
   - Source: inventory C-P9 / P9.
 
 ## E. Follow-ups found by the 2026-12-08 reviews
-- [ ] E1 SANDBOX-5: strict-xfail test, OPEN-BUGS row, then the fix. A child run through `sandbox.run` on macOS reads
+- [x] E1 (SANDBOX-5, work/workspace-sandbox) SANDBOX-5: strict-xfail test, OPEN-BUGS row, then the fix. A child run through `sandbox.run` on macOS reads
   unified-log files under `/private/var/db/diagnostics` (the HW1 review read the first 4 KB of 825 `.tracev3` files,
   exit 0, as an admin-group user). Those logs can hold other apps' private data. The fix denies file-read of
   `/private/var/db/diagnostics` and `/private/var/db/uuidtext` in `_sbpl_profile`. Check that nothing legitimate a
   child needs reads them.
   - Files: `src/hera/sandbox.py`, `tests/test_open_sandbox.py`, OPEN-BUGS.md. [HW=mac]
-- [ ] E2 NATIVE-2 follow-up: one deadline for the lock wait and the exchange. `Client._request` gives
+- [x] E2 (NATIVE-5, work/providers-oracle) NATIVE-2 follow-up: one deadline for the lock wait and the exchange. `Client._request` gives
   `lock.acquire` and `_once` each the full `deadline + REPLY_GRACE_S`, so a send can take about 2x its budget. Compute
   one monotonic end time and pass the remaining time to each phase. Test first, with a bound tighter than 2x. Also
   correct the NATIVE-2 Fixed row ("can no longer be held past its deadline").
   - Files: `src/hera/privacy/native.py`, a new test in `tests/test_native_bugs.py`, OPEN-BUGS.md.
-- [ ] E3 TOOLPACKS-3 follow-up: on macOS `readable_path_problem` still accepts `/.nofollow/...`, `/.resolve/...` and
+- [x] E3 (TOOLPACKS-7, work/workspace-sandbox) TOOLPACKS-3 follow-up: on macOS `readable_path_problem` still accepts `/.nofollow/...`, `/.resolve/...` and
   `/.vol/...`, which can name the home directory and HERA_HOME. Refuse those prefixes. Test first. Add the macOS
   data-volume and special-prefix refusals to docs/TOOLS.md section 8.
   - Files: `src/hera/toolpacks/runtime.py`, `tests/test_open_toolpacks.py`, `docs/TOOLS.md`, OPEN-BUGS.md.
-- [ ] E4 TEACHER-1 fix: `tests/test_teacher_review_recording.py` counts `implement:transport_error:estimated` rows
+- [x] E4 (TEACHER-1 fixed, work/test-fixes) TEACHER-1 fix: `tests/test_teacher_review_recording.py` counts `implement:transport_error:estimated` rows
   as model calls. Leave such estimate rows out of the count (do not drop the row or the documented resend), then
   remove the TEACHER-1 marker. Tie the xfail to the line-61 count only.
   - Files: `tests/test_teacher_review_recording.py`, `tests/test_open_teacher_review.py`, OPEN-BUGS.md.
@@ -667,3 +667,10 @@ Not loop items; Alex or Connor does them by hand. Step 0 order is in HANDOVER-AL
     (`minted == plain` differs at index 8). It passed 10 of 10 runs alone under both gateways, so it is load
     dependent. The verdict output appears to carry something timing-dependent; this is to be investigated as a
     flake, not counted as a gateway difference.
+- Batch 4, 2026-12-09: the second workflow bug hunt confirmed 15 bugs, each with a reproduction. Each one is in
+  OPEN-BUGS.md with a strict-xfail test, and the fix is in the same lane unless marked otherwise. Fixed: DACP-5, -6,
+  -7, -10, -11; WORKSPACE-1, -2; DHCA-4; TASKLOG-1; PROVIDERS-8; ORACLE-6; GC-4; LABELS-5 (a test timing flake).
+  Waiting on the owner: DACP-9 (eval report salt; the lane recommends option b, re-evaluate under the next clean
+  salt, which needs no format change), GC-5 (a large object that starts like a manifest stops gc), and GC-2 (list
+  record outputs among the gc roots in ARTIFACTS.md). Full suite at `dd853d0` on macOS: 6288 passed, 186 skipped,
+  6 xfailed, 0 failed.
