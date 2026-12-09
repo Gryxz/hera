@@ -77,6 +77,18 @@ A4 made the teacher-review flake (failure 6 of the 2026-12-03 integration run) h
 `tests/test_open_teacher_review.py`. The bug was in the test, not in HERA. E4 fixed the test's count and kept the
 estimate row and the resend (TEACHER-1, see "Fixed").
 
+## Flaky never-leaving-labels test, Dec 8 2026: 1 bug (low)
+
+The second bug hunt traced an intermittent failure of
+`tests/test_never_leaving_labels.py::test_verdict_output_is_byte_identical_with_and_without_minting` to the check
+durations that `receipt_json` stores. Its test is in `tests/test_open_labels.py`. The bug is in the test, not in
+HERA: docs/ORACLE.md step 7 keeps the durations out of the hashed body on purpose, so do not fix it by changing what
+`verify` stores.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| LABELS-5 | low | tests/test_never_leaving_labels.py:206 test_verdict_output_is_byte_identical_with_and_without_minting (its `_outcome`, line 182) | The test runs `verify` twice on the same commit, once minting labels and once not, and compares the stored `receipts` rows as they are. `receipt_json` also holds each check's wall-clock duration, rounded to 1 ms, in its "timing" member (`oracle/verify.py:483`), outside the hashed body. A trivial check's JUnit `time` reads 0.0 on an idle machine but sometimes 0.001 under load. The two runs' rows can then differ, and `assert minted == plain` fails although minting changed nothing: only index 8 of the outcome, the stored rows, differs. Measured on the Mac under CPU load: 13 of 48 runs of the unmodified test failed, all at index 8. Raw `receipt_json` differed in 4 of 20 minted-versus-plain pairs and in 6 of 20 minted-versus-minted control pairs; with the durations left out, all 40 pairs compared equal. Test: `tests/test_open_labels.py::test_the_minting_test_holds_when_check_durations_differ` (each check run reports durations of its own). Its xfail accepts only `minted == plain` failing on outcomes that are equal once the durations are zeroed. | any run of the file on a busy machine (the full suite, parallel test runs) |
+
 ## Fixed
 
 | ID | Commit | Summary |
