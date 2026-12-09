@@ -398,7 +398,13 @@ def _rollback(conn, store, args):
         target = next((h for h, cp in chain if cp.round == args.to_round), None)
         if target is None:
             raise ValueError("target round is not in the active verified chain")
-        new_lineage = (lineage or checkpoints.load(store, head_hash).lineage) + 1
+        # Design 6.3: the next round starts a new lineage, one that no round or checkpoint of this job has used.
+        # After a takeover the importer's rounds run on the handover's lineage while the head, the adopted
+        # checkpoint, still has the lineage before it (DACP-5).
+        used = conn.execute(
+            "SELECT COALESCE(MAX(lineage), 0) FROM (SELECT lineage FROM dacp_rounds WHERE job_id=? "
+            "UNION ALL SELECT lineage FROM dacp_checkpoints WHERE job_id=?)", (args.job, args.job)).fetchone()[0]
+        new_lineage = max(lineage or checkpoints.load(store, head_hash).lineage, used) + 1
         with dstore._atomic(conn):
             from hera.experiments import store as experiment_store
             experiment_store.append(conn, job["experiment_id"], "note", {

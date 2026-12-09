@@ -2,21 +2,28 @@
 DACP"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes are invented."""
 from __future__ import annotations
 
+import array
 import hashlib
+from types import SimpleNamespace
 
 import pytest
 
 from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, labels, rounds, tensorfile
+from hera.dacp import aggregate, checkpoints, coordinator, labels, mirror, records, rounds, tensorfile
+from hera.dacp import cli as dacp_cli
+from hera.dacp import store as dstore
 from hera.dacp.coordinator import RoundDriver
 from hera.dhca import protocol as P
 from hera.dhca import transfer
 from hera.privacy import gate
 from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
+from test_dacp_job_create import JOB_ID
+from test_dacp_mirror import MIRROR_ID, _commit, mirror_world  # noqa: F401
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
+from test_dacp_takeover import commit_through, importing, local_inputs, pair, poison_checkpoint, run_b  # noqa: F401
 from test_dhca_dispatch import NOW
 from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
 
@@ -129,3 +136,255 @@ def test_a_released_job_leaves_nothing_in_the_worker_store(tmp_path):
     released, _ = call(svc, P.ReleaseRequest(job_id=JOB_A, epoch=1, lease_nonce=NONCE, reason="accepted"))
     assert released.released and svc.wait_idle(30)
     assert _stored(svc.store) <= before           # a released job leaves nothing behind
+
+
+# ---------------------------------------------------------------- DACP-5
+
+def _rounds(world) -> list[tuple[int, int, str]]:
+    return [tuple(r) for r in world.conn.execute(
+        "SELECT lineage, round, state FROM dacp_rounds WHERE job_id=? ORDER BY lineage, round", (JOB_ID,))]
+
+
+def _active(world, round_no: int) -> str:
+    """The checkpoint of `round_no` on the job's active chain."""
+    head_hash, _ = coordinator.local_head(world.conn, JOB_ID)
+    return next(h for h, cp in checkpoints.walk(world.objects, head_hash) if cp.round == round_no)
+
+
+def _rollback(world, to_round: int) -> None:
+    """`hera dacp rollback JOB --to-round N --by human:owner`, on the world's own database and store."""
+    dacp_cli._rollback(world.conn, world.objects, SimpleNamespace(job=JOB_ID, to_round=to_round, by="human:owner"))
+
+
+def test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 3)
+    local_inputs(a, b, driver.manifest)
+    handover, _ = importing(b, remote, mirror.find_heads(remote)[0])
+    # B's only worker refuses every offer: B's rounds 4, 5 and 6 are abandoned on the takeover lineage, and the job
+    # stalls before B commits a checkpoint of its own.
+    b.bridges["pc-3"].svc.eligible = lambda: False
+    assert run_b(b, driver.manifest, None) == "stalled"
+    assert _rounds(b) == [(handover.lineage, n, "ABANDONED") for n in (4, 5, 6)]
+    b.bridges["pc-3"].svc.eligible = lambda: True
+
+    target = _active(b, 2)
+    _rollback(b, 2)
+    # Design 6.3: the rollback resumes the stalled job, and its next round starts a new lineage from round 2.
+    assert run_b(b, driver.manifest, 1) == "running", "the job stalled again without running a round"
+    resumed, lineage = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage, lineage) == (3, target, handover.lineage + 1,
+                                                                   handover.lineage + 1)
+    assert _rounds(b)[:3] == [(handover.lineage, n, "ABANDONED") for n in (4, 5, 6)]
+
+
+def test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage(pair, monkeypatch):
+    a, remote, b = pair
+    driver = commit_through(a, 3)
+    local_inputs(a, b, driver.manifest)
+    handover, _ = importing(b, remote, mirror.find_heads(remote)[0])
+
+    class Killed(Exception):
+        """The coordinator process ends after B's first round has trained, before the round is screened."""
+
+    def killed(self, round_, cfg):
+        raise Killed()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RoundDriver, "finish_round", killed)
+        with pytest.raises(Killed):
+            run_b(b, driver.manifest, 1)
+    assert _rounds(b) == [(handover.lineage, 4, "SCREENING")]
+
+    target = _active(b, 2)
+    _rollback(b, 2)
+    # The pending round stays on the takeover lineage; the next round starts a new lineage from round 2.
+    assert run_b(b, driver.manifest, 1) == "running"
+    resumed, _ = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage) == (3, target, handover.lineage + 1)
+    assert _rounds(b)[0] == (handover.lineage, 4, "SCREENING")
+
+
+def test_each_rollback_of_an_imported_job_takes_a_lineage_no_round_has_used(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 3)
+    local_inputs(a, b, driver.manifest)
+    importing(b, remote, mirror.find_heads(remote)[0])
+    imported = max(row["lineage"] for row in dstore.checkpoints(b.conn, JOB_ID))
+    # Rolled back straight after the import, before B ran a round: the job resumes from round 2 on the lineage the
+    # rollback recorded, above every imported checkpoint's.
+    target = _active(b, 2)
+    _rollback(b, 2)
+    assert run_b(b, driver.manifest, 1) == "running"
+    resumed, first = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage) == (3, target, first) and first > imported
+    # A second rollback takes the next lineage again, above the one the first rollback's round used.
+    target = _active(b, 1)
+    _rollback(b, 1)
+    assert run_b(b, driver.manifest, 1) == "running"
+    resumed, second = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage, second) == (2, target, first + 1, first + 1)
+    assert _rounds(b) == [(first, 3, "COMMITTED"), (second, 2, "COMMITTED")]
+
+
+# ---------------------------------------------------------------- DACP-6
+
+def test_the_head_committed_after_a_manual_rollback_is_the_mirrors_latest(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 3)                    # lineage 0: rounds 1 to 3, each replicated with its head
+    abandoned = mirror.find_heads(remote)[0]
+    assert abandoned.round == 3
+    _rollback(a, 1)
+    # The next run commits round 2 from round 1 on lineage 1 and replicates it (a new driver reads the rollback).
+    resumed = RoundDriver(a.conn, a.objects, a.gateway, a.dispatcher, driver.job_hash, clock_ms=a.clock,
+                          wall=lambda: NOW, backend_for=driver.backend_for)
+    _commit(a, 2, resumed)
+    current, _ = coordinator.local_head(a.conn, JOB_ID)
+    rec = checkpoints.load(a.objects, current)
+    assert (rec.round, rec.lineage) == (2, 1)
+    # Design 4.2: a head is superseded by a greater seq, strictly increasing per job and coordinator.
+    latest = mirror.find_heads(remote)[0]
+    assert latest.checkpoint == current, "the mirror's latest announcement is the abandoned round 3"
+    assert latest.seq > abandoned.seq
+    # `hera dacp import` takes the latest announcement, so a takeover continues A's current branch.
+    local_inputs(a, b, driver.manifest)
+    handover, _ = importing(b, remote, latest)
+    assert handover.adopted_checkpoint == current and handover.lineage == 2
+
+
+def test_head_seq_is_the_round_until_a_rollback_and_then_keeps_increasing(mirror_world):
+    world, bridge = mirror_world
+    driver = commit_through(world, 3)
+    assert [(h.seq, h.round) for h in mirror.find_heads(bridge.svc.store)] == [(3, 3), (2, 2), (1, 1)]
+    _rollback(world, 1)
+    resumed = RoundDriver(world.conn, world.objects, world.gateway, world.dispatcher, driver.job_hash,
+                          clock_ms=world.clock, wall=lambda: NOW, backend_for=driver.backend_for)
+    for no in (2, 3, 4):
+        resumed = _commit(world, no, resumed)
+    # Lineage 1 passes the abandoned round 3 without a tie: every later commit announces a greater seq.
+    heads = mirror.find_heads(bridge.svc.store)
+    assert [(h.seq, h.round) for h in heads] == [(6, 4), (5, 3), (4, 2), (3, 3), (2, 2), (1, 1)]
+    current, _ = coordinator.local_head(world.conn, JOB_ID)
+    assert heads[0].checkpoint == current and checkpoints.load(world.objects, current).lineage == 1
+
+
+def test_head_seq_never_passes_the_record_field(conn):
+    """A seq past the head record's 16-bit field fails that replication (every mirror reports it); it never wraps."""
+    def artifact(name: str) -> str:
+        h = hashlib.sha256(name.encode()).hexdigest()
+        conn.execute("INSERT INTO artifacts(hash,kind,size,created,label,origin) VALUES(?,?,?,?,?,?)",
+                     (h, "checkpoint", 1, NOW, "public", "local:dacp"))
+        return h
+
+    state = artifact("invented state")
+    last, after = artifact("invented round 65535"), artifact("invented round 1 after a rollback")
+    for h, lineage, round_no in ((last, 0, 65535), (after, 1, 1)):
+        dstore.insert_checkpoint(conn, checkpoint_hash=h, job_id=JOB_ID, lineage=lineage, round=round_no,
+                                 predecessor=None, state_hash=state, momentum_hash=state, bundle_hash=None,
+                                 origin="own", at=NOW, verified=True)
+    assert mirror._seq(conn, JOB_ID, last) == 65535
+    with pytest.raises(checkpoints.ChainError, match="every head sequence number"):
+        mirror._seq(conn, JOB_ID, after)
+
+
+# ---------------------------------------------------------------- DACP-7
+
+def _huge_like(tensors, value: float = 3.0e38):
+    """The same layout with every value 3e38, just under the float32 maximum (about 3.4e38)."""
+    return {n: (tuple(shape), array.array("f", [value] * len(values))) for n, (shape, values) in tensors.items()}
+
+
+def _hostile_round(a, driver, predecessor: str):
+    """A round a hostile coordinator commits from one delta of 3e38 everywhere. It recomputes byte for byte, but
+    its state is far above any drift cap, and the local evaluator cannot score it."""
+    prev = checkpoints.load(a.objects, predecessor)
+    huge = _huge_like(tensorfile.decode(a.objects.get(prev.state))[0])
+    return poison_checkpoint(a, driver, predecessor, huge), huge
+
+
+def test_recompute_is_false_when_the_float32_arithmetic_overflows(tmp_path):
+    store = LocalArtifactStore(tmp_path / "objects")
+    manifest = records.example_job()                       # nesterov: outer_lr 0.7, mu 0.9
+    layout = (("l0.q_proj.b", (4, 2)),)
+    zero = store.put(tensorfile.encode(tensorfile.zeros_like(layout)))
+    bundle = store.put(tensorfile.encode(checkpoints.bundle_encode({0: _huge_like(tensorfile.zeros_like(layout))})))
+    common = dict(job="a" * 64, state=zero, momentum=zero, lineage=0, steps_total=0, wire_bytes_total=0,
+                  probe_loss_e6=0, momentum_reset=False, rejected_slots=(), coordinator_id="coord-a", salt=0)
+    prev = records.CheckpointManifest(**common, round=0, accepted_slots=())
+    cur = records.CheckpointManifest(**common, round=1, accepted_slots=(0,), predecessor="b" * 64, bundle=bundle,
+                                     eval_report="c" * 64)
+    # The new state would be 0.7 * (3e38 + 0.9 * 3e38), above the float32 maximum: the round cannot be recomputed,
+    # which ends the trusted prefix (design 6.4 step 4).
+    assert checkpoints.recompute(store, manifest, prev, cur) is False
+
+
+def test_import_walks_back_from_a_consistent_state_it_cannot_evaluate(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 2)                          # rounds 1 and 2: honest, replicated
+    honest = mirror.find_heads(remote)[0].checkpoint
+    hostile, _ = _hostile_round(a, driver, honest)
+    assert mirror.replicate(a.conn, a.objects, a.gateway, JOB_ID, hostile, at=NOW) == {MIRROR_ID: "ok"}
+    announced = mirror.find_heads(remote)[0]
+    assert announced.checkpoint == hostile
+    local_inputs(a, b, driver.manifest)
+    # Design 6.4 step 5: round 3 does not pass, so the importer tries its predecessor and adopts honest round 2.
+    handover, _ = importing(b, remote, announced)
+    assert (handover.adopted_checkpoint, handover.verified_rounds) == (honest, 3)
+
+
+def test_import_ends_the_trusted_prefix_at_a_round_whose_recompute_overflows(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 2)
+    honest = mirror.find_heads(remote)[0].checkpoint
+    third, huge = _hostile_round(a, driver, honest)
+    prev = checkpoints.load(a.objects, third)
+    theta, velocity = (tensorfile.decode(a.objects.get(h))[0] for h in (prev.state, prev.momentum))
+    # Round 4 repeats the delta. Its momentum 0.2 * 3e38 + 3e38 is above the float32 maximum, so no coordinator can
+    # compute it; the hostile coordinator commits it with round 3's state and momentum.
+    with pytest.raises(OverflowError):
+        aggregate.aggregate_round(theta, velocity, {0: huge}, driver.manifest)
+    fourth = checkpoints.commit(
+        a.conn, a.objects, a.gateway, job=driver.manifest, predecessor_hash=third, theta=theta, velocity=velocity,
+        deltas_by_slot={0: huge}, rejected_slots=[], eval_report_hash=prev.eval_report, probe_loss_e6=0,
+        heldout=None, steps_total=prev.steps_total + 2, wire_bytes_total=0, lineage=0, coordinator_id="coord-a",
+        momentum_reset=False, at=NOW)
+    assert mirror.replicate(a.conn, a.objects, a.gateway, JOB_ID, fourth, at=NOW) == {MIRROR_ID: "ok"}
+    announced = mirror.find_heads(remote)[0]
+    assert (announced.checkpoint, announced.round) == (fourth, 4)
+    local_inputs(a, b, driver.manifest)
+    # Round 4 fails its recompute and ends the trusted prefix; round 3 does not pass, round 2 does.
+    handover, _ = importing(b, remote, announced)
+    assert (handover.adopted_checkpoint, handover.verified_rounds) == (honest, 3)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_recompute_is_false_for_a_bundle_that_is_not_finite(tmp_path, value):
+    store = LocalArtifactStore(tmp_path / "objects")
+    layout = (("l0.q_proj.b", (4, 2)),)
+    zero = store.put(tensorfile.encode(tensorfile.zeros_like(layout)))
+    bundle = store.put(tensorfile.encode(checkpoints.bundle_encode(
+        {0: _huge_like(tensorfile.zeros_like(layout), value)})))
+    common = dict(job="a" * 64, state=zero, momentum=zero, lineage=0, steps_total=0, wire_bytes_total=0,
+                  probe_loss_e6=0, momentum_reset=False, rejected_slots=(), coordinator_id="coord-a", salt=0)
+    prev = records.CheckpointManifest(**common, round=0, accepted_slots=())
+    cur = records.CheckpointManifest(**common, round=1, accepted_slots=(0,), predecessor="b" * 64, bundle=bundle,
+                                     eval_report="c" * 64)
+    assert checkpoints.recompute(store, records.example_job(), prev, cur) is False
+
+
+def test_a_mirrored_state_above_the_drift_cap_never_reaches_the_evaluator(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 2)
+    honest = mirror.find_heads(remote)[0].checkpoint
+    hostile, _ = _hostile_round(a, driver, honest)
+    assert mirror.replicate(a.conn, a.objects, a.gateway, JOB_ID, hostile, at=NOW) == {MIRROR_ID: "ok"}
+    local_inputs(a, b, driver.manifest)
+    handover, evaluated = importing(b, remote, mirror.find_heads(remote)[0])
+    # Every round recomputes, but round 3 fails on drift before any evaluation: the evaluator is asked about round 2
+    # only, which passes.
+    assert evaluated == [checkpoints.load(b.objects, honest).state]
+    assert (handover.adopted_checkpoint, handover.verified_rounds, handover.recomputed_ok) == (honest, 3, True)
