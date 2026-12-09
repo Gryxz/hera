@@ -47,6 +47,9 @@ These differences from the Python transport are known and accepted by the plan:
   the reply.
 - The model POST says `User-Agent: hera-gateway/1`; urllib says `Python-urllib/3.x` and adds
   `Connection: close`. Only the bytes on the wire differ, not the result or the row.
+- A model URL with a tab after its port: urllib keeps the tab in the `Host` header, the child
+  sends the host and port without it. Only the bytes on the wire differ. Where else a tab, CR or
+  LF makes urllib refuse a model URL, `_urllib_refusal` refuses it the same way (NATIVE-1).
 - The tool and worker seams name no destination, so with several of one kind on one host and
   port `connect` may open another one than the request is for (`_choose`). `request` then opens
   the right one after the "sent" row is written; if that fails, the result is a transport error
@@ -65,6 +68,9 @@ These differences from the Python transport are known and accepted by the plan:
 - Under `HERA_GATEWAY=rust` with the child unusable, a tool send, or a worker send to a host
   name, is blocked as "... did not resolve": the gateway rewrites every resolver exception
   (GW:803, GW:1156). Nothing falls back; `describe` names the cause.
+- One child serves one call at a time. A model send that waits for another call longer than its
+  deadline plus the reply grace ends with `TOOL_TIMEOUT` and nothing sent (NATIVE-2); the Python
+  transport does not wait.
 """
 from __future__ import annotations
 
@@ -78,6 +84,7 @@ import re
 import struct
 import subprocess
 import threading
+import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
@@ -126,6 +133,13 @@ class NativeGatewayUnavailable(Exception):
     another protocol version, it is a test build nobody allowed, or `HERA_GATEWAY` is unknown."""
 
 
+class NativeGatewayRefused(NativeGatewayUnavailable):
+    """The binary is refused for what its answer to `hello` says it is: another protocol version
+    (a `hello_ok` of another `proto`, or `fatal` `unsupported_proto`, as the Rust child answers a
+    protocol it does not speak), or a test build nobody allowed. Unlike a crash or a hang, that
+    does not change from one start to the next, so the process does not start it again (NATIVE-3)."""
+
+
 class NativeGatewayError(Exception):
     """The child crashed, stopped answering or broke the protocol, or it and this client disagree
     about a destination. `may_have_arrived` is True when the request frame of an `exchange` had
@@ -134,6 +148,11 @@ class NativeGatewayError(Exception):
     def __init__(self, message: str, *, may_have_arrived: bool = False) -> None:
         super().__init__(message)
         self.may_have_arrived = may_have_arrived
+
+
+class NativeGatewayBusy(TimeoutError):
+    """Another call held the client past this call's own time; nothing was sent to the child. A
+    `TimeoutError`, as `NativeConnection.connect` raises when the client stays busy."""
 
 
 # Stand-ins for exception classes of `ssl`, `socket` and `http.client`, which this module may not
@@ -411,16 +430,34 @@ class _Child:
     def alive(self) -> bool:
         return self.process.poll() is None
 
-    def write(self, frame: bytes) -> None:
-        """Write one whole frame. A child that is gone, or a pipe that breaks, is `_ChildLost` with
-        nothing written: a frame cut short is refused whole by the child (`truncated_frame`)."""
+    def write(self, frame: bytes, timeout: float) -> None:
+        """Write one whole frame within `timeout` seconds. A child that is gone, or a pipe that
+        breaks, is `_ChildLost` with nothing written: a frame cut short is refused whole by the
+        child (`truncated_frame`). A child that has not taken the frame in time, because it stopped
+        reading its stdin, is killed (NATIVE-2): `NativeGatewayError`, which says the frame may
+        have arrived unless the write failed when the child died."""
         if not self.alive():
             raise _ChildLost(written=False)
-        try:
-            self.process.stdin.write(frame)
-            self.process.stdin.flush()
-        except (OSError, ValueError):
-            raise _ChildLost(written=False) from None
+        failed: list[BaseException] = []
+
+        def put() -> None:
+            try:
+                self.process.stdin.write(frame)
+                self.process.stdin.flush()
+            except (OSError, ValueError) as e:
+                failed.append(e)
+        writer = threading.Thread(target=put, daemon=True)
+        writer.start()
+        writer.join(max(timeout, 0.0))
+        if writer.is_alive():
+            self.process.kill()             # the blocked write fails once the child is gone
+            writer.join(5)
+            if not writer.is_alive():       # closing stdin under a blocked write would wait on it
+                self.kill()
+            raise NativeGatewayError("the gateway child did not read a request in time",
+                                     may_have_arrived=not failed)
+        if failed:
+            raise _ChildLost(written=False)
 
     def read(self, timeout: float) -> Reply:
         """The next reply. No reply in time, or a protocol error, kills the child."""
@@ -448,10 +485,10 @@ class _Child:
     def shutdown(self) -> None:
         """Ask the child to exit (`shutdown`, then end of stdin); kill it if it does not."""
         try:
-            self.write(encode_frame({"type": "shutdown"}))
+            self.write(encode_frame({"type": "shutdown"}), 2)
             self.process.stdin.close()
             self.process.wait(timeout=2)
-        except (_ChildLost, OSError, ValueError, subprocess.TimeoutExpired):
+        except (_ChildLost, NativeGatewayError, OSError, ValueError, subprocess.TimeoutExpired):
             pass
         self.kill()
 
@@ -505,8 +542,9 @@ class Client:
     lost child is never asked again: the result is a `NativeGatewayError` with `may_have_arrived`.
     `hello`, `configure`, `resolve`, `open` and `close` are safe to send again once.
 
-    The lock is re-entrant. Each round trip takes it, and a connection holds it from `open` until
-    it is closed, so no other call can drop the held connection in between (amendment A1)."""
+    The lock is re-entrant. Each round trip takes it, waiting no longer than its own timeout, and a
+    connection holds it from `open` until it is closed, so no other call can drop the held
+    connection in between (amendment A1)."""
 
     def __init__(self, argv: Sequence[str | os.PathLike], *, allow_test_binary: bool = False,
                  test_resolve: Iterable[tuple[str, str]] = (),
@@ -613,8 +651,11 @@ class Client:
     def _request(self, header: dict, body: bytes = b"", *, wanted: list[dict] | None,
                  timeout: float, expect: tuple[str, ...], resend: bool = True) -> Reply:
         """Send one request to a running, configured child and return its reply, restarting the
-        child once by the rule in the class docstring."""
-        with self._lock:
+        child once by the rule in the class docstring. Another call that holds the client for
+        longer than `timeout` makes this one `NativeGatewayBusy`, with nothing sent (NATIVE-2)."""
+        if not self._lock.acquire(timeout=max(timeout, 0.0)):
+            raise NativeGatewayBusy("the gateway child stayed busy past the deadline")
+        try:
             for attempt in (1, 2):
                 child = self._running_child()
                 try:
@@ -630,13 +671,17 @@ class Client:
                     raise NativeGatewayError("the gateway child stopped",
                                              may_have_arrived=lost.written) from None
             raise AssertionError("unreachable")
+        finally:
+            self._lock.release()
 
     def _once(self, child: _Child, header: dict, body: bytes, timeout: float,
               expect: tuple[str, ...]) -> Reply:
-        """Write one frame and read its reply. A reply of the wrong type or id kills the child."""
-        child.write(encode_frame(header, body))
+        """Write one frame and read its reply, both within `timeout` seconds. A reply of the wrong
+        type or id kills the child, and so does a frame it does not read in time."""
+        frame, end = encode_frame(header, body), time.monotonic() + timeout
         try:
-            reply = child.read(timeout)
+            child.write(frame, timeout)
+            reply = child.read(end - time.monotonic())
         except NativeGatewayError:
             self._forget_child()
             raise
@@ -663,16 +708,19 @@ class Client:
         return child
 
     def _hello(self, child: _Child) -> None:
-        child.write(encode_frame({"type": "hello", "proto": PROTOCOL_VERSION}))
+        child.write(encode_frame({"type": "hello", "proto": PROTOCOL_VERSION}), HELLO_TIMEOUT_S)
         reply = child.read(HELLO_TIMEOUT_S)
+        if reply.type == "fatal" and reply.fields["code"] == "unsupported_proto":
+            raise NativeGatewayRefused(f"hera-gateway does not speak protocol {PROTOCOL_VERSION} "
+                                       "(it answered hello with unsupported_proto)")
         if reply.type != "hello_ok":
             raise NativeGatewayError(f"answered hello with {reply.type}")
         if reply.fields["proto"] != PROTOCOL_VERSION:
-            raise NativeGatewayUnavailable(f"hera-gateway speaks protocol {reply.fields['proto']}, "
-                                           f"not {PROTOCOL_VERSION}")
+            raise NativeGatewayRefused(f"hera-gateway speaks protocol {reply.fields['proto']}, "
+                                       f"not {PROTOCOL_VERSION}")
         if TEST_SEAMS in reply.fields["features"] and not self.allow_test_binary:
-            raise NativeGatewayUnavailable("hera-gateway is a test build (test-seams); "
-                                           "only tests may use it")
+            raise NativeGatewayRefused("hera-gateway is a test build (test-seams); "
+                                       "only tests may use it")
         self.version, self.features = reply.fields["version"], tuple(reply.fields["features"])
 
     def _ensure_configured(self, child: _Child, wanted: list[dict]) -> None:
@@ -832,6 +880,49 @@ def _legal_header_value(value) -> bool:
     return isinstance(value, bytes) and _ILLEGAL_HEADER_VALUE.search(value) is None
 
 
+# urllib.parse's `_splittype` and `_splithost`, with which `urllib.request.Request` reads a URL
+_URLLIB_TYPE = re.compile("([^/:]+):(.*)", re.DOTALL)
+_URLLIB_HOST = re.compile("//([^/#?]*)(.*)", re.DOTALL)
+
+
+def _urllib_refusal(url: str, own_headers: Mapping) -> str | None:
+    """The class name of the exception urllib raises for a model POST to `url` before it
+    connects, or None if it would connect (NATIVE-1).
+
+    The rest of this module reads URLs with `urlsplit`, which removes every tab, CR and LF
+    (Python 3.9.5 and later). urllib does not, so `url` is read here as `urllib.request.Request`
+    reads it: `unwrap`, the fragment dropped, `_splittype`, `_splithost`, the host unquoted. It
+    is then checked in urllib's order: a scheme other than http or https, or no host, is
+    `URLError`; a port that is not a number (http.client `_get_hostport`), or a control
+    character or space in the host (`_validate_host`), is `InvalidURL`; the target is checked
+    as `check_request` checks it, and so is the `Host` header urllib adds unless `own_headers`
+    name one (a bare CR or LF there is `ValueError`)."""
+    url = urllib.parse.unwrap(url)
+    url = url.rpartition("#")[0] if "#" in url else url
+    typed = _URLLIB_TYPE.match(url)
+    hosted = _URLLIB_HOST.match(typed.group(2)) if typed else None
+    if typed is None or typed.group(1).lower() not in ("http", "https") or not hosted \
+            or not hosted.group(1):
+        return "URLError"               # "unknown url type", "no host given"
+    host, target = urllib.parse.unquote(hosted.group(1)), hosted.group(2) or "/"
+    colon, bracket = host.rfind(":"), host.rfind("]")
+    name, port = (host[:colon], host[colon + 1:]) if colon > bracket else (host, "")
+    try:
+        int(port or "0")
+    except ValueError:
+        return "InvalidURL"
+    if name[:1] == "[" and name[-1:] == "]":
+        name = name[1:-1]
+    if _TARGET_FORBIDDEN.search(name):
+        return "InvalidURL"
+    own_host = any(str(header).lower() == "host" for header in own_headers)
+    try:
+        check_request(target, {} if own_host else {"Host": host})
+    except (InvalidURL, ValueError) as e:
+        return type(e).__name__
+    return None
+
+
 # ---- the transport ----------------------------------------------------------------------------
 class NativeTransport:
     """The gateway's seams backed by the child. One transport serves one `Gateway`.
@@ -885,6 +976,9 @@ class NativeTransport:
             return self._post(gateway, dest, payload, proxies)
         except NativeGatewayUnavailable:
             return _transport_failure("NativeGatewayUnavailable", may_have_arrived=False)
+        except NativeGatewayBusy:               # another call held the client past the deadline
+            return SendResult(sent=False, reason=TOOL_TIMEOUT, transport_error=True,
+                              may_have_arrived=False)
         except NativeGatewayError as e:
             return _transport_failure("NativeGatewayError", may_have_arrived=e.may_have_arrived)
         except Exception:                       # unknown: unrecorded spend is the unsafe side
@@ -899,6 +993,9 @@ class NativeTransport:
         key = _key_of(gateway, dest)
         if key is None or key not in (d["name"] for d in wanted):
             raise NativeGatewayError("the destination is not configured in the gateway child")
+        refusal = _urllib_refusal(dest.url, dest.headers)
+        if refusal is not None:                 # raised by urllib before it connects
+            return _transport_failure(refusal, may_have_arrived=True)
         parts = urllib.parse.urlsplit(dest.url)
         if "@" in parts.netloc:
             return _userinfo_failure(parts.netloc)
@@ -1196,25 +1293,28 @@ def configured_mode() -> str:
 
 _SHARED_LOCK = threading.Lock()
 _SHARED: dict[str, Client] = {}
-_REFUSED: dict[str, str] = {}           # binary path -> why it could not be used (not retried)
+_REFUSED: dict[str, str] = {}           # binary path -> why it is refused for what it is (kept)
 
 
 def shared_client(path: str) -> Client:
     """The one client of the binary at `path`, started on first use.
 
-    A binary that fails `hello` is not started again by this process; a missing one is looked for
-    again next time."""
+    A binary refused for what it is (`NativeGatewayRefused`: another protocol version, a test
+    build) is not started again by this process. Any other failure, a binary that would not
+    start or a child that crashed, hung or broke the protocol in `hello`, is tried again next
+    time (NATIVE-3), as a missing binary is looked for again. Under `rust` a failure is still a
+    refused send, never the Python transport (`select`)."""
     with _SHARED_LOCK:
         if path in _SHARED:
             return _SHARED[path]
         if path in _REFUSED:
-            raise NativeGatewayUnavailable(_REFUSED[path])
+            raise NativeGatewayRefused(_REFUSED[path])
         if not os.path.isfile(path):
             raise NativeGatewayUnavailable(f"hera-gateway not found at {path}")
         client = Client([path])
         try:
             client.start()
-        except NativeGatewayUnavailable as e:
+        except NativeGatewayRefused as e:
             _REFUSED[path] = str(e)
             raise
         _SHARED[path] = client

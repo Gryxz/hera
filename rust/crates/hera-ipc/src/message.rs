@@ -233,8 +233,11 @@ pub struct Exchange {
 /// is an address literal answers itself, without a resolver call.
 ///
 /// Answered by a `failure` instead when `dest` names no configured destination
-/// (`unknown_destination` at stage `check`), or when resolution fails or finds no address
-/// (`resolve_failed` at stage `resolve`). A `resolve`, answered or failed, leaves a held
+/// (`unknown_destination` at stage `check`), when the destination itself is refused
+/// (`invalid_request` or `cleartext_refused` at stage `check`, as for an [`Open`]), or when
+/// resolution fails or finds no address (`resolve_failed` at stage `resolve`). A `model`
+/// destination is refused with `invalid_request` at stage `check`, because model destinations
+/// always take the one-shot path of [`Exchange`]. A `resolve`, answered or failed, leaves a held
 /// connection as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
