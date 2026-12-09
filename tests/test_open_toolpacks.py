@@ -52,9 +52,6 @@ def test_usage_cannot_forge_an_unindented_line_on_the_approval_screen():
 # TOOLPACKS-3 ------------------------------------------------------------------------------------------
 @pytest.mark.skipif(sys.platform != "darwin" or not os.path.isdir("/System/Volumes/Data"),
                     reason="macOS data-volume firmlinks only")
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-3: readable_path_problem accepts "
-                                       "/System/Volumes/Data, which contains the home dir and HERA_HOME "
-                                       "under their firmlinked aliases")
 def test_macos_data_volume_root_is_refused_as_a_readable_path(hera_home):
     # /System/Volumes/Data/Users/<me>/... is the same directory as /Users/<me>/...; the check only
     # compares spellings, so the data volume's mount point passes every rule. Verified by hand: the

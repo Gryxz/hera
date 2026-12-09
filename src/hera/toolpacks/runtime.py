@@ -163,6 +163,15 @@ def readable_path_problem(path: str, *, home=None) -> str | None:
         return "cannot be checked"
     if path == os.sep:
         return "is the root directory"
+    if sys.platform == "darwin":                      # the data volume holds /Users and HERA_HOME by firmlink
+        data = "/System/Volumes/Data"
+        if path in ("/System", "/System/Volumes", data):
+            return "is or contains the macOS data volume"
+        if path.startswith(data + "/"):
+            alias = path[len(data):]                  # the same folder as the system spells it
+            problem = readable_path_problem(alias, home=home) if os.path.exists(alias) else None
+            if problem is not None:
+                return problem
     user_home = os.path.realpath(os.path.expanduser("~"))
     try:
         user_home = _ondisk(user_home)

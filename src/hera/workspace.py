@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -420,14 +421,21 @@ class TaskRepo:
         t.start()
         try:
             for mode, rel, _sha in entries:
-                target = dest / rel
-                parent = target.parent
-                parent.mkdir(parents=True, exist_ok=True)
-                pr = os.path.realpath(parent)
-                if pr != dest_real and not pr.startswith(dest_real + os.sep):
-                    raise ValueError("path escapes the checkout directory")
-                if mode == "160000":
-                    target.mkdir(exist_ok=True)      # submodules are never initialised
+                cur = Path(dest_real)
+                for part in rel.split("/")[:-1]:        # one level at a time, never through a link
+                    cur = cur / part
+                    try:
+                        os.mkdir(cur)
+                    except FileExistsError:
+                        if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                            raise ValueError(f"conflicting paths in commit: {rel}") from None
+                target = cur / rel.split("/")[-1]
+                if mode == "160000":                    # submodules are never initialised
+                    try:
+                        os.mkdir(target)
+                    except FileExistsError:
+                        if not stat.S_ISDIR(os.lstat(target).st_mode):
+                            raise ValueError(f"conflicting paths in commit: {rel}") from None
                     continue
                 header = proc.stdout.readline().split()
                 if len(header) != 3 or header[1] != b"blob":
