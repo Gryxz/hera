@@ -26,6 +26,14 @@ def _verdict(out):
     return (out.status, out.attempts, out.final_commit)
 
 
+def _model_calls(conn):
+    """Model calls made, counted as report.py counts diagnose calls. A request lost after it may have arrived
+    leaves a ``<purpose>:transport_error:estimated`` row, which the caps charge (docs/PROVIDERS.md), and the loop
+    sends that turn once more (docs/AGENT.md), so the row is a charge, not a call (TEACHER-1)."""
+    return conn.execute("SELECT COUNT(*) FROM model_calls WHERE purpose NOT LIKE '%:transport_error:estimated'"
+                        ).fetchone()[0]
+
+
 def test_diagnose_stores_exactly_one_review(rig, conn):
     out, strong = _run(rig, conn)
     assert out.status == "PASSED" and len(strong.requests) == 1
@@ -44,7 +52,7 @@ def test_diagnose_stores_exactly_one_review(rig, conn):
 def test_a_failing_recorder_changes_nothing_about_the_task(rig, conn, toy, monkeypatch):
     out, _ = _run(rig, conn)
     base_actions, base_verdict = _actions(conn), _verdict(out)
-    base_calls = conn.execute("SELECT COUNT(*) FROM model_calls").fetchone()[0]
+    base_calls = _model_calls(conn)
 
     def boom(*a, **k):
         raise RuntimeError("disk full")
@@ -58,6 +66,6 @@ def test_a_failing_recorder_changes_nothing_about_the_task(rig, conn, toy, monke
         assert conn2.execute("SELECT COUNT(*) FROM teacher_reviews").fetchone()[0] == 0
         assert [e["detail"]["error"] for e in load_events(conn2, "toy")
                 if e["kind"] == "review_not_recorded"] == ["RuntimeError"]
-        assert conn2.execute("SELECT COUNT(*) FROM model_calls").fetchone()[0] == base_calls
+        assert _model_calls(conn2) == base_calls
     finally:
         conn2.close()

@@ -74,17 +74,23 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 ## Work queue item A4, Dec 8 2026: 1 bug (low)
 
 A4 made the teacher-review flake (failure 6 of the 2026-12-03 integration run) happen on demand. Its test is in
-`tests/test_open_teacher_review.py`. The bug is in the test, not in HERA: do not fix it by dropping the estimate row
-or the resend.
+`tests/test_open_teacher_review.py`. The bug was in the test, not in HERA. E4 fixed the test's count and kept the
+estimate row and the resend (TEACHER-1, see "Fixed").
 
-| ID | Sev | Where | Bug | Reachable from |
-|---|---|---|---|---|
-| TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
+## Flaky never-leaving-labels test, Dec 8 2026: 1 bug (low)
+
+The second bug hunt traced an intermittent failure of
+`tests/test_never_leaving_labels.py::test_verdict_output_is_byte_identical_with_and_without_minting` to the check
+durations that `receipt_json` stores. Its test is in `tests/test_open_labels.py`. The bug was in the test, not in
+HERA: the test now compares receipt_json without the durations, and `verify` still stores them (LABELS-5, see
+"Fixed").
 
 ## Fixed
 
 | ID | Commit | Summary |
 |---|---|---|
+| LABELS-5 | LABELS-5: fix the minting test to compare receipt_json without its check durations | tests/test_never_leaving_labels.py `_outcome` compares each stored receipt_json through `_without_durations`: the text without its "timing" member (each check's wall-clock duration, outside the hashed body) plus the ids of the timed checks. The helper also asserts that the stored text is canonical JSON, so nothing else is left out. Two runs whose check durations differ no longer fail `assert minted == plain`. Everything else in the outcome, the rest of the stored text included, is still compared byte for byte. Test-only fix of a test bug; `verify` still stores the durations. Tests: `tests/test_open_labels.py` (check runs that report different durations; what the comparison leaves out). |
+| TEACHER-1 | TEACHER-1: fix the recording test's count to leave out a lost request's charge | tests/test_teacher_review_recording.py test_a_failing_recorder_changes_nothing_about_the_task counts its two runs' model calls with `_model_calls`, which leaves out `<purpose>:transport_error:estimated` rows the way report.py does, so a request lost and resent in either run no longer fails the line-61 count (`7 == 8`, or `8 == 7`). The estimate row and the resend are unchanged, and a call whose usage was estimated, or whose reply was rejected or unparsed, still counts. Test-only fix of a test bug. Tests: `tests/test_open_teacher_review.py` (a loss in the first run, a loss in the second run, what the count leaves out). |
 | TOOLPACKS-3 | TOOLPACKS-3: Refuse the macOS data volume and its ancestors as readable paths | src/hera/toolpacks/runtime.py readable_path_problem refuses `/System`, `/System/Volumes` and `/System/Volumes/Data` on macOS ("is or contains the macOS data volume"), and checks a path under `/System/Volumes/Data` again under the spelling the system uses for the same folder. On macOS 26.6.2 F_GETPATH already gives the firmlinked spelling (`/Users/...`) for paths under the data volume, so those were refused by the letter-case rule; only the three ancestors passed. Test: `tests/test_open_toolpacks.py::test_macos_data_volume_root_is_refused_as_a_readable_path`, run on the Mac. |
 | SANDBOX-4 | SANDBOX-4: Build checkout folders one level at a time, never through a symlink | src/hera/workspace.py TaskRepo._materialize creates each parent folder with `os.mkdir`, one level at a time, and an existing entry must `lstat` as a real folder, so a committed symlink that a later path matches by letter case (APFS) is refused before anything is created outside the checkout or written through it; submodule folders get the same check. Test: `tests/test_open_sandbox.py::test_checkout_never_creates_directories_outside`, run on the Mac (APFS, case-insensitive). |
 | DACP-F4 | C21: T37 no-alias rule | A tensor file the coordinator derives from worker data takes a fresh salt instead of becoming a byte-identical indexed object, an unchanged state or momentum reuses the predecessor's file, and each job writes its own genesis objects, so a negating delta no longer adds worker ancestry to the genesis label. Labels are never repaired: a job created before the fix whose genesis label was poisoned stays refused at preflight. Test: `tests/test_open_dacp.py::test_negating_delta_cannot_poison_genesis_lineage`. |
