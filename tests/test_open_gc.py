@@ -251,3 +251,37 @@ def test_verify_all_reports_an_indexed_object_removed_while_it_lists_the_store(h
     assert cli.main(["artifact", "verify", "--all"]) == 1
     assert fired
     assert sorted(capsys.readouterr().out.splitlines()) == sorted([f"{kept} ok", f"{gone} missing"])
+
+
+# -- GC-4: a command output record's stdout and stderr are byte streams, never read as trees -------------------
+def _large_and_starts_like_a_manifest(store) -> str:
+    """An object one byte over the manifest size limit that starts as every canonical manifest does. A remote
+    worker may return one as its stdout or stderr: the dispatcher accepts an output object up to 512 MiB."""
+    return store.put(b'{"entries":[' + b" " * (manifest.MAX_MANIFEST_BYTES - 11))
+
+
+@pytest.mark.xfail(strict=True, raises=gc.GcError, reason="OPEN BUG GC-4: gc reads an accepted record's stdout "
+                   "and stderr as possible tree manifests, so one over 64 MiB that starts like a manifest stops "
+                   "every later gc")
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_large_output_stream_that_starts_like_a_manifest_does_not_stop_gc(conn, store, tmp_path, stream):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.txt").write_bytes(b"invented result\n")
+    tree = store.put_tree(out)
+    (member,) = [e["sha256"] for e in manifest.load_tree(store, tree)]
+    large, small = _large_and_starts_like_a_manifest(store), store.put(b"invented stream\n")
+    streams = {"stdout": large, "stderr": small} if stream == "stdout" else {"stdout": small, "stderr": large}
+    record = _json(store, exit=0, timed_out=False, tree=tree, truncated=False, **streams)
+    assert parse_record(store.get(record))[stream] == large
+    spare = store.put(b"invented unreferenced output")
+    named = {record, large, small, tree, member}
+    _old(conn, store, *named, spare)
+    to_collecting(conn)
+    assert S.accept_result(conn, job_id=JOB, epoch=1, output_manifest_hash=record, at=5.0) is True
+
+    plan = gc.plan(conn, store)
+    assert {c.ident for c in plan.candidates} == {spare}
+    removed, skipped = gc.apply(conn, plan)
+    assert [c.ident for c in removed] == [spare] and not skipped
+    assert all(store.has(h) and index.get(conn, h) is not None for h in named)

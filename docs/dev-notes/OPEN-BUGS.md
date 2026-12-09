@@ -81,6 +81,14 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Review of the GC-1 and GC-2 fix, Dec 9 2026: artifact gc
+
+Found by the review of 62d9544 and reproduced in `tests/test_open_gc.py`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| GC-4 | medium | `artifacts/gc.py:74-84` `_record_outputs` (returns stdout, stderr and tree alike) with `:87-109` `_members`, the expansion loop in `plan` (`:135-140`) and `_closure` (`:182`, apply) | The GC-2 fix (62d9544) made a command output record's stdout, stderr and tree roots and pushed all three for manifest expansion, so `_members` reads stdout and stderr as possible tree manifests. For an object over `manifest.MAX_MANIFEST_BYTES` (64 MiB) whose first 12 bytes are `{"entries":[`, `_members` raises `GcError` (the ARTIFACTS-3 refusal). A remote worker chooses its stdout and stderr bytes, and the dispatcher accepts an output object up to `MAX_RESULT_OBJECT_BYTES` (512 MiB, `dhca/dispatch.py:116`, `:966`). `job_results` is append-only, so after one such accepted result every later `hera artifact gc` and `gc --apply` stops with `GcError` for good; before 62d9544 the stream was read only while it was younger than the grace period. A record names stdout and stderr as byte streams (docs/INFERENCE.md section 5), not as trees. Test: `tests/test_open_gc.py::test_a_large_output_stream_that_starts_like_a_manifest_does_not_stop_gc` (`stdout`, `stderr`). | one result accepted from a remote worker (`hera verify --worker`, any `Dispatcher.run_job`) whose stdout or stderr is such an object, then `hera artifact gc` more than a day later |
+
 ## Fixed
 
 | ID | Commit | Summary |
