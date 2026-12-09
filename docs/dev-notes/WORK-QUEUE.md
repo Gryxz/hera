@@ -30,7 +30,7 @@ Conventions for the items below:
 ## A. Fix what is red
 The full suite at b26cdec (2026-12-03) gave 6 failed, 6035 passed, 59 skipped. No failure came from the merges; see
 the handover. Two items follow from it.
-- [ ] A3 Make the two "healthy" doctor tests independent of an ambient `HTTPS_PROXY`.
+- [x] A3 (265494c) Make the two "healthy" doctor tests independent of an ambient `HTTPS_PROXY`.
   - Read: `src/hera/doctor.py` around line 205 (the ambient-proxy WARN), `tests/test_doctor.py` fixture `healthy`
     (line 29).
   - Files: `tests/test_doctor.py` (the `healthy` fixture only: `monkeypatch.delenv` of `HTTPS_PROXY`,
@@ -40,7 +40,7 @@ the handover. Two items follow from it.
     proxy variables unset. The tests that assert the proxy WARN and OK (`tests/test_final_review_cli_setup.py` lines
     60-74, `tests/test_review_followups.py` line 93 on) are unchanged and still pass.
   - Source: integration report 2026-12-03 (failures 4 and 5); RUST-SESSION-HANDOVER.md "Known failures now".
-- [ ] A4 Teacher-review flake: try to reproduce, refute first.
+- [x] A4 (46269f9 (OPEN BUG TEACHER-1; fix the count, not the documented resend)) Teacher-review flake: try to reproduce, refute first.
   - Read: `tests/test_teacher_review_recording.py` line 61 (`7 == 8` on `model_calls`); `docs/HANDOVER-NEXT.md` line
     173 (suspected silent retry after a transport failure).
   - Files: a new `tests/test_open_teacher_review.py` and `docs/dev-notes/OPEN-BUGS.md`, only if it reproduces.
@@ -51,7 +51,7 @@ the handover. Two items follow from it.
   - Source: integration report 2026-12-03 (failure 6); `docs/HANDOVER-NEXT.md:173`.
 
 ## B. Docs left open by the merges and the architect answers (docs only)
-- [ ] B4 Remove stale statements from the handover and design docs.
+- [x] B4 (032a66c) Remove stale statements from the handover and design docs.
   - Read: RUST-SESSION-HANDOVER.md "Remaining" item 7 and "Known failures now"; DR-CLI-PROVIDERS.md section 12
     (last paragraph) and section 13 rows P6 and P9; MERGE-PLAYBOOK-GRYXZ.md section 3.
   - Files: `docs/dev-notes/RUST-SESSION-HANDOVER.md`, `docs/dev-notes/DR-CLI-PROVIDERS.md`,
@@ -65,7 +65,7 @@ the handover. Two items follow from it.
   - Accept: `.venv/bin/python -m hera.cli --help` and `pytest tests/test_continue.py` exit 0; `grep -n "known A1"
     docs/dev-notes/DR-CLI-PROVIDERS.md` prints nothing; `pytest tests/test_docs_paths.py` passes.
   - Source: inventory HANDOVER-DOCS and I6 (2026-12-03).
-- [ ] B5 Apply the ledger and doc edits that DACP-ARCHITECT-ANSWERS-2026-12-02.md assigns.
+- [x] B5 (b5f923d) Apply the ledger and doc edits that DACP-ARCHITECT-ANSWERS-2026-12-02.md assigns.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md sections 1-3 ("Ledger"), 8 ("Docs"), 9, 11, 12-14, 15, 16-17, 18 and 19.
   - Files: `docs/dev-notes/DACP-LEDGER.md`, `DACP-TASKS.md`, `DACP-MILESTONE-1.md`, `CLEANUP-LATER.md`,
     `CODEX-PROGRESS.md`, `docs/DACP.md`.
@@ -79,7 +79,7 @@ the handover. Two items follow from it.
   - Accept: `grep -n "SKIPPED-UNCLEAR\|ef6fddd\|52b2d96\|2132855" docs/dev-notes/DACP-LEDGER.md` prints nothing;
     `pytest tests/test_docs_paths.py` passes.
   - Source: inventory I8 and DACP-LEDGER-DOCS.
-- [ ] B6 Correct the R7 acceptance text and the stale R7-A docstring.
+- [x] B6 (4824a65) Correct the R7 acceptance text and the stale R7-A docstring.
   - Read: DR-RUST-2.md section 9 "### R7" Accept line (line ~492); `.github/workflows/ci.yml` job `native-parity`;
     RUST-SESSION-HANDOVER.md "Remaining" item 3 and "R7-A integration review" second bullet.
   - Files: `docs/dev-notes/DR-RUST-2.md`, `tests/test_gateway_native.py` (the docstring of
@@ -90,7 +90,7 @@ the handover. Two items follow from it.
     `git diff` of the test file touches only the docstring. `pytest tests/test_gateway_native.py` passes (it skips
     without the binaries; CI's `native-parity` job runs it).
   - Source: inventory C-R7DOC, R7-ACCEPT-TEXT, CLEANUP-R7A-DOCSTRING.
-- [ ] B7 Record the doctor test-build hint as a cleanup, not a change.
+- [x] B7 (3821eca) Record the doctor test-build hint as a cleanup, not a change.
   - Read: RUST-SESSION-HANDOVER.md "Questions from the builders", R7 second bullet.
   - Files: `docs/dev-notes/CLEANUP-LATER.md`.
   - Accept: CLEANUP-LATER.md has a line: `doctor.check_gateway` finds the test-seams hint by substring; a
@@ -120,7 +120,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
   - Accept: `pytest tests/test_dacp_localrun.py tests/test_dacp_run.py tests/test_dacp_cli.py` plus the isolation
     set. (Three `test_dacp_cli.py` run tests need a working sandbox; see the Log.)
   - Source: inventory A-T20G.
-- [ ] C20 DACP-F4: strict-xfail reproduction and OPEN-BUGS row (a negating delta poisons the shared genesis label).
+- [x] C20 (815058f) DACP-F4: strict-xfail reproduction and OPEN-BUGS row (a negating delta poisons the shared genesis label).
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 10 ("DACP-F4, reproduced").
   - Files: new `tests/test_open_dacp.py`, `docs/dev-notes/OPEN-BUGS.md`.
   - Accept: `pytest tests/test_open_dacp.py` shows `test_negating_delta_cannot_poison_genesis_lineage` as xfailed,
@@ -128,7 +128,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     DACP" says the impact is every job on that layout created before the fix. If it does not reproduce on this
     branch, record the refutation and mark `[-]`.
   - Source: inventory A-F4 / DACP-F4-T37.
-- [ ] C21 T37 no-alias rule: fresh salts for derived files, per-job genesis, predecessor reuse. after: C20
+- [x] C21 (674a48d) T37 no-alias rule: fresh salts for derived files, per-job genesis, predecessor reuse. after: C20
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 10, "Exact changes (ticket T37)".
   - Files: `src/hera/dacp/labels.py`, `src/hera/dacp/checkpoints.py`, `src/hera/dacp/coordinator.py`,
     `tests/test_dacp_mirror.py`, `tests/test_dacp_checkpoints.py`, `tests/test_open_dacp.py`,
@@ -143,7 +143,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
   - Accept: `pytest tests/test_open_dacp.py tests/test_dacp_mirror.py tests/test_dacp_checkpoints.py
     tests/test_dacp_mirror_mode.py tests/test_dacp_takeover.py tests/test_dacp_labels.py` plus the isolation set.
   - Source: inventory A-T37.
-- [ ] C22 T25 follow-up: root `eval_sets` and `a_file` as experiment input links.
+- [x] C22 (be28e73) T25 follow-up: root `eval_sets` and `a_file` as experiment input links.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 15; DACP-LEDGER.md "Questions for the architect", T25.
   - Files: `src/hera/dacp/coordinator.py`, `tests/test_dacp_job_create.py`, `tests/test_dacp_run.py` (new tests
     only), `docs/dev-notes/DACP-MILESTONE-1.md`.
@@ -154,7 +154,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     `test_run_links_inputs_of_a_pre_fix_job` pass with `pytest tests/test_dacp_job_create.py tests/test_dacp_run.py
     tests/test_dacp_store.py` plus the isolation set.
   - Source: inventory A-T25R / DACP-T25-LINKS.
-- [ ] C23 T28: pin the refusal of rollback after finish.
+- [x] C23 (1eaf43a) T28: pin the refusal of rollback after finish.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 11.
   - Files: `tests/test_dacp_cli.py` (new test only), `docs/dev-notes/DACP-MILESTONE-1.md`,
     `docs/dev-notes/DACP-TASKS.md`.
@@ -163,7 +163,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     finished and stopped jobs. No code change. The test needs a working sandbox; if Codex's own sandbox blocks
     `sandbox-exec`, record "needs a run outside Codex" under Questions and mark `[?]`.
   - Source: inventory A-T28 / DACP-T28-TEST.
-- [ ] C24 T29: test the keyed spot draw configuration.
+- [x] C24 (a1d1134) T29: test the keyed spot draw configuration.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 12.
   - Files: `tests/test_dacp_sim.py` (new test only), `docs/dev-notes/DACP-TASKS.md`.
   - Accept: `pytest tests/test_dacp_sim.py` with `test_keyed_spot_draw_keeps_every_safety_property`
@@ -172,7 +172,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     least one `slot_replaced_would` and no applied spot. Tolerances, `spot_num/den`, the honest hash and the
     default `spot_draw=False` are unchanged.
   - Source: inventory A-T29a / DACP-T29-TESTS.
-- [ ] C25 T29: refuse overlapping duplicate worker entries and unknown faults in the simulator.
+- [x] C25 (6cf139a) T29: refuse overlapping duplicate worker entries and unknown faults in the simulator.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md sections 13 and 14.
   - Files: `src/hera/dacp/sim.py`, `tests/test_dacp_sim.py` (new tests only), `docs/dev-notes/DACP-TASKS.md`.
   - Do: `_Run.__init__` raises `ValueError` on overlapping or empty `fault_rounds`, differing profiles, or a fault
@@ -215,18 +215,18 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     nine keys with `compute_dtype` fp32. The four CPU tests pass where torch is installed and skip elsewhere. No
     module-level torch import. The live half is HW4w.
   - Source: old queue C17; inventory A-T34.
-- [ ] C26 DACP-F1: strict-xfail test (hex hashes in a tree manifest trip the card or tracking rule).
+- [x] C26 (f6b10ee) DACP-F1: strict-xfail test (hex hashes in a tree manifest trip the card or tracking rule).
   - Read: OPEN-BUGS.md "Found while designing DACP", row DACP-F1; `dhca/transfer.py` `scan_artifact`.
   - Files: `tests/test_open_dacp.py` (new test), `docs/dev-notes/OPEN-BUGS.md` (name the test in the row).
   - Accept: `pytest tests/test_open_dacp.py` shows the new test xfailed under `strict=True`, reason
     `"OPEN BUG DACP-F1: ..."`, or a recorded refutation. No fix: the fix touches the privacy path (Question Q5).
   - Source: inventory A-DACPF; OPEN-BUGS.md line 25.
-- [ ] C27 DACP-F2: strict-xfail test (the worker `store_root` grows without collection).
+- [x] C27 (4deb8b3) DACP-F2: strict-xfail test (the worker `store_root` grows without collection).
   - Read: OPEN-BUGS.md row DACP-F2; `worker/runtime.py` `put_tree`, `put`.
   - Files: `tests/test_open_dacp.py` (new test), `docs/dev-notes/OPEN-BUGS.md`.
   - Accept: as C26, reason `"OPEN BUG DACP-F2: ..."`. No fix (Question Q6).
   - Source: inventory A-DACPF; OPEN-BUGS.md line 26.
-- [ ] C28 DACP-F3: strict-xfail test (a command job with `wall_s` near 1800 is expired in COLLECTING).
+- [-] C28 (a28741e: refuted. No product path reaches the expiry under the default LeaseConfig; recorded in OPEN-BUGS. Q6 still asks for the intended margin) DACP-F3: strict-xfail test (a command job with `wall_s` near 1800 is expired in COLLECTING).
   - Read: OPEN-BUGS.md row DACP-F3; `dhca/leases.py` lines 39 and 201-204; `worker/server.py` line 127.
   - Files: `tests/test_open_dacp.py` (new test), `docs/dev-notes/OPEN-BUGS.md`.
   - Accept: as C26, reason `"OPEN BUG DACP-F3: ..."`. No fix (Question Q6).
@@ -238,7 +238,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     `test_calibrate_refuses_an_enforced_job` passing as pure or skipped tests. The script never lowers a tolerance,
     never starts an enforced job, never stops the model server. The run itself is human step H12.
   - Source: inventory HW-T35.
-- [ ] C30 T19 (optional, low priority): the resume-wait anchoring assertion.
+- [x] C30 (c3c7440) T19 (optional, low priority): the resume-wait anchoring assertion.
   - Read: DACP-ARCHITECT-ANSWERS-2026-12-02.md section 5 "Exact changes".
   - Files: `tests/test_dacp_eligibility.py` (new test only).
   - Accept: `pytest tests/test_dacp_eligibility.py`: from `State('PAUSE', None)` with the first eligible sample at
@@ -340,7 +340,7 @@ AGENTS.md rule 3, D-CLI exception: only `privacy/vendorcli.py`, called from `Gat
 CLI. Tests use the fake CLI fixture only. **No real vendor CLI is run, installed or signed in to by the loop,
 ever**; real use waits for P4's logged relay (OD-3) and is the owner's P8 (H13). HERA never opens the vendor's
 credential (OD-4).
-- [ ] P5 CliProvider, vendor profiles as data, strict reply parser, classifier, `_error_for` hook, cooldown,
+- [?] P5 (blocked: needs HW-P2/HW-P3, Linux with bwrap; see Q7) CliProvider, vendor profiles as data, strict reply parser, classifier, `_error_for` hook, cooldown,
   `LocalUnavailable`, registry build. after: HW-P3
   - Read: DR-CLI-PROVIDERS.md sections 5.1-5.3, 8.4, 12 ("Provider" and "Static isolation" rows), 13 row P5.
   - Files: new `src/hera/providers/cli.py`, `src/hera/providers/base.py`, `src/hera/providers/registry.py`,
@@ -349,7 +349,7 @@ credential (OD-4).
     tests/test_ledger*.py tests/test_sandbox.py` plus the isolation set. Claude enabled; Codex and Kimi disabled
     with `unverified` lists and `checked="2026-12-02"`.
   - Source: inventory C-P5 / P5.
-- [ ] P6 FALLBACK role, start-of-task local probe, route line, `hera cli` commands, doctor, `providers check` skip,
+- [?] P6 (blocked: needs HW-P2/HW-P3, Linux with bwrap; see Q7) FALLBACK role, start-of-task local probe, route line, `hera cli` commands, doctor, `providers check` skip,
   wizard option. after: P5
   - Read: DR-CLI-PROVIDERS.md sections 4.1-4.3, 11, 12 ("Routing" row), 13 row P6.
   - Files: `src/hera/agent/orchestrator.py`, `src/hera/cli.py` (one parser-registration line plus its dict entry,
@@ -359,7 +359,7 @@ credential (OD-4).
     tests/test_setup_wizard.py tests/test_continue.py tests/test_sandbox.py` plus the isolation set, with no
     failures. `git diff` of `src/hera/cli.py` is the one registration line and its dict entry.
   - Source: inventory C-P6 / P6.
-- [ ] P7 Subscription cap set (`[budget.subscription]`, shadow price, `shadow` labels). after: P5
+- [?] P7 (blocked: needs HW-P2/HW-P3, Linux with bwrap; see Q7) Subscription cap set (`[budget.subscription]`, shadow price, `shadow` labels). after: P5
   - Read: DR-CLI-PROVIDERS.md sections 8.1-8.3, 13 row P7; OWNER-DECISIONS-2026-12-02.md D-CLI-2 OD-5 ($10 per task,
     $30 per day, 90 calls per hour, 300 per day).
   - Files: `src/hera/config.py`, `src/hera/ledger.py`, the report views (`src/hera/report.py`, a separate hunk), new
@@ -367,7 +367,7 @@ credential (OD-4).
   - Accept: `pytest tests/test_cli_budget.py tests/test_ledger*.py tests/test_cli_config.py tests/test_budget_guards.py`
     plus the isolation set. Shadow spend is excluded from real-money totals; no existing budget check is loosened.
   - Source: inventory C-P7 / P7.
-- [ ] P9 Mid-task hop to FALLBACK and first-call `LocalUnavailable`, off by default (`[fallback]
+- [?] P9 (blocked: needs HW-P2/HW-P3, Linux with bwrap; see Q7) Mid-task hop to FALLBACK and first-call `LocalUnavailable`, off by default (`[fallback]
   on_local_failure = false`). after: P6
   - Read: DR-CLI-PROVIDERS.md section 13 row P9; OWNER-DECISIONS D-CLI-3 OD-6.
   - Files: `src/hera/agent/policy.py`, `src/hera/agent/orchestrator.py`, `tests/test_cli_fallback_routing.py` (new
