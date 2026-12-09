@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Second workflow hunt, Dec 8 2026 (providers and oracle)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| PROVIDERS-8 | medium | `providers/normalise.py:85-106` `openai_usage` (the total is read at line 98 and used only inside `if reasoning:`, line 101) | `openai_usage` reads `total_tokens` only to decide whether an itemised `completion_tokens_details.reasoning_tokens` count is already inside `completion_tokens`. With no itemised count the total is ignored, so tokens that only the total counts are never billed. A reply with `prompt_tokens` 8, `completion_tokens` 9 and `total_tokens` 528 (511 thought tokens) becomes 8 in and 9 out with `usage_reported` True, so `BaseProvider.complete` does not fall back to its estimate either: the ledger row says $0.000044 where about $0.002088 was spent (47 times less, at $1 and $4 per million). This breaks the gemini dialect's quirk ("completion_tokens may exclude thought tokens (HERA adds them when the total says so)", `providers/dialects.py:228-229`, docs/PROVIDERS.md) and the rule "over-count, never under-count". Hidden thinking is often 10 to 100 times the visible output, so the per-task, per-day and per-month caps and the strong-tier share see a fraction of the spend, a task can overshoot them without stopping as `BUDGET_CENSORED`, and `hera report` dollars are wrong. Second workflow hunt, finding 11. Test: `tests/test_open_providers.py::test_thought_tokens_that_only_total_tokens_counts_are_billed`. | The provider's reply to every model call through the `openai_compat` adapter (implement, diagnose, `hera providers check`) from a thinking model whose usage puts its thought tokens only in `total_tokens` (dialect `gemini`, or `openai_generic` for another vendor). No reasoning text comes back, so `reasoning_seen` gives no hint |
+
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,

@@ -107,3 +107,33 @@ def test_plain_provider_check_accepts_fully_cached_input():
                        usage_reported=True)
     check = next(result for result in plain_results(reply) if result.name == "usage present and parseable")
     assert check.status == "pass"
+
+
+# ---- PROVIDERS-8: thought tokens that only total_tokens counts --------------------------------
+# A thinking model behind Gemini's OpenAI-compatible endpoint may leave its thought tokens out of
+# completion_tokens and give no reasoning_tokens item, while total_tokens counts them: here prompt
+# 8 + visible answer 9 + thoughts 511 = 528. The gemini dialect says "completion_tokens may exclude
+# thought tokens (HERA adds them when the total says so)", and docs/PROVIDERS.md says "over-count,
+# never under-count".
+THOUGHTS_ONLY_IN_TOTAL = {"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 528}
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG PROVIDERS-8: openai_usage reads total_tokens only to decide "
+                   "whether an itemised reasoning_tokens count is already in completion_tokens, so thought "
+                   "tokens that only the total counts are never billed and the caps under-count")
+def test_thought_tokens_that_only_total_tokens_counts_are_billed(conn):
+    from hera.config import Budget, TierPrice
+    from hera.ledger import Ledger
+    from hera.providers.dialects import GEMINI
+    from hera.providers.openai_compat import OpenAICompatProvider
+    usage, reported = N.openai_usage(GEMINI, THOUGHTS_ONLY_IN_TOTAL)
+    assert reported and (usage.input_tokens, usage.output_tokens) == (8, 520)
+    # the same reply through the provider: the ledger row is what the caps and `hera report` read
+    ledger = Ledger(conn, Budget(), {"default": TierPrice(input=1.0, output=4.0)})
+    gw = _FakeGateway(_openai_body(content="ready", usage=THOUGHTS_ONLY_IN_TOTAL))
+    p = OpenAICompatProvider("mock", "default", "gemini-x", gw, ledger, dialect=GEMINI)
+    reply = p.complete([Message("user", "hera:user:t", b"hi")], max_tokens=1024, task_id="t1")
+    assert reply.text == "ready" and reply.usage_reported
+    row = conn.execute("SELECT * FROM model_calls").fetchone()
+    assert (row["purpose"], row["input_tokens"], row["output_tokens"]) == ("implement", 8, 520)
+    assert row["usd"] == pytest.approx((8 * 1.0 + 520 * 4.0) / 1e6)
