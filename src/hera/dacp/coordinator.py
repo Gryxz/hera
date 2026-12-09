@@ -229,6 +229,16 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
                 raise ValueError("tensor layout exceeds the file size limit")
         if any(not name.endswith(".b") for name, _ in b_layout):
             raise ValueError("state tensor name must end in .b")
+        # Each round commits one bundle: one tensor file with a delta per accepted slot, under the same caps as a
+        # state. So the largest one (every slot accepted) must fit too; a salt search may reach 4095, the longest
+        # header.
+        try:
+            bundle_fits = tensorfile.expected_size(checkpoints.bundle_layout(b_layout, supplied["slots"]),
+                                                   salt=4095) <= tensorfile.MAX_BYTES
+        except tensorfile.TensorFileError:      # too many tensors, or a name too long with its slot prefix
+            bundle_fits = False
+        if not bundle_fits:
+            raise ValueError("a round's bundle of one delta per slot exceeds the tensor file limits")
         labels.require_public(conn, [base_model, train_set, eval_sets, heldout_list])
         _workers(conn, participants, mirrors)
 

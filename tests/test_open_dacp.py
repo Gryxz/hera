@@ -10,7 +10,7 @@ import pytest
 
 from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, checkpoints, labels, localrun, mirror, records, rounds, tensorfile
+from hera.dacp import aggregate, checkpoints, labels, localrun, mirror, records, rounds, seeds, tensorfile
 from hera.dacp import store as dstore
 from hera.dacp.coordinator import RoundDriver
 from hera.dhca import protocol as P
@@ -252,10 +252,6 @@ def _lora_layouts(layers: int, *, out: int = 4, rank: int = 8) -> tuple[tuple, t
     return tuple((f"{n}.b", (out, rank)) for n in names), tuple((f"{n}.a", (rank, out)) for n in names)
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
-                   reason="OPEN BUG DACP-11: create_job checks the HDT1 caps (4096 tensors, 512 MiB) for one state "
-                   "only, but a round's bundle holds one delta per accepted slot in one HDT1 file, so a round in "
-                   "which enough slots deliver fails in checkpoints.commit on every resume")
 def test_create_job_refuses_a_job_whose_full_round_bundle_has_too_many_tensors(world):
     b_layout, a_layout = _lora_layouts(80)          # 560 tensors per state; eight slots make a bundle of 4480
     assert len(b_layout) <= tensorfile.MAX_TENSORS < 8 * len(b_layout)
@@ -264,3 +260,55 @@ def test_create_job_refuses_a_job_whose_full_round_bundle_has_too_many_tensors(w
                      b_layout=b_layout, a_layout=a_layout)
     assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
     assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
+
+
+def test_create_job_refuses_a_job_whose_full_round_bundle_is_over_512_mib(world, monkeypatch):
+    """A Llama-3.1-8B-shaped layout with all seven targets at rank 64: one 336 MiB state fits, two slots do not.
+    The job is refused before any tensor file is built."""
+    out = {"q_proj": 4096, "k_proj": 1024, "v_proj": 1024, "o_proj": 4096, "gate_proj": 14336, "up_proj": 14336,
+           "down_proj": 4096}
+    fan_in = {**dict.fromkeys(out, 4096), "down_proj": 14336}
+    names = records.layout_names(0, 31, _ALL_TARGETS)
+    b_layout = tuple(sorted((f"{n}.b", (out[n.split(".")[1]], 64)) for n in names))
+    a_layout = tuple(sorted((f"{n}.a", (64, fan_in[n.split(".")[1]])) for n in names))
+    state = tensorfile.expected_size(b_layout, 0)
+    assert state <= tensorfile.MAX_BYTES < 2 * state
+
+    def no_tensor_files(*_args, **_kwargs):
+        pytest.fail("create_job started building tensor files before refusing the job")
+    monkeypatch.setattr(seeds, "make_a", no_tensor_files)
+    with pytest.raises(ValueError, match="bundle"):
+        world.create(params=world.params(slots=2, rank=64, layer_to=31, targets=_ALL_TARGETS),
+                     b_layout=b_layout, a_layout=a_layout)
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+
+
+def test_create_job_refuses_a_state_name_too_long_for_its_bundle_prefix(world):
+    name = "l0." + "q" * 89 + ".b"                  # 94 characters: a valid state name, 97 once prefixed with s0/
+    with pytest.raises(ValueError, match="bundle"):
+        world.create(params=world.params(slots=1), b_layout=((name, (4, 8)),), a_layout=((name[:-1] + "a", (8, 4)),))
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+
+
+def test_a_round_whose_bundle_has_exactly_4096_tensors_commits(world, monkeypatch):
+    n = tensorfile.MAX_TENSORS // 2                 # two slots that both deliver make a bundle of exactly 4096
+    layouts = dict(b_layout=tuple(sorted((f"l{i}.q_proj.b", (1, 8)) for i in range(n))),
+                   a_layout=tuple(sorted((f"l{i}.q_proj.a", (8, 1)) for i in range(n))))
+    create = world.create
+    monkeypatch.setattr(world, "create", lambda **kwargs: create(**kwargs, **layouts))
+    driver = start(world, monkeypatch, spot_num=0)
+    assert finish(driver).state is rounds.RoundState.COMMITTED
+    _, checkpoint = head(world)
+    assert checkpoint.accepted_slots == (0, 1)
+    assert len(tensorfile.layout(world.objects.get(checkpoint.bundle))) == tensorfile.MAX_TENSORS
+
+
+def test_bundle_layout_is_the_layout_of_the_bundle_a_full_round_writes():
+    layout = (("l0.q_proj.b", (4, 2)), ("l0.v_proj.b", (4, 2)))
+    zeros = tensorfile.zeros_like(layout)
+    for slots in (1, 2, 8):
+        written = tensorfile.encode(checkpoints.bundle_encode(dict.fromkeys(range(slots), zeros)))
+        assert checkpoints.bundle_layout(layout, slots) == tensorfile.layout(written)
+    for slots in (0, 9, True, "2"):
+        with pytest.raises(ValueError, match="slot count"):
+            checkpoints.bundle_layout(layout, slots)
