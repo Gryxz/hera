@@ -123,8 +123,6 @@ def _unlock(root) -> None:
 
 
 @needs_non_root
-@pytest.mark.xfail(strict=True, reason="OPEN BUG WORKSPACE-2: shutil.rmtree reports a folder it cannot open "
-                   "with os.open, and _rm_tree's onerror calls os.open(p) without flags: TypeError")
 @REMOVERS
 @pytest.mark.parametrize("locked", ["inner", "top"])
 def test_a_folder_with_no_permissions_does_not_stop_removal(tmp_path, remove, locked):
@@ -139,13 +137,40 @@ def test_a_folder_with_no_permissions_does_not_stop_removal(tmp_path, remove, lo
         _unlock(tree)
 
 
+@needs_non_root
+def test_locked_folders_at_every_depth_and_a_link_among_them(tmp_path):
+    f, _d = _victims(tmp_path)
+    tree = tmp_path / "tree"
+    deep = tree / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    (deep / "f.txt").write_text("invented\n")
+    os.symlink(f, deep / "link")
+    os.chmod(deep, 0o300)                        # cannot be listed
+    os.chmod(tree / "a" / "b", 0)
+    os.chmod(tree / "a", 0o100)                  # can be passed through, not listed
+    try:
+        _rm_tree(tree)
+        assert not os.path.lexists(tree) and oct(_mode(f)) == oct(0o400)
+    finally:
+        _unlock(tree)
+
+
+@needs_non_root
+def test_the_folder_holding_the_tree_is_opened_when_removing_the_tree_needs_it(tmp_path):
+    holder = tmp_path / "checkout"               # candidate code may take write access off its own cwd
+    (holder / "_hera_checks" / "x").mkdir(parents=True)
+    os.chmod(holder, 0o500)
+    try:
+        _rm_tree(holder / "_hera_checks")
+        assert not os.path.lexists(holder / "_hera_checks")
+    finally:
+        _unlock(holder)
+
+
 LOCK = "import os\nos.makedirs('locked/inner')\nos.chmod('locked', 0)\n"
 
 
 @needs_non_root
-@pytest.mark.xfail(strict=True, reason="OPEN BUG WORKSPACE-2: candidate code that takes the permissions off a "
-                   "folder in its checkout makes verify() raise TypeError from its cleanup instead of returning "
-                   "a verdict, and the checkouts stay on disk")
 def test_verify_returns_a_verdict_when_the_candidate_locks_a_folder(conn, toy, monkeypatch):
     cs = freeze(conn, task_id="toy", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
     commit = toy.candidate({"calc.py": LOCK + CORRECT_CALC})

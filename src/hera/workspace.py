@@ -139,26 +139,38 @@ def find_escaping_symlinks(root) -> list[str]:
     return sorted(bad)
 
 
-def _open_dir(p) -> None:
-    """Add owner rwx to ``p`` if it is a real directory. Checked with lstat, so never through a
-    symlink: os.chmod follows one, and candidate code can plant a link to any file of the user."""
+def _open_dir(p) -> bool:
+    """Add owner rwx to ``p`` if it is a real directory; True if it is one. Checked with lstat, so
+    never through a symlink: os.chmod follows one, and candidate code can plant a link to any file
+    of the user (WORKSPACE-1)."""
     try:
         st = os.lstat(p)
-        if stat.S_ISDIR(st.st_mode):
-            os.chmod(p, stat.S_IMODE(st.st_mode) | 0o700)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    try:
+        os.chmod(p, stat.S_IMODE(st.st_mode) | 0o700)
     except OSError:
         pass
+    return True
 
 
 def _rm_tree(path: Path) -> None:
-    def onerror(func, p, _exc):
-        try:
-            _open_dir(os.path.dirname(p))
-            _open_dir(p)
-            func(p)
-        except OSError:
-            pass
-    shutil.rmtree(path, onerror=onerror)
+    """Remove a directory tree that candidate code may have written into. Errors are ignored.
+
+    If that code took the permissions off a folder, the first pass leaves the tree behind. Owner rwx
+    is then added to real directories only (``_open_dir``): ``path``, the folder holding it, and each
+    folder before os.walk enters it, as sandbox._remove_private does. Then the tree is removed again.
+    A file or link is never chmodded: removing one needs write access to its folder only."""
+    shutil.rmtree(path, ignore_errors=True)
+    if not _open_dir(path):                           # removed, or not a real directory
+        return
+    _open_dir(os.path.dirname(path))
+    for dirpath, dirnames, _files in os.walk(path):   # top-down: opened before it is entered
+        for d in dirnames:
+            _open_dir(os.path.join(dirpath, d))
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass
