@@ -29,3 +29,9 @@ real run shows one of these as a hot spot:
   included) do not lower the worker's `c_i`. Known M1 limit: nothing reads `estimates` or `load_reliability` in
   production. Before a consumer is wired for workers that run DACP jobs, add a separate post-acceptance correctness
   record, without loosening the epoch rule (`dhca/reliability.py` stays unchanged).
+- T37 salt budget (review of C21, 2026-12-08): an all-zero evaluation candidate (the DACP-F4 shape, delta = -state)
+  is written with `fresh=True` and parents that differ each round, so each one takes the next free salt of the
+  layout's shared zero file. These candidates are unrooted and only `gc` frees them. Once the 4096 salts are used,
+  both `create_job` on that layout and the candidate put in `finish_round` fail closed with "no clean salt", and each
+  fresh put scans every used salt. It fails closed, so nothing becomes unsafe. Possible follow-up: a separate salt
+  range for candidates, or exclude unrooted `scan=False` candidates.

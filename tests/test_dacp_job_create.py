@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from hera.artifacts import index
+from hera.artifacts import gc, index
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import checkpoints, labels, records, seeds, store as dstore, tensorfile
 from hera.dacp.labels import LabelRefused
@@ -203,3 +203,14 @@ def test_late_genesis_failure_rolls_back_database_writes(world, monkeypatch):
     assert world.conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0] == before
     assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
     assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+
+
+def test_job_inputs_survive_gc_past_grace(world):
+    manifest = records.decode(world.objects.get(world.create()), kind="dacp/job")
+    inputs = {manifest.base_model, manifest.train_set, manifest.eval_sets, manifest.heldout_list, manifest.a_file,
+              manifest.genesis_state}
+    plan = gc.plan(world.conn, world.objects, now=10 ** 10, grace=0)
+    assert inputs.isdisjoint(c.ident for c in plan.candidates)
+    exp = dstore.get_job(world.conn, JOB_ID)["experiment_id"]
+    assert {(row["name"], row["hash"]) for row in experiment_store.links(world.conn, exp, "input")} == {
+        ("eval-sets", manifest.eval_sets), ("lora-a", manifest.a_file)}

@@ -18,13 +18,35 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 
 ## Found while designing DACP
 
-These three appendix findings have no test yet and are not in the xfail inventory.
+DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,
+reproduced in the architect answers (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 10), is fixed by T37 (see
+"Fixed").
 
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
-| DACP-F1 | medium | `dhca/transfer.py:283-305` `scan_artifact` with `privacy/gate.py:22`; contrast `privacy/control_scan.py:39-49` | A stored artifact that *names* SHA-256 hashes in hex (a `hera-tree/1` manifest, a job spec's `inputs`) is scanned as raw bytes. About 1 random hash in 500 holds a digit run the card or tracking rule reads as personal data (measured: 40 of 20,000 single hashes; 47 of 3,000 eight-member manifests). The finding goes into the artifact's label and the gate then permits nothing remote, so that tree or spec can never be sent to a worker, and no grant overrides it. W4.G solved the same problem for control headers only. Content-derived, so retrying does not help. **No test yet.** | any `Dispatcher.run_job` whose input tree manifest or job spec holds such a hash (`hera verify --worker`) |
-| DACP-F2 | low | `worker/runtime.py:300-303` (`put_tree`, `put`), `worker/server.py` (no collection anywhere) | Every job stores its whole workspace tree, stdout and stderr in the worker's `store_root`, and nothing ever removes them: the worker program has no index and no gc. A long-lived worker fills its disk. **No test yet.** | every job a worker runs |
-| DACP-F3 | low | `dhca/leases.py:39`, `201-204`; `worker/server.py:127` | `max_lease_total_ms` (30 min) equals the worker's default `max_wall_s` (1800 s), and the total-time expiry also applies in COLLECTING. A job that legitimately runs close to its allowed wall time is expired on the tick after `started + 30 min` and its result is lost, although the worker accepted that wall time. Unproven by test. **No test yet.** | a `command` job with `wall_s` near 1800 |
+| DACP-F1 | medium | `dhca/transfer.py:283-305` `scan_artifact` with `privacy/gate.py:22`; contrast `privacy/control_scan.py:39-49` | A stored artifact that *names* SHA-256 hashes in hex (a `hera-tree/1` manifest, a job spec's `inputs`) is scanned as raw bytes. About 1 random hash in 500 holds a digit run the card or tracking rule reads as personal data (measured: 40 of 20,000 single hashes; 47 of 3,000 eight-member manifests). The finding goes into the artifact's label and the gate then permits nothing remote, so that tree or spec can never be sent to a worker, and no grant overrides it. W4.G solved the same problem for control headers only. Content-derived, so retrying does not help. Test: `tests/test_open_dacp.py::test_member_hash_in_a_tree_manifest_does_not_block_sending`. The fix touches the privacy path and waits for the owner's answer to WORK-QUEUE Q5. | any `Dispatcher.run_job` whose input tree manifest or job spec holds such a hash (`hera verify --worker`) |
+| DACP-F2 | low | `worker/runtime.py:300-303` (`put_tree`, `put`), `worker/server.py` (no collection anywhere) | Every job stores its whole workspace tree, stdout and stderr in the worker's `store_root`, and nothing ever removes them: the worker program has no index and no gc. A long-lived worker fills its disk. Test: `tests/test_open_dacp.py::test_a_released_job_leaves_nothing_in_the_worker_store` (after `release`, the 5 objects the job added are all still in `store_root`). The test takes `release` as the point after which a job's products may go; the intended design waits for the owner's answer to WORK-QUEUE Q6, and the test follows that answer. | every job a worker runs |
+
+### Refuted while writing the tests (listed so nobody re-reports them)
+- DACP-F3 (`dhca/leases.py:39`, `201-204`; `worker/server.py:131`): "`max_lease_total_ms` (30 min) equals the
+  worker's default `max_wall_s` (1800 s), and the total-time expiry also applies in COLLECTING, so a `command` job
+  with `wall_s` near 1800 loses its result." Refuted on reachability on 2026-12-08 (WORK-QUEUE C28); no test was
+  added.
+  - The mechanism is real in the pure lease machine. A lease whose poll said `done` at 1,795 s, and whose result is
+    being fetched, expires on the tick at `started + 30 min`. That cap in COLLECTING is documented as intended
+    (`leases.py` module docstring and `_collecting`, W4.2 review).
+  - No product path sends such a job under the default `LeaseConfig`. The only default-config caller is
+    `hera verify --worker` (`dhca/dispatch.py` `run_visible_checks`), and its `wall_s` is a contract check's
+    `timeout_s`, at most 120 s (`oracle/contract.py` `MAX_TIMEOUT_S`).
+  - DACP never uses the default. `dacp/cli.py` sets `max_lease_total_ms` to the job's `round_deadline_ms`, and a
+    `train` job's `wall_s` is that deadline rounded up. The round deadline starts before any lease, so it always
+    ends a slot first; a late delivery is dropped by design. The 600 s preflight runs under the same per-job cap. Only
+    a preflight that needs nearly the whole cap is lost, and that worker could not deliver a slot within one round,
+    because a slot repeats the model load.
+  - A direct `Dispatcher.run_job` with a hand-built `command` spec is library use only.
+  - WORK-QUEUE Q6 still asks whether `max_lease_total_ms` should exceed `max_wall_s` plus the poll and collect
+    windows. That must be settled before any product path sends a `command` job whose `wall_s` comes near 30 minutes
+    under the default `LeaseConfig`.
 
 ## Workflow hunt, Dec 1 2026: 59 bugs (4 high, 35 medium, 20 low)
 
@@ -65,6 +87,7 @@ or the resend.
 
 | ID | Commit | Summary |
 |---|---|---|
+| DACP-F4 | C21: T37 no-alias rule | A tensor file the coordinator derives from worker data takes a fresh salt instead of becoming a byte-identical indexed object, an unchanged state or momentum reuses the predecessor's file, and each job writes its own genesis objects, so a negating delta no longer adds worker ancestry to the genesis label. Labels are never repaired: a job created before the fix whose genesis label was poisoned stays refused at preflight. Test: `tests/test_open_dacp.py::test_negating_delta_cannot_poison_genesis_lineage`. |
 | SCANNERS-7 | D8 | Inspect at most 19 digit groups per window without copying the remaining list. |
 | PROVIDERS-7 | D9 | Include cached input in the provider diagnostic. |
 | TOOLPACKS-6 | D10 | Persist both kinds of command output truncation in tool-use records. |
