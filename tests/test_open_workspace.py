@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +16,7 @@ from hera.oracle.checkstore import freeze
 from hera.oracle.contract_runner import _force_rm
 from hera.oracle.verify import run_baseline, verify
 from hera.types import Verdict as V
-from hera.workspace import _rm_tree
+from hera.workspace import TaskRepo, _rm_tree
 from toyrepo import CHECK_FILES, CHECKS, CORRECT_CALC, REQUIREMENTS
 
 # Root ignores permission bits: a folder taken to 0o500 or 0 locks nothing, so the bugs cannot show.
@@ -107,3 +108,58 @@ def test_verify_cleanup_leaves_files_outside_the_checkouts_alone(conn, toy, tmp_
         toy.repo.cleanup_verification(c)
     assert list((toy.repo.root / "verify").iterdir()) == []
     assert (oct(_mode(f)), oct(_mode(d))) == (oct(0o400), oct(0o500))
+
+
+# ---- WORKSPACE-2 --------------------------------------------------------------------------------
+def _unlock(root) -> None:
+    """Test cleanup only: owner rwx back on every real folder under ``root``, so tmp_path can go."""
+    if not os.path.isdir(root) or os.path.islink(root):
+        return
+    os.chmod(root, 0o700)
+    for dirpath, dirnames, _files in os.walk(root):
+        for n in dirnames:
+            if not os.path.islink(os.path.join(dirpath, n)):
+                os.chmod(os.path.join(dirpath, n), 0o700)
+
+
+@needs_non_root
+@pytest.mark.xfail(strict=True, reason="OPEN BUG WORKSPACE-2: shutil.rmtree reports a folder it cannot open "
+                   "with os.open, and _rm_tree's onerror calls os.open(p) without flags: TypeError")
+@REMOVERS
+@pytest.mark.parametrize("locked", ["inner", "top"])
+def test_a_folder_with_no_permissions_does_not_stop_removal(tmp_path, remove, locked):
+    tree = tmp_path / "tree"
+    (tree / "d" / "e").mkdir(parents=True)
+    (tree / "d" / "e" / "f.txt").write_text("invented\n")
+    os.chmod(tree / "d" if locked == "inner" else tree, 0)
+    try:
+        remove(tree)
+        assert not os.path.lexists(tree)
+    finally:
+        _unlock(tree)
+
+
+LOCK = "import os\nos.makedirs('locked/inner')\nos.chmod('locked', 0)\n"
+
+
+@needs_non_root
+@pytest.mark.xfail(strict=True, reason="OPEN BUG WORKSPACE-2: candidate code that takes the permissions off a "
+                   "folder in its checkout makes verify() raise TypeError from its cleanup instead of returning "
+                   "a verdict, and the checkouts stay on disk")
+def test_verify_returns_a_verdict_when_the_candidate_locks_a_folder(conn, toy, monkeypatch):
+    cs = freeze(conn, task_id="toy", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
+    commit = toy.candidate({"calc.py": LOCK + CORRECT_CALC})
+    baseline = _baseline(toy)                    # before the spy: the baseline has checkouts of its own
+    locked = []                                  # the mode of 'locked' in each checkout verify() removes
+    remove = TaskRepo.cleanup_verification
+
+    def spy(self, path):
+        locked.append(oct(_mode(Path(path) / "locked")))
+        return remove(self, path)
+    monkeypatch.setattr(TaskRepo, "cleanup_verification", spy)
+    try:
+        out = verify(conn, toy.repo, cs, commit, allow_unsandboxed=True, baseline=baseline)
+        assert out.verdict is V.PASS and locked == [oct(0)] * 3
+        assert list((toy.repo.root / "verify").iterdir()) == []
+    finally:
+        _unlock(toy.repo.root / "verify")

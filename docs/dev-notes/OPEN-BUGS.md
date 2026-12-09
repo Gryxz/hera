@@ -81,6 +81,14 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Second workflow hunt, Dec 9 2026: removing trees that candidate code wrote into
+
+Confirmed by reproduction on macOS (sandbox-exec, Python 3.12). Tests: `tests/test_open_workspace.py`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| WORKSPACE-2 | medium | `src/hera/workspace.py` `_rm_tree` (its `onerror` calls `func(p)`), reached from `verify()`'s `finally` (`oracle/verify.py:395`) and `oracle/contract_runner.py` `_force_rm` | When a folder in the tree cannot be opened (mode 0), `shutil.rmtree` calls `onerror(os.open, path, ...)` (CPython 3.11 to 3.13), and `onerror` then calls `os.open(p)` without its `flags` argument: `TypeError`. Only `OSError` is caught, so it leaves `_rm_tree`, `cleanup_verification` and `verify()`, whose `finally` stops at the first checkout: the other checkouts stay on disk, and no verdict or receipt is written. `Orchestrator.verify_attempt` does not catch it, so `hera run` and `hera task continue` end with `error: TypeError`, and each resume verifies the same commit and fails the same way. `_force_rm`'s own repair loop never runs, because its first `_rm_tree` raises. Candidate code needs only `os.makedirs('locked/inner'); os.chmod('locked', 0)` in its checkout, which the sandbox allows. Tests: 5 strict xfails (a locked inner folder and a locked top, for `_rm_tree` and `_force_rm`; `verify()` on a correct candidate that locks a folder raises instead of giving PASS). They skip as root, which opens any folder. | model output: candidate code run by `verify()` (`hera run`, `hera task continue`, `hera verify`); each contract run dir through `_force_rm` |
+
 ## Fixed
 
 | ID | Commit | Summary |
