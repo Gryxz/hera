@@ -81,6 +81,12 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Review follow-ups, Dec 8 2026 (WORK-QUEUE section E)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| SANDBOX-5 | medium | `src/hera/sandbox.py` `_sbpl_profile` (macOS) | Under sandbox-exec a child can list and read the unified log: `/private/var/db/diagnostics` (the `.tracev3` logs; `root:admin`, mode 750, so an admin-group user may read them) and `/private/var/db/uuidtext` (the format strings that decode them; readable by everyone). These logs can hold other apps' private data. The profile denies reads only under the home directory, HERA_HOME, the temp roots and `/Volumes`, and of the deny list, so `(allow default)` leaves both folders open. Found by the HW1 review (the first 4 KB of 825 `.tracev3` files read, exit 0, as an admin-group user). Test: `tests/test_open_sandbox.py::test_sandboxed_code_cannot_read_the_unified_log` (both folders and one file in each, under `/private/var` and `/var`: all 8 READ on macOS 26.6.2 as an admin-group user). | model output (agent shell and test commands, candidate code) run through `sandbox.run` with sandbox-exec by an admin-group user (the first account on a Mac is one) |
+
 ## Fixed
 
 | ID | Commit | Summary |
