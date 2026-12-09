@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from hera import cli
 from hera.artifacts import gc, index, manifest
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import coordinator
@@ -28,13 +29,19 @@ def _collect_later(conn, store) -> set[str]:
     return {c.ident for c in removed}
 
 
+def _age(store, *hashes):
+    """Set the objects' mtime past the grace period."""
+    t = time.time() - 3 * gc.GRACE_SECONDS
+    for h in hashes:
+        os.utime(store.object_path(h), (t, t), follow_symlinks=False)
+
+
 def _old(conn, store, *hashes):
     """Index invented worker outputs and age their files past the grace period."""
-    t = time.time() - 3 * gc.GRACE_SECONDS
     for h in hashes:
         if index.get(conn, h) is None:
             index.record(conn, store, h, kind="worker-output", label="public", origin="worker:pc-1")
-        os.utime(store.object_path(h), (t, t), follow_symlinks=False)
+    _age(store, *hashes)
 
 
 def _json(store, **fields) -> str:
@@ -165,3 +172,62 @@ def test_json_that_is_not_an_output_record_names_nothing(conn, store):
 def test_gc_reads_the_record_the_dispatcher_writes():
     assert gc._RECORD_KEYS == dispatch.RECORD_KEYS
     assert gc._RECORD_CAP_BYTES == dispatch.RECORD_CAP_BYTES
+
+
+# -- GC-3: an object file that another process removes while this one lists the store -----------------------
+def _removed_once_listed(monkeypatch, victim) -> list:
+    """Another process (a concurrent `hera artifact gc --apply`) unlinks `victim` after this one listed its
+    directory and just before this one lstat()s it."""
+    real = os.lstat
+    fired = []
+
+    def lstat(path, *args, **kwargs):
+        if not fired and os.fspath(path) == os.fspath(victim):
+            fired.append(True)
+            os.unlink(victim)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(gc.os, "lstat", lstat)
+    return fired
+
+
+_GC3 = ("OPEN BUG GC-3: gc._objects lstat()s each object file it listed without catching FileNotFoundError, "
+        "so an object removed by another process in between crashes gc plan, gc apply and artifact verify --all")
+
+
+@pytest.mark.xfail(strict=True, raises=FileNotFoundError, reason=_GC3)
+def test_gc_plan_skips_an_object_removed_after_the_listing(conn, store, monkeypatch):
+    kept, gone = store.put(b"invented object one"), store.put(b"invented object two")
+    _age(store, kept, gone)
+    fired = _removed_once_listed(monkeypatch, store.object_path(gone))
+    plan = gc.plan(conn, store)
+    assert fired
+    assert [c.ident for c in plan.candidates] == [kept]
+
+
+@pytest.mark.xfail(strict=True, raises=FileNotFoundError, reason=_GC3)
+def test_gc_apply_skips_an_object_removed_while_it_lists_the_store(conn, store, monkeypatch):
+    kept, gone = store.put(b"invented object one"), store.put(b"invented object two")
+    _age(store, kept, gone)
+    plan = gc.plan(conn, store)
+    assert {c.ident for c in plan.candidates} == {kept, gone}
+    fired = _removed_once_listed(monkeypatch, store.object_path(gone))
+    removed, skipped = gc.apply(conn, plan)
+    assert fired and not skipped
+    assert {c.ident for c in removed} == {kept, gone}
+    assert not store.has(kept) and not store.has(gone)
+
+
+@pytest.mark.xfail(strict=True, raises=FileNotFoundError, reason=_GC3)
+@pytest.mark.parametrize("argv", [["gc"], ["gc", "--apply"], ["verify", "--all"]])
+def test_artifact_commands_survive_an_object_removed_while_they_list_the_store(hera_home, monkeypatch, capsys,
+                                                                                argv):
+    assert cli.main(["init"]) == 0
+    store = LocalArtifactStore()
+    kept, gone = store.put(b"invented object one"), store.put(b"invented object two")
+    _age(store, kept, gone)
+    capsys.readouterr()
+    fired = _removed_once_listed(monkeypatch, store.object_path(gone))
+    assert cli.main(["artifact", *argv]) == 0
+    out = capsys.readouterr().out
+    assert fired and kept in out and gone not in out
