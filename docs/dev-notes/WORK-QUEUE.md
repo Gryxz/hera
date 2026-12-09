@@ -246,7 +246,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
   - Source: inventory A-T19.
 
 ## R. Gateway and Rust follow-ups (no owner decision needed)
-- [ ] R11 GATEWAY-PROXY-1: strict-xfail test and OPEN-BUGS row (a malformed model URL with `HERA_HTTPS_PROXY` set
+- [x] R11 (7b7dedf) GATEWAY-PROXY-1: strict-xfail test and OPEN-BUGS row (a malformed model URL with `HERA_HTTPS_PROXY` set
   gets a "sent" row, then `ValueError` escapes `Gateway._post`).
   - Read: RUST-SESSION-HANDOVER.md "R7-A integration review (2026-12-03)", first bullet; `gateway.py`
     `remote_proxy_for` (lines ~88-104) and its call in `_post` (~1144); `tests/test_native_client.py:571` for the
@@ -258,7 +258,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     writes exactly one row consistent with the result, and `translog.verify` passes. Before adding a row, compare
     with the refuted GATEWAY-3 in OPEN-BUGS.md.
   - Source: inventory GW-PROXY-URL; inventory 1 A-D notes.
-- [ ] R12 GATEWAY-PROXY-1 fix. after: R11
+- [x] R12 (f52bd97) GATEWAY-PROXY-1 fix. after: R11
   - Read: as R11.
   - Files: `src/hera/privacy/gateway.py`, `tests/test_gateway_proxy_url.py` (remove the marker only),
     `docs/dev-notes/OPEN-BUGS.md` (row to "Fixed").
@@ -269,7 +269,7 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     tests/test_gateway_worker.py tests/test_open_gateway.py tests/test_native_client.py tests/test_gateway_native.py
     tests/test_translog.py` plus the isolation set.
   - Source: inventory GW-PROXY-URL step 2.
-- [ ] R13 NATIVE-1 (R4 finding a): strict-xfail test. On Python 3.9.5+ `urlsplit` strips tab, CR and LF, so the
+- [x] R13 (25794bd) NATIVE-1 (R4 finding a): strict-xfail test. On Python 3.9.5+ `urlsplit` strips tab, CR and LF, so the
   native transport sends to the cleaned path where urllib raises `InvalidURL`.
   - Read: RUST-SESSION-HANDOVER.md "Unresolved review findings", R4 (a); `native.py` module docstring "Not
     reproducible exactly".
@@ -278,36 +278,36 @@ T15 hardening and T20 grafts must land before the real-hardware DACP job (gate 2
     result expected from both transports). Use `tests/fixtures/fake_gateway_child.py` if it can show the
     difference; if the real binary is needed, mark `[?]` with "needs HW6 first".
   - Source: inventory R4-A-URL-WHITESPACE.
-- [ ] R14 NATIVE-1 fix: native refuses exactly like python. after: R13
+- [x] R14 (d622638) NATIVE-1 fix: native refuses exactly like python. after: R13
   - Files: `src/hera/privacy/native.py`, `tests/test_native_bugs.py` (remove the marker), OPEN-BUGS.md.
   - Accept: `pytest tests/test_native_bugs.py tests/test_native_client.py tests/test_gateway_native.py`, under
     `HERA_GATEWAY=rust` and `HERA_GATEWAY=python`, plus the isolation set.
   - Source: inventory R4-A-URL-WHITESPACE.
-- [ ] R15 NATIVE-2 (R4 finding b): strict-xfail test. `_Child.write` and the client lock have no timeout.
+- [x] R15 (77b9f89) NATIVE-2 (R4 finding b): strict-xfail test. `_Child.write` and the client lock have no timeout.
   - Read: RUST-SESSION-HANDOVER.md R4 (b).
   - Files: `tests/test_native_bugs.py` (new test), a new fixture file or a new mode in a new fixture (do not change
     the existing fake child's behaviour), OPEN-BUGS.md.
   - Accept: strict xfail `"OPEN BUG NATIVE-2: ..."`: with a fake child that stops reading stdin, a send returns a
     transport error within the destination deadline instead of blocking (bounded by a thread join).
   - Source: inventory R4-B-WRITE-TIMEOUT.
-- [ ] R16 NATIVE-2 fix: bounded write and lock acquisition. after: R15
+- [x] R16 (6bbf172) NATIVE-2 fix: bounded write and lock acquisition. after: R15
   - Files: `src/hera/privacy/native.py`, `tests/test_native_bugs.py` (remove the marker), OPEN-BUGS.md.
   - Accept: `pytest tests/test_native_bugs.py tests/test_native_client.py` plus the isolation set.
   - Source: inventory R4-B-WRITE-TIMEOUT.
-- [ ] R17 NATIVE-3 (R4 finding c): strict-xfail test. `_REFUSED` caches a transient hello failure for the life of
+- [x] R17 (d04b110) NATIVE-3 (R4 finding c): strict-xfail test. `_REFUSED` caches a transient hello failure for the life of
   the process.
   - Read: RUST-SESSION-HANDOVER.md R4 (c); R7-A note (e) ("rust means rust").
   - Files: `tests/test_native_bugs.py` (new test), new fixture, OPEN-BUGS.md.
   - Accept: strict xfail `"OPEN BUG NATIVE-3: ..."`: a fake child that fails hello once and then succeeds; a later
     send in the same process uses the native transport.
   - Source: inventory R4-C-REFUSED-CACHE.
-- [ ] R18 NATIVE-3 fix. after: R17
+- [x] R18 (bf0565f) NATIVE-3 fix. after: R17
   - Files: `src/hera/privacy/native.py`, `tests/test_native_bugs.py` (remove the marker), OPEN-BUGS.md.
   - Do: a permanently refused binary (hash or version mismatch) stays refused, and `HERA_GATEWAY=rust` never falls
     back to python. If telling transient from permanent needs a rule the docs do not give, mark `[?]`.
   - Accept: `pytest tests/test_native_bugs.py tests/test_native_client.py` plus the isolation set.
   - Source: inventory R4-C-REFUSED-CACHE.
-- [ ] R19 Fix the hera-ipc `Resolve` doc comment: a model destination answers `invalid_request` at `check`.
+- [?] R19 (6c50dce: doc comment written and checked by hand; its cargo fmt/clippy/test/doc Accept waits for HW6) Fix the hera-ipc `Resolve` doc comment: a model destination answers `invalid_request` at `check`.
   after: HW6
   - Read: RUST-SESSION-HANDOVER.md "Questions from the builders", R3 first bullet.
   - Files: `rust/crates/hera-ipc/src/message.rs` (doc comment of `Resolve`, line ~241, only).
@@ -377,17 +377,41 @@ credential (OD-4).
     nothing.
   - Source: inventory C-P9 / P9.
 
+## E. Follow-ups found by the 2026-12-08 reviews
+- [ ] E1 SANDBOX-5: strict-xfail test, OPEN-BUGS row, then the fix. A child run through `sandbox.run` on macOS reads
+  unified-log files under `/private/var/db/diagnostics` (the HW1 review read the first 4 KB of 825 `.tracev3` files,
+  exit 0, as an admin-group user). Those logs can hold other apps' private data. The fix denies file-read of
+  `/private/var/db/diagnostics` and `/private/var/db/uuidtext` in `_sbpl_profile`. Check that nothing legitimate a
+  child needs reads them.
+  - Files: `src/hera/sandbox.py`, `tests/test_open_sandbox.py`, OPEN-BUGS.md. [HW=mac]
+- [ ] E2 NATIVE-2 follow-up: one deadline for the lock wait and the exchange. `Client._request` gives
+  `lock.acquire` and `_once` each the full `deadline + REPLY_GRACE_S`, so a send can take about 2x its budget. Compute
+  one monotonic end time and pass the remaining time to each phase. Test first, with a bound tighter than 2x. Also
+  correct the NATIVE-2 Fixed row ("can no longer be held past its deadline").
+  - Files: `src/hera/privacy/native.py`, a new test in `tests/test_native_bugs.py`, OPEN-BUGS.md.
+- [ ] E3 TOOLPACKS-3 follow-up: on macOS `readable_path_problem` still accepts `/.nofollow/...`, `/.resolve/...` and
+  `/.vol/...`, which can name the home directory and HERA_HOME. Refuse those prefixes. Test first. Add the macOS
+  data-volume and special-prefix refusals to docs/TOOLS.md section 8.
+  - Files: `src/hera/toolpacks/runtime.py`, `tests/test_open_toolpacks.py`, `docs/TOOLS.md`, OPEN-BUGS.md.
+- [ ] E4 TEACHER-1 fix: `tests/test_teacher_review_recording.py` counts `implement:transport_error:estimated` rows
+  as model calls. Leave such estimate rows out of the count (do not drop the row or the documented resend), then
+  remove the TEACHER-1 marker. Tie the xfail to the line-61 count only.
+  - Files: `tests/test_teacher_review_recording.py`, `tests/test_open_teacher_review.py`, OPEN-BUGS.md.
+- [?] E5 R18 trade-off (owner): under `HERA_GATEWAY=auto`, a binary that hangs in hello every time now costs up to
+  `HELLO_TIMEOUT_S` (5 s) on every Gateway build, because only hello answers that identify the binary are cached as
+  refused. Accept this, or cache a hang for a limited time?
+
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 Codex `--full-auto` can break nested `sandbox-exec` and loopback servers on the Mac (CODEX-LOOP.md, Q8). If it does,
 record "needs a run outside Codex" under Questions and mark `[?]`; never edit a test or the sandbox to get past it.
-- [ ] HW1 [HW=mac] SANDBOX-1 fix (keychain via securityd under sandbox-exec, high) and the real-keychain check (L1).
+- [?] HW1 (2d63cf6: code fix and tests/test_sandbox_mach.py done; the strict-xfail marker stays until the owner runs L1 with HERA_TEST_REAL_KEYCHAIN=1; recipe step 6, docs/SANDBOX.md, is still to do) [HW=mac] SANDBOX-1 fix (keychain via securityd under sandbox-exec, high) and the real-keychain check (L1).
   - Read: CODEX-FIX-RECIPES.md "## SANDBOX-1"; CODEX-LIVE-DEVICE-LOOP.md L1; `tests/test_open_sandbox.py:30`.
   - Files: `src/hera/sandbox.py`, `tests/test_open_sandbox.py` (remove the marker), OPEN-BUGS.md,
     `docs/dev-notes/LIVE-DEVICE-LEDGER.md`.
   - Accept: `HERA_TEST_REAL_KEYCHAIN=1 pytest tests/test_open_sandbox.py tests/test_sandbox.py` on the M1, with the
     SANDBOX-1 test passing and its marker removed. LIVE-DEVICE-LEDGER L1 = PASS with date and commit.
   - Source: old queue HW1; inventory HW1. Blocks HW3, HW-P2b, P10 and gate 2.
-- [ ] HW2 [HW=mac] SANDBOX-4 and TOOLPACKS-3 fixes, and SANDBOX-3 as a normal user (L2).
+- [x] HW2 (8dddec0 SANDBOX-4, a0cf998 TOOLPACKS-3, 3d878e3 L2 PASS; SANDBOX-3 already fixed and passes as a normal user) [HW=mac] SANDBOX-4 and TOOLPACKS-3 fixes, and SANDBOX-3 as a normal user (L2).
   - Read: CODEX-FIX-RECIPES.md "## SANDBOX-4"; OPEN-BUGS.md rows SANDBOX-4 and TOOLPACKS-3.
   - Files: `src/hera/workspace.py`, `src/hera/toolpacks/runtime.py`, `tests/test_open_sandbox.py`,
     `tests/test_open_toolpacks.py` (remove markers), OPEN-BUGS.md, LIVE-DEVICE-LEDGER.md. One commit per bug.
