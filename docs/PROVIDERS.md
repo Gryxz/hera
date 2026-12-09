@@ -141,7 +141,9 @@ Finish reasons map onto HERA's own: `stop`, `length`, `tool_calls`, `content_fil
 the size-based estimate (a whole `max_tokens` of output when hidden reasoning was seen), never zero.
 Cached tokens are split out of the prompt; reasoning tokens are added to the output unless
 `total_tokens` shows they are already in `completion_tokens` (when the total cannot tell, they are
-added: over-count, never under-count).
+added: over-count, never under-count). A `total_tokens` above the prompt plus that output counts
+tokens nothing itemises, such as thought tokens left out of `completion_tokens`: the output is then
+the total less the prompt.
 
 ### What happens to a reply that cannot be used
 

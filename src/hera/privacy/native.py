@@ -68,9 +68,10 @@ These differences from the Python transport are known and accepted by the plan:
 - Under `HERA_GATEWAY=rust` with the child unusable, a tool send, or a worker send to a host
   name, is blocked as "... did not resolve": the gateway rewrites every resolver exception
   (GW:803, GW:1156). Nothing falls back; `describe` names the cause.
-- One child serves one call at a time. A model send that waits for another call longer than its
-  deadline plus the reply grace ends with `TOOL_TIMEOUT` and nothing sent (NATIVE-2); the Python
-  transport does not wait.
+- One child serves one call at a time. A model send that waits for another call spends the wait
+  out of its own deadline: the child is given what is left, and a send whose deadline passed while
+  it waited ends with `TOOL_TIMEOUT` and nothing sent (NATIVE-2, NATIVE-5); the Python transport
+  does not wait.
 """
 from __future__ import annotations
 
@@ -609,7 +610,8 @@ class Client:
 
     def exchange(self, wanted: list[dict], dest: str, method: str, target: str,
                  headers: list[tuple[str, str]], body: bytes, deadline_ms: int) -> Reply:
-        """A one-shot `exchange` (model destinations): restarted once if nothing was written."""
+        """A one-shot `exchange` (model destinations): restarted once if nothing was written. The
+        wait for the client comes out of `deadline_ms` (NATIVE-5)."""
         header = _exchange_header(next(self._ids), dest, method, target, headers, deadline_ms)
         return self._request(header, body, wanted=wanted, resend=False,
                              timeout=deadline_ms / 1000 + REPLY_GRACE_S,
@@ -651,19 +653,33 @@ class Client:
     def _request(self, header: dict, body: bytes = b"", *, wanted: list[dict] | None,
                  timeout: float, expect: tuple[str, ...], resend: bool = True) -> Reply:
         """Send one request to a running, configured child and return its reply, restarting the
-        child once by the rule in the class docstring. Another call that holds the client for
-        longer than `timeout` makes this one `NativeGatewayBusy`, with nothing sent (NATIVE-2)."""
+        child once by the rule in the class docstring. The wait for the client and the round trips
+        share one deadline, `timeout` from the call (NATIVE-5); starting and configuring the child
+        have bounds of their own and do not count. Another call that holds the client for longer
+        than `timeout` makes this one `NativeGatewayBusy`, with nothing sent (NATIVE-2), and so
+        does a deadline that has passed by the time the request would be written. An `exchange`
+        gives the child what is left of the deadline less the reply grace."""
+        end = time.monotonic() + timeout
         if not self._lock.acquire(timeout=max(timeout, 0.0)):
             raise NativeGatewayBusy("the gateway child stayed busy past the deadline")
         try:
             for attempt in (1, 2):
+                set_up = time.monotonic()
                 child = self._running_child()
                 try:
                     if wanted is not None:
                         self._ensure_configured(child, wanted)
+                    end += time.monotonic() - set_up
+                    left = end - time.monotonic()
+                    own = left - REPLY_GRACE_S if header["type"] == "exchange" else left
+                    if own <= 0:
+                        raise NativeGatewayBusy("the gateway child stayed busy past the deadline")
+                    if header["type"] == "exchange":    # the child gets what is left (NATIVE-5)
+                        header = {**header,
+                                  "deadline_ms": min(header["deadline_ms"], _milliseconds(own))}
                     if header["type"] != "resolve":
                         self._held = None       # open, exchange and close all drop it (A1)
-                    return self._once(child, header, body, timeout, expect)
+                    return self._once(child, header, body, left, expect)
                 except _ChildLost as lost:
                     self._forget_child()
                     if attempt == 1 and (resend or not lost.written):

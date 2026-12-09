@@ -107,3 +107,71 @@ def test_plain_provider_check_accepts_fully_cached_input():
                        usage_reported=True)
     check = next(result for result in plain_results(reply) if result.name == "usage present and parseable")
     assert check.status == "pass"
+
+
+# ---- PROVIDERS-8: thought tokens that only total_tokens counts --------------------------------
+# A thinking model behind Gemini's OpenAI-compatible endpoint may leave its thought tokens out of
+# completion_tokens and give no reasoning_tokens item, while total_tokens counts them: here prompt
+# 8 + visible answer 9 + thoughts 511 = 528. The gemini dialect says "completion_tokens may exclude
+# thought tokens (HERA adds them when the total says so)", and docs/PROVIDERS.md says "over-count,
+# never under-count".
+THOUGHTS_ONLY_IN_TOTAL = {"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 528}
+
+
+def test_thought_tokens_that_only_total_tokens_counts_are_billed(conn):
+    from hera.config import Budget, TierPrice
+    from hera.ledger import Ledger
+    from hera.providers.dialects import GEMINI
+    from hera.providers.openai_compat import OpenAICompatProvider
+    usage, reported = N.openai_usage(GEMINI, THOUGHTS_ONLY_IN_TOTAL)
+    assert reported and (usage.input_tokens, usage.output_tokens) == (8, 520)
+    # the same reply through the provider: the ledger row is what the caps and `hera report` read
+    ledger = Ledger(conn, Budget(), {"default": TierPrice(input=1.0, output=4.0)})
+    gw = _FakeGateway(_openai_body(content="ready", usage=THOUGHTS_ONLY_IN_TOTAL))
+    p = OpenAICompatProvider("mock", "default", "gemini-x", gw, ledger, dialect=GEMINI)
+    reply = p.complete([Message("user", "hera:user:t", b"hi")], max_tokens=1024, task_id="t1")
+    assert reply.text == "ready" and reply.usage_reported
+    row = conn.execute("SELECT * FROM model_calls").fetchone()
+    assert (row["purpose"], row["input_tokens"], row["output_tokens"]) == ("implement", 8, 520)
+    assert row["usd"] == pytest.approx((8 * 1.0 + 520 * 4.0) / 1e6)
+
+
+@pytest.mark.parametrize("usage, expected", [
+    # nothing hidden: the total is the prompt plus the completion, so nothing is added
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 17}, (8, 9, 0)),
+    # cached input is still split out of the prompt, and the thoughts still go to the output
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 528,
+      "prompt_tokens_details": {"cached_tokens": 6}}, (2, 520, 6)),
+    # reasoning tokens itemised outside completion_tokens, and more that only the total counts
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 528,
+      "completion_tokens_details": {"reasoning_tokens": 11}}, (8, 520, 0)),
+    # a total below the prompt plus the completion never lowers the counts
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 3}, (8, 9, 0)),
+    # a total that is not a count tells nothing and is ignored, as before
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": "lots"}, (8, 9, 0)),
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": -528}, (8, 9, 0)),
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": True}, (8, 9, 0)),
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": float("nan")}, (8, 9, 0)),
+    # digits and floats are counts here as in the other fields
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": "528"}, (8, 520, 0)),
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 528.0}, (8, 520, 0)),
+    # a huge total is clamped like any count (PROVIDERS-1), so the caps fail closed
+    ({"prompt_tokens": 8, "completion_tokens": 9, "total_tokens": 10 ** 400}, (8, 2 ** 53 - 8, 0)),
+])
+def test_the_output_is_what_total_tokens_counts_beyond_the_prompt(usage, expected):
+    from hera.providers.dialects import GEMINI
+    for dialect in (GEMINI, OPENAI_GENERIC):
+        u, reported = N.openai_usage(dialect, usage)
+        assert reported and (u.input_tokens, u.output_tokens, u.cache_read_tokens) == expected
+
+
+def test_grok_keeps_what_total_tokens_counts_beyond_itemised_reasoning():
+    # 310 reasoning tokens itemised outside completion_tokens, and 200 more that only the total counts
+    body = _openai_body(content="x", usage={"prompt_tokens": 100, "completion_tokens": 14,
+                                            "total_tokens": 624,
+                                            "completion_tokens_details": {"reasoning_tokens": 310}})
+    assert _grok()._parse(body).usage.output_tokens == 524
+    # with no itemised count, the shared parser alone decides
+    body = _openai_body(content="x", usage={"prompt_tokens": 100, "completion_tokens": 14,
+                                            "total_tokens": 424})
+    assert _grok()._parse(body).usage.output_tokens == 324
