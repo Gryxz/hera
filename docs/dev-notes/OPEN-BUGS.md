@@ -81,6 +81,14 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Second hunt, Dec 9 2026: artifact gc
+
+Found by the second workflow hunt and reproduced in `tests/test_open_gc.py`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| GC-1 | low | `artifacts/gc.py:66-87` `_members` with `artifacts/index.py:50` (`job_results.output_manifest_hash`); `dacp/coordinator.py:517` `_remember_slot_job`, `:730` `_screen_delivery`, `:406` `_outputs` | The dispatcher stores an accepted lease's command output record (`exit`, `stdout`, `stderr`, `timed_out`, `tree`, `truncated`; docs/INFERENCE.md section 5) in `job_results.output_manifest_hash`. gc roots that record but expands only `hera-tree/1` manifests, so the output tree the record names is collectable, and `_remember_slot_job` pins only the spec and the input tree of an unfinished round (T25). When `hera dacp run` stops after the deliveries (round SCREENING, slots DELIVERED), the run lock goes with the process, and a `hera artifact gc --apply` more than 24 h later deletes the delivered output trees. The resumed run's `_screen_delivery` cannot load the tree (`ArtifactNotFound`, caught as a `receipt` refusal), rejects both honest deliveries and abandons the round: its training is lost and its round number used. A LEASED slot whose lease was already ACCEPTED fails the same way in `_outputs` and is dispatched again. Test: `tests/test_open_gc.py::test_an_offline_gc_keeps_the_delivered_outputs_of_an_unfinished_round` (round 1 resumes with both slots `REJECTED receipt`). | `hera dacp run` interrupted after deliveries, then `hera artifact gc --apply` more than a day later, then `hera dacp run` again |
+
 ## Fixed
 
 | ID | Commit | Summary |
