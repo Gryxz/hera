@@ -2,6 +2,7 @@
 DACP"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes are invented."""
 from __future__ import annotations
 
+import array
 import hashlib
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ import pytest
 
 from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, checkpoints, coordinator, labels, mirror, rounds, tensorfile
+from hera.dacp import aggregate, checkpoints, coordinator, labels, mirror, records, rounds, tensorfile
 from hera.dacp import cli as dacp_cli
 from hera.dacp import store as dstore
 from hera.dacp.coordinator import RoundDriver
@@ -19,10 +20,10 @@ from hera.privacy import gate
 from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
 from test_dacp_job_create import JOB_ID
-from test_dacp_mirror import _commit, mirror_world  # noqa: F401
+from test_dacp_mirror import MIRROR_ID, _commit, mirror_world  # noqa: F401
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
-from test_dacp_takeover import commit_through, importing, local_inputs, pair, run_b  # noqa: F401
+from test_dacp_takeover import commit_through, importing, local_inputs, pair, poison_checkpoint, run_b  # noqa: F401
 from test_dhca_dispatch import NOW
 from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
 
@@ -288,3 +289,80 @@ def test_head_seq_never_passes_the_record_field(conn):
     assert mirror._seq(conn, JOB_ID, last) == 65535
     with pytest.raises(checkpoints.ChainError, match="every head sequence number"):
         mirror._seq(conn, JOB_ID, after)
+
+
+# ---------------------------------------------------------------- DACP-7
+
+def _huge_like(tensors, value: float = 3.0e38):
+    """The same layout with every value 3e38, just under the float32 maximum (about 3.4e38)."""
+    return {n: (tuple(shape), array.array("f", [value] * len(values))) for n, (shape, values) in tensors.items()}
+
+
+def _hostile_round(a, driver, predecessor: str):
+    """A round a hostile coordinator commits from one delta of 3e38 everywhere. It recomputes byte for byte, but
+    its state is far above any drift cap, and the local evaluator cannot score it."""
+    prev = checkpoints.load(a.objects, predecessor)
+    huge = _huge_like(tensorfile.decode(a.objects.get(prev.state))[0])
+    return poison_checkpoint(a, driver, predecessor, huge), huge
+
+
+@pytest.mark.xfail(strict=True, raises=OverflowError, reason="OPEN BUG DACP-7: recompute raises OverflowError instead "
+                   "of returning False when a mirrored bundle drives the float32 arithmetic past its maximum")
+def test_recompute_is_false_when_the_float32_arithmetic_overflows(tmp_path):
+    store = LocalArtifactStore(tmp_path / "objects")
+    manifest = records.example_job()                       # nesterov: outer_lr 0.7, mu 0.9
+    layout = (("l0.q_proj.b", (4, 2)),)
+    zero = store.put(tensorfile.encode(tensorfile.zeros_like(layout)))
+    bundle = store.put(tensorfile.encode(checkpoints.bundle_encode({0: _huge_like(tensorfile.zeros_like(layout))})))
+    common = dict(job="a" * 64, state=zero, momentum=zero, lineage=0, steps_total=0, wire_bytes_total=0,
+                  probe_loss_e6=0, momentum_reset=False, rejected_slots=(), coordinator_id="coord-a", salt=0)
+    prev = records.CheckpointManifest(**common, round=0, accepted_slots=())
+    cur = records.CheckpointManifest(**common, round=1, accepted_slots=(0,), predecessor="b" * 64, bundle=bundle,
+                                     eval_report="c" * 64)
+    # The new state would be 0.7 * (3e38 + 0.9 * 3e38), above the float32 maximum: the round cannot be recomputed,
+    # which ends the trusted prefix (design 6.4 step 4).
+    assert checkpoints.recompute(store, manifest, prev, cur) is False
+
+
+@pytest.mark.xfail(strict=True, raises=mirror.ImportRefused, reason="OPEN BUG DACP-7: a consistent mirrored state far "
+                   "above the drift cap fails local evaluation, which refuses the whole import instead of trying the "
+                   "checkpoint before it")
+def test_import_walks_back_from_a_consistent_state_it_cannot_evaluate(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 2)                          # rounds 1 and 2: honest, replicated
+    honest = mirror.find_heads(remote)[0].checkpoint
+    hostile, _ = _hostile_round(a, driver, honest)
+    assert mirror.replicate(a.conn, a.objects, a.gateway, JOB_ID, hostile, at=NOW) == {MIRROR_ID: "ok"}
+    announced = mirror.find_heads(remote)[0]
+    assert announced.checkpoint == hostile
+    local_inputs(a, b, driver.manifest)
+    # Design 6.4 step 5: round 3 does not pass, so the importer tries its predecessor and adopts honest round 2.
+    handover, _ = importing(b, remote, announced)
+    assert (handover.adopted_checkpoint, handover.verified_rounds) == (honest, 3)
+
+
+@pytest.mark.xfail(strict=True, raises=OverflowError, reason="OPEN BUG DACP-7: a mirrored round whose recompute "
+                   "overflows float32 makes the import raise a raw OverflowError instead of ending the trusted prefix")
+def test_import_ends_the_trusted_prefix_at_a_round_whose_recompute_overflows(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 2)
+    honest = mirror.find_heads(remote)[0].checkpoint
+    third, huge = _hostile_round(a, driver, honest)
+    prev = checkpoints.load(a.objects, third)
+    theta, velocity = (tensorfile.decode(a.objects.get(h))[0] for h in (prev.state, prev.momentum))
+    # Round 4 repeats the delta. Its momentum 0.2 * 3e38 + 3e38 is above the float32 maximum, so no coordinator can
+    # compute it; the hostile coordinator commits it with round 3's state and momentum.
+    with pytest.raises(OverflowError):
+        aggregate.aggregate_round(theta, velocity, {0: huge}, driver.manifest)
+    fourth = checkpoints.commit(
+        a.conn, a.objects, a.gateway, job=driver.manifest, predecessor_hash=third, theta=theta, velocity=velocity,
+        deltas_by_slot={0: huge}, rejected_slots=[], eval_report_hash=prev.eval_report, probe_loss_e6=0,
+        heldout=None, steps_total=prev.steps_total + 2, wire_bytes_total=0, lineage=0, coordinator_id="coord-a",
+        momentum_reset=False, at=NOW)
+    assert mirror.replicate(a.conn, a.objects, a.gateway, JOB_ID, fourth, at=NOW) == {MIRROR_ID: "ok"}
+    announced = mirror.find_heads(remote)[0]
+    assert (announced.checkpoint, announced.round) == (fourth, 4)
+    local_inputs(a, b, driver.manifest)
+    # Round 4 fails its recompute and ends the trusted prefix; round 3 does not pass, round 2 does.
+    handover, _ = importing(b, remote, announced)
+    assert (handover.adopted_checkpoint, handover.verified_rounds) == (honest, 3)

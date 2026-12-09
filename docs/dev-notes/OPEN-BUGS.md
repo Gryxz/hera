@@ -16,6 +16,15 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Workflow hunt 2, Dec 8-9 2026: DACP rollback lineage, mirror heads and takeover
+
+Confirmed hunt findings, each reproduced by a strict-xfail test in `tests/test_open_dacp.py`. DACP-5 and DACP-6
+are fixed (see "Fixed").
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DACP-7 | low | `dacp/checkpoints.py:204` `recompute`; `checkpoints.py:264` `verify_chain` step 5 with `dacp/mirror.py` `import_chain.local_gate` | A hostile mirrored tail aborts the takeover instead of being cut off and walked back. (1) `aggregate.fl32` packs with `struct`, which raises `OverflowError` for a value above the float32 maximum; `recompute` catches only `ChainError`, `ValueError`, `ArtifactNotFound`, `ArtifactCorrupt` and `OSError`, although its contract is to return True or False, and neither `mirror._IMPORT_ERRORS` nor `dacp/cli.py` `run` catches it, so a round whose recompute overflows makes `hera dacp import` end in a traceback. (2) A consistent round whose state is far above the drift cap (3e38 everywhere) cannot be scored: the evaluator's `LocalRunError` ("local evaluation failed") leaves step 5 and refuses the whole import, though `round_gate` would refuse that state on drift whatever it scored. Design 6.4: the first round whose recompute fails ends the trusted prefix, and a checkpoint that fails step 5 means trying its predecessor; threat table, "Hostile mirrored chain": walk back to the last checkpoint that passes. Fails closed (nothing poisoned is adopted). Tests: `test_recompute_is_false_when_the_float32_arithmetic_overflows`, `test_import_walks_back_from_a_consistent_state_it_cannot_evaluate`, `test_import_ends_the_trusted_prefix_at_a_round_whose_recompute_overflows`. | `hera dacp import --mirror-store PATH` on objects a compromised or hostile coordinator pushed to its mirror |
+
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,
