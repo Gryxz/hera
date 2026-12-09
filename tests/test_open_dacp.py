@@ -4,6 +4,7 @@ are invented."""
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 
@@ -205,3 +206,28 @@ def test_takeover_is_adopted_when_the_importers_eval_report_hash_reads_as_a_card
     monkeypatch.setattr(b.gateway, "scanners", (*b.gateway.scanners, _reads_as_a_card(report)))
     handover, _ = importing(b, remote, announced)
     assert handover.adopted_checkpoint == announced.checkpoint and handover.verified_rounds == 1
+
+
+# ---------------------------------------------------------------- DACP-10
+
+def _heldout_items(world, n: int) -> None:
+    """Give the world's job inputs a held-out list and a heldout eval set of `n` invented items each."""
+    tasks = [f"heldout-{i:05d}" for i in range(n)]
+    world.inputs["heldout_list"] = world.artifact(
+        "held-out list", kind="dataset",
+        data=json.dumps({"format": "hera-heldout/1", "tasks": tasks}, sort_keys=True, separators=(",", ":")).encode())
+    sets, _ = tensorfile.decode_tokens(world.objects.get(world.inputs["eval_sets"]))
+    sets["heldout"] = [tensorfile.Example(i, i % 2, (1, 2)) for i in range(n)]
+    world.inputs["eval_sets"] = world.artifact("eval sets", kind="dataset", data=tensorfile.encode_tokens(sets))
+
+
+@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
+                   reason="OPEN BUG DACP-10: create_job accepts a held-out set of more than 4096 items, but an eval "
+                   "report holds at most 4096 held-out flags per candidate, so the first held-out round, the last "
+                   "round and the final gate fail on every resume and the job never finishes")
+def test_create_job_refuses_more_heldout_items_than_an_eval_report_holds(world):
+    _heldout_items(world, 4097)
+    with pytest.raises(ValueError, match="4096"):
+        world.create()
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+    assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
