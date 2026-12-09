@@ -116,7 +116,10 @@ def _objects(store: LocalArtifactStore):
             continue
         for f in sorted(fan.iterdir()):
             if _HEX62.fullmatch(f.name):
-                st = os.lstat(f)
+                try:
+                    st = os.lstat(f)
+                except FileNotFoundError:
+                    continue  # removed after the listing, for example by gc --apply in another process
                 if stat.S_ISREG(st.st_mode):
                     yield fan.name + f.name, f, st
 

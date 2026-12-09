@@ -8,13 +8,14 @@ import time
 
 import pytest
 
-from hera import cli
+from hera import cli, paths
 from hera.artifacts import gc, index, manifest
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import coordinator
 from hera.dhca import dispatch
 from hera.dhca import scheduler as S
 from hera.dhca.dispatch import parse_record
+from hera.store import db
 from test_dacp_job_create import JOB_ID
 from test_dacp_round_commit import start
 from test_dacp_round_dispatch import certs, world  # noqa: F401
@@ -174,7 +175,7 @@ def test_gc_reads_the_record_the_dispatcher_writes():
     assert gc._RECORD_CAP_BYTES == dispatch.RECORD_CAP_BYTES
 
 
-# -- GC-3: an object file that another process removes while this one lists the store -----------------------
+# -- GC-3 (fixed): an object file that another process removes while this one lists the store ---------------
 def _removed_once_listed(monkeypatch, victim) -> list:
     """Another process (a concurrent `hera artifact gc --apply`) unlinks `victim` after this one listed its
     directory and just before this one lstat()s it."""
@@ -191,11 +192,6 @@ def _removed_once_listed(monkeypatch, victim) -> list:
     return fired
 
 
-_GC3 = ("OPEN BUG GC-3: gc._objects lstat()s each object file it listed without catching FileNotFoundError, "
-        "so an object removed by another process in between crashes gc plan, gc apply and artifact verify --all")
-
-
-@pytest.mark.xfail(strict=True, raises=FileNotFoundError, reason=_GC3)
 def test_gc_plan_skips_an_object_removed_after_the_listing(conn, store, monkeypatch):
     kept, gone = store.put(b"invented object one"), store.put(b"invented object two")
     _age(store, kept, gone)
@@ -205,7 +201,6 @@ def test_gc_plan_skips_an_object_removed_after_the_listing(conn, store, monkeypa
     assert [c.ident for c in plan.candidates] == [kept]
 
 
-@pytest.mark.xfail(strict=True, raises=FileNotFoundError, reason=_GC3)
 def test_gc_apply_skips_an_object_removed_while_it_lists_the_store(conn, store, monkeypatch):
     kept, gone = store.put(b"invented object one"), store.put(b"invented object two")
     _age(store, kept, gone)
@@ -218,7 +213,6 @@ def test_gc_apply_skips_an_object_removed_while_it_lists_the_store(conn, store, 
     assert not store.has(kept) and not store.has(gone)
 
 
-@pytest.mark.xfail(strict=True, raises=FileNotFoundError, reason=_GC3)
 @pytest.mark.parametrize("argv", [["gc"], ["gc", "--apply"], ["verify", "--all"]])
 def test_artifact_commands_survive_an_object_removed_while_they_list_the_store(hera_home, monkeypatch, capsys,
                                                                                 argv):
@@ -231,3 +225,29 @@ def test_artifact_commands_survive_an_object_removed_while_they_list_the_store(h
     assert cli.main(["artifact", *argv]) == 0
     out = capsys.readouterr().out
     assert fired and kept in out and gone not in out
+
+
+def test_gc_plan_still_drops_the_row_of_an_indexed_object_removed_after_the_listing(conn, store, monkeypatch):
+    gone = store.put(b"invented indexed object")
+    _old(conn, store, gone)
+    fired = _removed_once_listed(monkeypatch, store.object_path(gone))
+    plan = gc.plan(conn, store)
+    assert fired
+    assert [(c.kind, c.ident) for c in plan.candidates] == [("indexed", gone)]
+
+
+def test_verify_all_reports_an_indexed_object_removed_while_it_lists_the_store(hera_home, monkeypatch, capsys):
+    assert cli.main(["init"]) == 0
+    store = LocalArtifactStore()
+    kept, gone = store.put(b"invented object one"), store.put(b"invented object two")
+    conn = db.connect(paths.db_path())
+    try:
+        for h in (kept, gone):
+            index.record(conn, store, h, kind="dataset", label="public", origin="local:test")
+    finally:
+        conn.close()
+    capsys.readouterr()
+    fired = _removed_once_listed(monkeypatch, store.object_path(gone))
+    assert cli.main(["artifact", "verify", "--all"]) == 1
+    assert fired
+    assert sorted(capsys.readouterr().out.splitlines()) == sorted([f"{kept} ok", f"{gone} missing"])
