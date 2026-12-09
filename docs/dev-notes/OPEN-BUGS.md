@@ -85,6 +85,10 @@ or the resend.
 
 Confirmed by the second hunt (its findings 10 and 14), reproduced on `consolidate/20261208b`. DHCA-4 is fixed (see "Fixed").
 
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| TASKLOG-1 | medium | `agent/orchestrator.py:268-269` `fold` (its `stalled` is read by `_fold_continued`, `:317`); the writers are `dhca/dispatch.py:618` `Dispatcher._log`, `dhca/scheduler.py:527` `_event` (from `accept_result`) and `dhca/reliability.py:247` `record_outcome` | `fold` sets `v.stalled = None` for every event kind except `stopped`, `continued` and `routing_table_invalid`. The DHCA dispatcher files a job's lease rows and events under `Job.task_id` (by design: docs/DHCA-v2.md section 4), and `run_visible_checks` gives every job the task's id (`dhca/dispatch.py:1244`). So `hera verify --task T --worker W` run between a stop and `hera task continue T` adds `lease_offered`, `lease_started`, `result_accepted`, `worker_outcome` and `accepted_release_observed` after `stopped`. The first of them clears the stalled diagnosis, and `_fold_continued` then continues a budget stop at the diagnosis with a plain retry (rung 0) instead of the diagnosis call that was refused; a provider-error stop at the diagnosis would take `next_after_provider_error` instead of the planned step without the diagnosis. The task still passes in the test rig, but the diagnosis is skipped and an extra implementer attempt runs. Test: `tests/test_open_tasklog.py::test_a_worker_check_after_a_stop_at_the_diagnosis_leaves_the_diagnosis_to_continue` (after `continued` comes `retry`, and the strong model is never called). | `hera verify --task T --worker W` (`cli._verify_on_worker` → `dispatch.run_visible_checks`) on a task stopped at its diagnosis, then `hera task continue T` |
+
 ## Fixed
 
 | ID | Commit | Summary |
