@@ -79,3 +79,22 @@ def test_invisible_variation_selectors_do_not_reach_the_model_unseen():
         return                                            # refused: fine
     screen = P.render(p)
     assert hidden not in screen                           # shown escaped or replaced, never invisibly
+
+
+# TOOLPACKS-7 ------------------------------------------------------------------------------------------
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS path aliases only")
+@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-7: readable_path_problem accepts /.vol, /.nofollow "
+                                       "and /.resolve, macOS path aliases under which any folder can be named, "
+                                       "the home directory and HERA_HOME included")
+@pytest.mark.parametrize("alias", ["/.vol", "/.nofollow", "/.resolve"])
+def test_macos_path_alias_roots_are_refused_as_readable_paths(hera_home, tmp_path, alias):
+    if not os.path.exists(alias):
+        pytest.skip(f"no {alias} on this macOS")
+    # /.vol/<device>/<inode>, /.nofollow/<path> and /.resolve/<flags>/<path> name the same folders as the usual
+    # paths. Checked by hand: Seatbelt resolves them before it applies a rule, so today the sandbox still denies
+    # the reads (defence in depth only, like TOOLPACKS-3).
+    assert R.readable_path_problem(alias, home=hera_home) is not None
+    assert cli.main(["init"]) == 0
+    f = tmp_path / "alias.toml"
+    f.write_bytes(_cmd_pack(readable_paths=(alias,)))
+    assert cli.main(["tool", "import", str(f)]) == 2

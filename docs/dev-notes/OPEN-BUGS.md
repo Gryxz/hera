@@ -81,6 +81,12 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Review follow-ups, Dec 8 2026 (WORK-QUEUE section E)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| TOOLPACKS-7 | low | `src/hera/toolpacks/runtime.py` `readable_path_problem` (macOS) | Follow-up to TOOLPACKS-3. On macOS `/.vol`, `/.nofollow` and `/.resolve` are path aliases: `/.vol/<device>/<inode>`, `/.nofollow/<path>` and `/.resolve/<flags>/<path>` name the same folders as the usual paths, the home directory and HERA_HOME included. The three roots pass every rule: they exist, are not symlinks, F_GETPATH spells them the same way, and no spelling of the home directory or HERA_HOME is under them. So a pack with `readable_paths = ["/.vol"]` is imported (`hera tool import` exits 0) and offered. Deeper spellings of the home directory or HERA_HOME are refused today only because F_GETPATH gives the usual path (the letter-case rule, macOS 26.6.2). Checked by hand: Seatbelt resolves the aliases before it applies a rule, so the sandbox still denies the reads (defence in depth only). Test: `tests/test_open_toolpacks.py::test_macos_path_alias_roots_are_refused_as_readable_paths` (3 cases). | Config file: the pack TOML `command.readable_paths`, imported and approved through the CLI, then checked at offer and call time |
+
 ## Fixed
 
 | ID | Commit | Summary |
