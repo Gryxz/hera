@@ -6,10 +6,13 @@ file in one transaction that also holds the store's objects lock (see ``apply``)
 
 Roots, never removed: pinned artifacts; artifacts named by any ``index.REFERENCING_TABLES`` column; any
 object or ``*.tmp`` / ``*.part`` file whose mtime is younger than the grace period; and every member
-of a root tree, recursively through members that are themselves manifests.
+of a root tree, recursively through members that are themselves manifests. A command output record
+(docs/INFERENCE.md section 5: the accepted job result that ``job_results.output_manifest_hash`` names)
+counts as a manifest whose members are its stdout, stderr and tree.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -24,6 +27,11 @@ from .store import LocalArtifactStore, objects_lock
 GRACE_SECONDS = 24 * 3600
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX62 = re.compile(r"[0-9a-f]{62}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+# The command output record as hera.dhca.dispatch.parse_record reads it (canonical JSON, so it starts
+# with the "exit" key). Kept here so that gc does not import the dispatcher.
+_RECORD_KEYS = frozenset({"exit", "stderr", "stdout", "timed_out", "tree", "truncated"})
+_RECORD_CAP_BYTES = 64 * 1024
 
 
 class GcError(RuntimeError):
@@ -63,8 +71,22 @@ def _referenced(conn: sqlite3.Connection) -> set[str]:
     return out
 
 
+def _record_outputs(data: bytes) -> list[str]:
+    """The stdout, stderr and tree identifiers if ``data`` is a command output record, else []."""
+    if len(data) > _RECORD_CAP_BYTES or not data.startswith(b'{"exit":'):
+        return []
+    try:
+        obj = json.loads(data)
+    except (ValueError, RecursionError):
+        return []
+    if type(obj) is not dict or set(obj) != _RECORD_KEYS:
+        return []
+    return [h for h in (obj["stdout"], obj["stderr"], obj["tree"]) if type(h) is str and _HEX64.fullmatch(h)]
+
+
 def _members(store: LocalArtifactStore, h: str) -> list[str]:
-    """Member identifiers if ``h`` is a stored tree manifest, else []. Reads the object without re-hashing."""
+    """Member identifiers if ``h`` is a stored tree manifest, the stdout, stderr and tree if it is a
+    command output record, else []. Reads the object without re-hashing."""
     try:
         path = store.object_path(h)
         st = os.lstat(path)
@@ -80,7 +102,7 @@ def _members(store: LocalArtifactStore, h: str) -> list[str]:
     except (OSError, ValueError):
         return []
     if b"hera-tree/" not in data:
-        return []
+        return _record_outputs(data)
     try:
         return [e["sha256"] for e in manifest.parse_manifest(data)]
     except manifest.TreeError:

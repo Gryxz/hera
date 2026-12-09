@@ -1,19 +1,25 @@
-"""Open bugs in artifact gc found by the second hunt (OPEN-BUGS.md, "Second hunt, Dec 9 2026: artifact gc").
-Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes are invented."""
+"""Artifact gc bugs found by the second hunt (OPEN-BUGS.md, GC-<n>). A bug's test is marked xfail(strict=True)
+while the bug is open and runs unmarked once it is fixed. Hashes, ids and bytes are invented."""
 from __future__ import annotations
 
+import json
+import os
 import time
 
 import pytest
 
 from hera.artifacts import gc, index, manifest
+from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import coordinator
+from hera.dhca import dispatch
+from hera.dhca import scheduler as S
 from hera.dhca.dispatch import parse_record
 from test_dacp_job_create import JOB_ID
 from test_dacp_round_commit import start
 from test_dacp_round_dispatch import certs, world  # noqa: F401
-from test_dacp_run import run
+from test_dacp_run import run, train_offers
 from test_dhca_dispatch import Crash, FakeClock, one, results  # noqa: F401
+from test_dhca_scheduler import JOB, to_collecting
 
 
 def _collect_later(conn, store) -> set[str]:
@@ -22,11 +28,25 @@ def _collect_later(conn, store) -> set[str]:
     return {c.ident for c in removed}
 
 
-# -- GC-1: the delivered output trees of an unfinished DACP round --------------------------------------------
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="OPEN BUG GC-1: gc roots an accepted lease's output record (job_results) but not the "
-                          "output tree it names, so an offline gc between a crash and the resume deletes the "
-                          "delivered trees and the resumed round rejects both honest deliveries ('receipt')")
+def _old(conn, store, *hashes):
+    """Index invented worker outputs and age their files past the grace period."""
+    t = time.time() - 3 * gc.GRACE_SECONDS
+    for h in hashes:
+        if index.get(conn, h) is None:
+            index.record(conn, store, h, kind="worker-output", label="public", origin="worker:pc-1")
+        os.utime(store.object_path(h), (t, t), follow_symlinks=False)
+
+
+def _json(store, **fields) -> str:
+    return store.put(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
+@pytest.fixture
+def store(tmp_path):
+    return LocalArtifactStore(tmp_path / "artifacts")
+
+
+# -- GC-1 (fixed): the delivered output trees of an unfinished DACP round ------------------------------------
 def test_an_offline_gc_keeps_the_delivered_outputs_of_an_unfinished_round(world, hera_home, monkeypatch):
     start(world, monkeypatch, rounds_max=2, spot_num=0)
 
@@ -57,10 +77,7 @@ def test_an_offline_gc_keeps_the_delivered_outputs_of_an_unfinished_round(world,
                               (JOB_ID,)).fetchone()[0] == "COMMITTED"
 
 
-# -- GC-2: everything an accepted job's output record names --------------------------------------------------
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="OPEN BUG GC-2: gc keeps an accepted job's output record (job_results) but deletes the "
-                          "stdout, stderr and output tree it names, and the tree's files")
+# -- GC-2 (fixed): everything an accepted job's output record names ------------------------------------------
 def test_gc_keeps_everything_an_accepted_job_record_names(one):
     c, _svc, _bridge, _router = one
     job = c.job()
@@ -76,3 +93,75 @@ def test_gc_keeps_everything_an_accepted_job_record_names(one):
     assert not named & removed, "gc removed objects that an accepted job's output record names"
     assert all(c.store.has(h) and index.get(c.conn, h) is not None for h in named)
     assert manifest.verify_tree(c.store, record["tree"]) is True
+
+
+def test_an_offline_gc_keeps_the_output_tree_of_an_accepted_lease_whose_slot_is_not_delivered(
+        world, hera_home, monkeypatch):
+    start(world, monkeypatch, rounds_max=2, spot_num=0)
+
+    def crash(driver, outcome, expected_size):     # stops after the lease is ACCEPTED, before the slot is DELIVERED
+        raise Crash()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coordinator.RoundDriver, "_delivered", crash)
+        with pytest.raises(Crash):
+            run(world, max_rounds=1)
+    accepted = world.conn.execute(
+        "SELECT s.slot FROM dacp_slots s JOIN job_leases l ON l.job_id=s.lease_job_id "
+        "WHERE s.job_id=? AND s.state='LEASED' AND l.state='ACCEPTED'", (JOB_ID,)).fetchall()
+    assert len(accepted) == 1
+    offers = train_offers(world)
+
+    _collect_later(world.conn, world.objects)
+    assert run(world, max_rounds=1) == "running"
+    assert train_offers(world) == offers        # the accepted result is read back, never dispatched again
+    slots = world.conn.execute(
+        "SELECT slot, state, reason FROM dacp_slots WHERE job_id=? AND round=1 AND state<>'OPEN' "
+        "ORDER BY slot", (JOB_ID,)).fetchall()
+    assert [tuple(row) for row in slots] == [(0, "ACCEPTED", ""), (1, "ACCEPTED", "")]
+    assert world.conn.execute("SELECT state FROM dacp_rounds WHERE job_id=? AND round=1",
+                              (JOB_ID,)).fetchone()[0] == "COMMITTED"
+
+
+def test_a_result_accepted_after_the_plan_keeps_what_its_record_names(conn, store, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.txt").write_bytes(b"invented result\n")
+    tree = store.put_tree(out)
+    (member,) = [e["sha256"] for e in manifest.load_tree(store, tree)]
+    stdout, stderr = store.put(b"invented stdout\n"), store.put(b"")
+    record = _json(store, exit=0, stderr=stderr, stdout=stdout, timed_out=False, tree=tree, truncated=False)
+    assert parse_record(store.get(record))["tree"] == tree
+    named = {record, stdout, stderr, tree, member}
+    _old(conn, store, *named)
+    plan = gc.plan(conn, store)
+    assert named <= {c.ident for c in plan.candidates}             # nothing roots them yet
+    to_collecting(conn)                                            # the job's result is accepted now
+    assert S.accept_result(conn, job_id=JOB, epoch=1, output_manifest_hash=record, at=5.0) is True
+    removed, _skipped = gc.apply(conn, plan)
+    assert not named & {c.ident for c in removed}
+    assert all(store.has(h) and index.get(conn, h) is not None for h in named)
+
+
+def test_a_record_without_a_tree_keeps_its_stdout_and_stderr(conn, store):
+    stdout, stderr = store.put(b"invented partial stdout\n"), store.put(b"invented stderr\n")
+    record = _json(store, exit=None, stderr=stderr, stdout=stdout, timed_out=True, tree=None, truncated=True)
+    assert parse_record(store.get(record))["tree"] is None
+    _old(conn, store, record, stdout, stderr)
+    index.pin(conn, record, "keep", actor="human:test")
+    assert not {record, stdout, stderr} & {c.ident for c in gc.plan(conn, store).candidates}
+
+
+def test_json_that_is_not_an_output_record_names_nothing(conn, store):
+    stdout, stderr = store.put(b"invented stdout\n"), store.put(b"invented stderr\n")
+    other = _json(store, exit=0, note="invented", stderr=stderr, stdout=stdout, timed_out=False, tree=None,
+                  truncated=False)
+    _old(conn, store, other, stdout, stderr)
+    index.pin(conn, other, "keep", actor="human:test")
+    candidates = {c.ident for c in gc.plan(conn, store).candidates}
+    assert other not in candidates and {stdout, stderr} <= candidates
+
+
+def test_gc_reads_the_record_the_dispatcher_writes():
+    assert gc._RECORD_KEYS == dispatch.RECORD_KEYS
+    assert gc._RECORD_CAP_BYTES == dispatch.RECORD_CAP_BYTES
