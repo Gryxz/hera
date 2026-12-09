@@ -55,6 +55,12 @@ Phase: B (DACP and convergence)
      This closes the record-tree case for new results only.
 
   See OPEN-BUGS.md GC-5 and `tests/test_open_gc.py`.
+- GC-2 | gc now keeps what an accepted command output record names (62d9544, refined by GC-4): the record's tree, read
+  like any other root tree, and its stdout and stderr, kept as byte streams and never read (the module docstring of
+  `src/hera/artifacts/gc.py`). The roots in docs/ARTIFACTS.md section 8, the owner-approved W1 spec, do not list this
+  yet, and `job_results.output_manifest_hash` holds the record (docs/INFERENCE.md section 5), not a tree manifest as
+  its name suggests. Confirm the rule and add it to section 8's roots, or say how a job result's outputs should stay
+  rooted instead.
 
 ## Log
 
