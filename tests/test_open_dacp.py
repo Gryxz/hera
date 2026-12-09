@@ -1,5 +1,6 @@
 """Open bugs found in src/hera/dacp/ and the DHCA worker path it uses (OPEN-BUGS.md, "Found while designing
-DACP"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes are invented."""
+DACP" and "Workflow hunt 2"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes
+are invented."""
 from __future__ import annotations
 
 import hashlib
@@ -8,15 +9,19 @@ import pytest
 
 from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, labels, rounds, tensorfile
+from hera.dacp import aggregate, checkpoints, labels, localrun, mirror, records, rounds, tensorfile
+from hera.dacp import store as dstore
 from hera.dacp.coordinator import RoundDriver
 from hera.dhca import protocol as P
 from hera.dhca import transfer
 from hera.privacy import gate
 from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
+from test_dacp_job_create import JOB_ID
+from test_dacp_mirror import mirror_world  # noqa: F401
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
+from test_dacp_takeover import commit_through, importing, local_inputs, pair  # noqa: F401
 from test_dhca_dispatch import NOW
 from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
 
@@ -129,3 +134,74 @@ def test_a_released_job_leaves_nothing_in_the_worker_store(tmp_path):
     released, _ = call(svc, P.ReleaseRequest(job_id=JOB_A, epoch=1, lease_nonce=NONCE, reason="accepted"))
     assert released.released and svc.wait_idle(30)
     assert _stored(svc.store) <= before           # a released job leaves nothing behind
+
+
+# ---------------------------------------------------------------- DACP-9
+
+class _StopBeforeCommit(Exception):
+    pass
+
+
+def _reads_as_a_card(digest: str):
+    """A scanner that finds in `digest` what the default scanners find in about 1 SHA-256 hex digest in 500: a digit
+    run that the payment-card rule reads as a card number (DR6 measured 40 quoted digests in 20,000)."""
+    needle = digest.encode("ascii")
+
+    def scan(data: bytes) -> list[str]:
+        return ["pii:payment_card"] if needle in data else []
+    return scan
+
+
+def _report_named_by_commit(driver, training, monkeypatch) -> str:
+    """The evaluation report hash that finishing `training` passes to `checkpoints.commit`. The commit is stopped,
+    so the round's transaction rolls back and the round stays SCREENING."""
+    named = []
+
+    def stop(*_args, eval_report_hash, **_kwargs):
+        named.append(eval_report_hash)
+        raise _StopBeforeCommit
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoints, "commit", stop)
+        with pytest.raises(_StopBeforeCommit):
+            driver.finish_round(training, LOCAL)
+    [report] = named
+    return report
+
+
+@pytest.mark.xfail(strict=True, raises=records.RecordError,
+                   reason="OPEN BUG DACP-9: the eval report has no salt, so when its SHA-256 hex holds a digit run "
+                   "the scanners block, the checkpoint record that names it has no clean salt and the round can "
+                   "never commit; the evaluation is deterministic, so every resume fails the same way")
+def test_round_commits_when_its_eval_report_hash_reads_as_a_card_number(world, monkeypatch):
+    driver = world.driver()
+    training = driver.run_training(1)
+    report = _report_named_by_commit(driver, training, monkeypatch)
+    before, _ = head(world)
+    assert dstore.load_round(world.conn, JOB_ID, 0, 1).state is rounds.RoundState.SCREENING
+
+    monkeypatch.setattr(world.gateway, "scanners", (*world.gateway.scanners, _reads_as_a_card(report)))
+    final = driver.finish_round(dstore.load_round(world.conn, JOB_ID, 0, 1), LOCAL)
+    assert final.state is rounds.RoundState.COMMITTED
+    after, checkpoint = head(world)
+    assert after != before and checkpoint.round == 1 and checkpoint.predecessor == before
+
+
+@pytest.mark.xfail(strict=True, raises=mirror.ImportRefused,
+                   reason="OPEN BUG DACP-9: the importer's own eval report has no salt, so when its SHA-256 hex holds "
+                   "a digit run the scanners block, the handover record that names it has no clean salt and the "
+                   "takeover is refused, the same way on every attempt")
+def test_takeover_is_adopted_when_the_importers_eval_report_hash_reads_as_a_card_number(pair, monkeypatch):
+    a, remote, b = pair
+    driver = commit_through(a, 1)
+    announced = mirror.find_heads(remote)[0]
+    local_inputs(a, b, driver.manifest)
+    # The import below evaluates the genesis state and the announced state; this is the report it gets.
+    state = checkpoints.load(a.objects, announced.checkpoint).state
+    measured = localrun.measure_unindexed(a.objects, b.gateway, announced.job, driver.manifest,
+                                          (driver.manifest.genesis_state, state), mirror._EVAL_SETS, LOCAL,
+                                          work_root=a.tmp)
+    report = records.record_hash(measured.report)
+
+    monkeypatch.setattr(b.gateway, "scanners", (*b.gateway.scanners, _reads_as_a_card(report)))
+    handover, _ = importing(b, remote, announced)
+    assert handover.adopted_checkpoint == announced.checkpoint and handover.verified_rounds == 1

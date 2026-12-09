@@ -81,6 +81,15 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Workflow hunt 2, Dec 8 2026: DACP rounds that can never commit
+
+Findings 1, 2 and 6 of the second workflow hunt. In each one a round stays SCREENING after its training was paid
+for, and every resume fails the same way. The tests are in `tests/test_open_dacp.py`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DACP-9 | medium | `dacp/localrun.py:136-146` `evaluate` stores the report with `labels.record_public`; `dacp/records.py:337-351` `EvalReport` has no `salt`; `dacp/checkpoints.py:127-136` `commit`; `dacp/mirror.py:297-304` `_publish`; `dacp/records.py:118-131` `encode_clean` | The eval report is the only DACP record the coordinator stores without a salt. A checkpoint record names its round's eval2 report hash, and a handover names the importer's own report hash. When that SHA-256 hex holds a digit run that the card or tracking rule blocks (about 1 hash in 500; DR6 measured 40 in 20,000), `records.encode_clean` finds no clean salt, because a salt cannot change a hash embedded in the record. `finish_round` raises `RecordError('no clean salt')`, its transaction rolls back, and the round stays SCREENING. The local evaluation is deterministic, so every resume makes the same report and fails again; a 30-round job hits this about 6% of the time. `hera dacp import` is refused the same way (`ImportRefused`). The fix waits for the owner: either `dacp/eval-report` gets a salt (a record format change, design 4.2 and DR6), or the coordinator reruns the evaluation under the next `EvalRequest` salt until the report hash passes (no format change, but `mirror._measure` accepts only the first clean request salt). Tests: `test_round_commits_when_its_eval_report_hash_reads_as_a_card_number`, `test_takeover_is_adopted_when_the_importers_eval_report_hash_reads_as_a_card_number`. | every `hera dacp run` commit, and `hera dacp import` |
+
 ## Fixed
 
 | ID | Commit | Summary |
