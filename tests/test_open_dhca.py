@@ -1,16 +1,22 @@
 """Open bugs found in src/hera/dhca/ (pairing, dispatch, protocol, leases, scheduler, policies,
-reliability). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes
-are invented."""
+reliability, transfer). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and
+bytes are invented."""
 from __future__ import annotations
 
 import hashlib
 
 import pytest
 
+from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
 from hera.dhca import dispatch as D
 from hera.dhca import protocol as P
+from hera.dhca import transfer as T
 from hera.dhca.leases import Ev, Event, Lease, LeaseConfig, State, coordinator_step
+
+from test_dhca_dispatch import FakeClock, one  # noqa: F401  (an in-process worker, pc-1)
+from test_dhca_transfer import NOW, env, no_bytes_left  # noqa: F401  (a coordinator and worker "w")
+from test_gateway_worker import certs  # noqa: F401
 
 JOB = "11111111-2222-4333-8444-555555555555"
 NONCE = "ab" * 32
@@ -149,3 +155,61 @@ def test_orphaned_lease_does_not_block_worker_forever(conn):
     run.labels = ("public",)
     d._snapshot(run)
     assert run.order == ("pc-1",), run.blocked_reason
+
+
+# ---------------------------------------------------------------- DHCA-4
+
+EMPTY = hashlib.sha256(b"").hexdigest()
+
+
+def test_a_job_whose_input_tree_holds_an_empty_file_runs_on_the_worker(one):
+    c, _svc, bridge, _ = one
+    # An empty __init__.py, as in most Python packages. The job's uploads are every tree member and then
+    # the tree, as run_visible_checks (`hera verify --worker`) builds them, so sha256(b"") is one of them.
+    job = c.job(argv=["{python}", "-c", "import os; print(os.path.getsize('__init__.py'))"],
+                files={"a.txt": "invented input\n", "__init__.py": ""})
+    assert EMPTY in job.uploads
+    out = c.dispatcher(FakeClock()).run_job(job)
+    assert (out.state, out.worker_id) == ("ACCEPTED", "pc-1"), (out.state, out.reason,
+                                                               [m.KIND for m in bridge.requests])
+    assert c.store.get(out.record["stdout"]) == b"0\n"            # the job saw the empty file, empty
+
+
+def test_an_empty_artifact_goes_by_blob_has_alone_and_the_worker_stores_it(env):
+    h = env.artifact(b"")
+    assert h == EMPTY and not env.svc.store.has(h)
+    assert env.upload(h) == T.UploadResult(h, 0, True, 0, 0)
+    assert env.bridge.kinds() == ["blob/has"] and env.svc.store.get(h) == b""     # no blob/put, ever
+    assert [d[:2] for d in env.decisions()] == [("sent", "dhca:blob/has")]
+    assert env.upload(h) == T.UploadResult(h, 0, True, 0, 0)
+    assert env.bridge.kinds() == ["blob/has", "blob/has"]
+
+
+def test_an_empty_artifact_passes_every_upload_check_before_blob_has(env):
+    h = env.artifact(b"", scan=False)
+    with pytest.raises(T.TransferRefused, match="not scanned"):
+        env.upload(h, allowed={h})
+    T.scan_artifact(env.conn, env.store, h, scanners=env.gw.scanners, blocking=env.gw.blocking, clock=lambda: NOW)
+    with pytest.raises(T.TransferRefused, match="not allowed"):
+        env.upload(h, allowed=frozenset())
+    index.record(env.conn, env.store, h, kind="dataset", label="proprietary", origin="local:cli")
+    assert h not in env.allowed()                                   # no grant names it for this worker
+    with pytest.raises(T.TransferRefused, match="destination not permitted"):
+        env.upload(h, allowed={h})
+    index.record(env.conn, env.store, h, kind="dataset", label="sensitive", origin="local:cli")
+    with pytest.raises(T.TransferRefused, match="sensitive"):
+        env.upload(h, allowed={h})
+    no_bytes_left(env)
+    assert not env.svc.store.has(h)
+
+
+def test_a_worker_that_cannot_store_the_empty_object_is_told_so_and_sent_nothing(env, monkeypatch):
+    h = env.artifact(b"")
+
+    def full(data):
+        raise OSError(28, "invented: no space left on the worker")
+    monkeypatch.setattr(env.svc.store, "put", full)
+    with pytest.raises(T.TransferError, match="does not hold the empty object") as e:
+        env.upload(h)
+    assert e.type is T.TransferError                               # neither a privacy refusal nor corrupt bytes
+    assert env.bridge.kinds() == ["blob/has"] and not env.svc.store.has(h)

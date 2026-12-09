@@ -29,7 +29,9 @@ artifact and listed first in the result descriptor, followed by stdout and stder
 
 Blobs (section 5): `blob/has`, `blob/put` (append to `tmp/<hash>.part` only at the committed size,
 whole slices, fsynced; the object is adopted, size and hash checked, when the bytes hash to the
-name) and `blob/get` (at most one slice). A `.part` is truncated to whole slices at start.
+name) and `blob/get` (at most one slice). A `.part` is truncated to whole slices at start. The empty
+object is never uploaded (a `blob/put` carries at least 1 byte): `blob/has` for it stores it here and
+answers present (DHCA-4).
 
 Pairing (unit R9.3, `dhca/pairing.py`): with `pairing_file` set, `hera worker pair` arms this same
 listener for at most 10 minutes. While armed, new connections use `pairing_tls_context` (no client
@@ -89,6 +91,7 @@ MAX_REQUEST_BYTES = P.REPLY_CAP_BYTES + 1 + P.SLICE_BYTES
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _HEX64 = frozenset("0123456789abcdef")
+_EMPTY = hashlib.sha256(b"").hexdigest()   # the empty object: its name gives its bytes, so it is never uploaded
 
 # runtime reasons -> PollReply reasons
 _POLL_REASON = {"timeout": "timeout", "sandbox_error": "sandbox_error", "internal": "internal",
@@ -706,10 +709,21 @@ class WorkerService:
         except (ArtifactCorrupt, ArtifactNotFound, ValueError, OSError):
             self._drop_part(h)
 
+    def _make_empty(self) -> None:
+        """Store the empty object. No `blob/put` can carry it, so the coordinator only asks `blob/has`
+        for it (its own `download` makes it the same way). If the store cannot write it, `blob/has`
+        answers absent and the coordinator does not offer the job to this worker."""
+        try:
+            self.store.put(b"")
+        except OSError:
+            pass
+
     def _on_blob_has(self, msg: P.BlobHasRequest, _data: bytes):
         h = msg.hash
         if not self.store.has(h):
             self._adopt_leftover(h)
+        if h == _EMPTY and not self.store.has(h):
+            self._make_empty()
         if self.store.has(h):
             return P.BlobHasReply(hash=h, present=True, size=self._size(h), committed=0), b""
         try:

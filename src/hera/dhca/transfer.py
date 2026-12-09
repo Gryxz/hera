@@ -10,7 +10,9 @@ transmission log see every request. Nothing here opens a connection.
   pulls `blob/get` slices into the coordinator's own `tmp/<hash>.part`, appending only at its
   current size, and ends with `adopt_part(expected, size)`: size, then SHA-256, else the `.part`
   is deleted and `TransferCorrupt` raised. A transport error raises `TransferInterrupted`; calling
-  again resumes.
+  again resumes. An empty artifact has no slice: after the checks below, `upload` sends only
+  `blob/has`, which a worker answers present after storing the empty object itself, and `download`
+  stores it here without a request (DHCA-4).
 - **Before any byte** (`upload`, in this order, nothing sent and nothing logged on refusal): the
   artifact is indexed and labelled (`artifact:<hash>` row with a class), its `scanned_at` is set,
   it is not sensitive, its hash is in `allowed_hashes`, no label in its lineage is a hidden check
@@ -506,8 +508,6 @@ def _preflight(gateway: Gateway, artifacts, h: str, destination: str, allowed: S
     if result.never_leaving:
         _relabel(conn, artifacts, h, never_leaving=result.never_leaving)
         raise TransferRefused(NEVER_LEAVES)
-    if result.size == 0:
-        raise TransferRefused("an empty artifact is not transferred")
     now = gateway.clock()
     grants = gateway.grants.all()
     names = set(gateway.destinations)
@@ -533,6 +533,8 @@ def upload(gateway: Gateway, artifacts, content_hash_: str, *, destination: str,
         if first.size != size:
             raise TransferCorrupt("the worker holds an object of another size under this hash")
         return UploadResult(h, size, True, 0, 0)
+    if not size:                        # nothing to slice: a worker stores the empty object when asked
+        raise TransferError("the worker does not hold the empty object")
     offset = first.committed
     if not _resumable(offset, size):
         raise TransferError(BAD_RESUME)
