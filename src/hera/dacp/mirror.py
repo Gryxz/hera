@@ -247,12 +247,16 @@ def import_chain(conn, store, gateway, mirror_store: LocalArtifactStore, head: r
             measurements = {}
 
             def local_gate(state_hash: str) -> verify.Verdict:
+                state, _ = tensorfile.decode(store.get(state_hash))
+                b_norm_e6 = aggregate.to_e6(aggregate.norm(state))
+                if b_norm_e6 > manifest.drift_cap_e6:
+                    # round_gate refuses this state on drift whatever it scores, and a hostile tail can make it
+                    # impossible to score: it fails unevaluated, and step 5 tries its predecessor (DACP-7).
+                    return verify.Verdict(False, "drift")
                 measured = _measure(evaluate, gateway, head.job, manifest, state_hash, sets)
                 measurements[state_hash] = measured
                 genesis, candidate = measured.report.scores
-                state, _ = tensorfile.decode(store.get(state_hash))
-                return gate.round_gate(candidate, genesis, genesis.regress_loss_e6,
-                                       aggregate.to_e6(aggregate.norm(state)), manifest)
+                return gate.round_gate(candidate, genesis, genesis.regress_loss_e6, b_norm_e6, manifest)
 
             adopted_hash, matched = checkpoints.verify_chain(store, head.checkpoint, manifest, evaluate=local_gate)
             if adopted_hash is None:

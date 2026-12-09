@@ -306,8 +306,6 @@ def _hostile_round(a, driver, predecessor: str):
     return poison_checkpoint(a, driver, predecessor, huge), huge
 
 
-@pytest.mark.xfail(strict=True, raises=OverflowError, reason="OPEN BUG DACP-7: recompute raises OverflowError instead "
-                   "of returning False when a mirrored bundle drives the float32 arithmetic past its maximum")
 def test_recompute_is_false_when_the_float32_arithmetic_overflows(tmp_path):
     store = LocalArtifactStore(tmp_path / "objects")
     manifest = records.example_job()                       # nesterov: outer_lr 0.7, mu 0.9
@@ -324,9 +322,6 @@ def test_recompute_is_false_when_the_float32_arithmetic_overflows(tmp_path):
     assert checkpoints.recompute(store, manifest, prev, cur) is False
 
 
-@pytest.mark.xfail(strict=True, raises=mirror.ImportRefused, reason="OPEN BUG DACP-7: a consistent mirrored state far "
-                   "above the drift cap fails local evaluation, which refuses the whole import instead of trying the "
-                   "checkpoint before it")
 def test_import_walks_back_from_a_consistent_state_it_cannot_evaluate(pair):
     a, remote, b = pair
     driver = commit_through(a, 2)                          # rounds 1 and 2: honest, replicated
@@ -341,8 +336,6 @@ def test_import_walks_back_from_a_consistent_state_it_cannot_evaluate(pair):
     assert (handover.adopted_checkpoint, handover.verified_rounds) == (honest, 3)
 
 
-@pytest.mark.xfail(strict=True, raises=OverflowError, reason="OPEN BUG DACP-7: a mirrored round whose recompute "
-                   "overflows float32 makes the import raise a raw OverflowError instead of ending the trusted prefix")
 def test_import_ends_the_trusted_prefix_at_a_round_whose_recompute_overflows(pair):
     a, remote, b = pair
     driver = commit_through(a, 2)
@@ -366,3 +359,32 @@ def test_import_ends_the_trusted_prefix_at_a_round_whose_recompute_overflows(pai
     # Round 4 fails its recompute and ends the trusted prefix; round 3 does not pass, round 2 does.
     handover, _ = importing(b, remote, announced)
     assert (handover.adopted_checkpoint, handover.verified_rounds) == (honest, 3)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_recompute_is_false_for_a_bundle_that_is_not_finite(tmp_path, value):
+    store = LocalArtifactStore(tmp_path / "objects")
+    layout = (("l0.q_proj.b", (4, 2)),)
+    zero = store.put(tensorfile.encode(tensorfile.zeros_like(layout)))
+    bundle = store.put(tensorfile.encode(checkpoints.bundle_encode(
+        {0: _huge_like(tensorfile.zeros_like(layout), value)})))
+    common = dict(job="a" * 64, state=zero, momentum=zero, lineage=0, steps_total=0, wire_bytes_total=0,
+                  probe_loss_e6=0, momentum_reset=False, rejected_slots=(), coordinator_id="coord-a", salt=0)
+    prev = records.CheckpointManifest(**common, round=0, accepted_slots=())
+    cur = records.CheckpointManifest(**common, round=1, accepted_slots=(0,), predecessor="b" * 64, bundle=bundle,
+                                     eval_report="c" * 64)
+    assert checkpoints.recompute(store, records.example_job(), prev, cur) is False
+
+
+def test_a_mirrored_state_above_the_drift_cap_never_reaches_the_evaluator(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 2)
+    honest = mirror.find_heads(remote)[0].checkpoint
+    hostile, _ = _hostile_round(a, driver, honest)
+    assert mirror.replicate(a.conn, a.objects, a.gateway, JOB_ID, hostile, at=NOW) == {MIRROR_ID: "ok"}
+    local_inputs(a, b, driver.manifest)
+    handover, evaluated = importing(b, remote, mirror.find_heads(remote)[0])
+    # Every round recomputes, but round 3 fails on drift before any evaluation: the evaluator is asked about round 2
+    # only, which passes.
+    assert evaluated == [checkpoints.load(b.objects, honest).state]
+    assert (handover.adopted_checkpoint, handover.verified_rounds, handover.recomputed_ok) == (honest, 3, True)

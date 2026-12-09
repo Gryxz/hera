@@ -201,7 +201,8 @@ def recompute(store, manifest, prev: records.CheckpointManifest, cur: records.Ch
         new_theta, new_velocity, _info = aggregate.aggregate_round(theta, velocity, deltas, manifest)
         ok_state = hashlib.sha256(tensorfile.encode(new_theta, salt=_salt(store, cur.state))).hexdigest()
         ok_momentum = hashlib.sha256(tensorfile.encode(new_velocity, salt=_salt(store, cur.momentum))).hexdigest()
-    except (ChainError, ValueError, ArtifactNotFound, ArtifactCorrupt, OSError):
+    except (ChainError, ValueError, OverflowError, ArtifactNotFound, ArtifactCorrupt, OSError):
+        # OverflowError: a stored bundle can drive the float32 arithmetic past its maximum (DACP-7).
         return False
     return ok_state == cur.state and ok_momentum == cur.momentum
 
