@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Review follow-ups, Dec 8 2026 (WORK-QUEUE section E)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| NATIVE-5 | low | `privacy/native.py` `Client._request` (the wait for the lock, then `_once`) | `Client._request` waits for the client lock for up to `timeout` (for an `exchange`, the destination's deadline plus `REPLY_GRACE_S`) and then gives `_once` the whole `timeout` again, so a model send that waited for another call can take up to twice its budget; the `exchange` frame still gives the child the whole deadline, although part of it went on the wait. A `resolve` can likewise take up to twice `RESOLVE_TIMEOUT_S`. Measured with a model deadline of 2 s, a grace of 0.5 s, another call holding the client for 1.5 s and a child that never answers: the send ended after about 4 s, not 2.5 s. The NATIVE-2 row under "Fixed" says a send "can no longer be held past its deadline", which overstates the R16 fix. Review follow-up of 2026-12-08 (WORK-QUEUE E2). Test: `tests/test_native_bugs.py::test_the_wait_for_a_busy_client_comes_out_of_the_send_deadline`. | Any model send while another call holds the client (`HERA_GATEWAY=auto` with the binary installed, or `rust`); a tool or worker call holds it from `connect` to `close` |
+
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,
