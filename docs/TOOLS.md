@@ -221,7 +221,10 @@ response, raw, URL-encoded or JSON-escaped, is replaced by `[removed]` before th
   options to a tool the model could already run with `run_command`).
 - `readable_paths`: absolute, normalised, existing, no symlink (`realpath` equals the path, in the disk's own letter case (macOS)), not `/`, not
   the home directory or an ancestor, neither inside nor containing `HERA_HOME` (hidden checks are there;
-  rule 6); checked at import and before every call; passed as the sandbox's `read_only`.
+  rule 6). On macOS also not `/System`, `/System/Volumes` or `/System/Volumes/Data` (the data volume holds the
+  home directory and `HERA_HOME` under other names; a path inside it is checked again under its usual name),
+  and not `/.vol`, `/.nofollow` or `/.resolve` or anything under them (path aliases that can name any folder).
+  Checked at import and before every call; passed as the sandbox's `read_only`.
 - Output is labelled like `run_command` output (the repository's class), except that a pack with
   `readable_paths` gives `sensitive` output (that content has no policy entry) and is offered only to
   local attempts. This is how this spec reads the original "machine-specific, local pack only".

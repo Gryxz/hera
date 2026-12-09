@@ -6,7 +6,8 @@ Mechanisms (``detect_mechanism``):
   denied except cwd, a private temp dir and ``writable``; file contents unreadable under the
   home directory and temp roots except for cwd, ``read_only``, ``writable`` and the Python
   installation; a built-in deny list (``~/.ssh``, ``~/.aws``, ``~/.config``, ``~/.gnupg``,
-  ``~/.netrc``, the HERA policy and check directories, plus ``deny_read``) applied last.
+  ``~/.netrc``, the HERA policy and check directories, plus ``deny_read``) applied last. The
+  unified log (``/private/var/db/diagnostics`` and ``uuidtext``) is never readable.
   mach-lookup is denied except a short list (``_MACH_ALLOW``), so no system service such as
   securityd can read for the child what it may not read itself.
   A process that left the process group (``setsid``) is still found after the run by the
@@ -177,6 +178,10 @@ _MACH_NEVER: tuple[str, ...] = (
     "com.apple.pasteboard.1", "com.apple.tccd", "com.apple.tccd.system", "com.apple.cfprefsd.daemon",
     "com.apple.cfprefsd.agent",
 )
+# The unified log: every app's log messages (diagnostics) and the format strings that decode them
+# (uuidtext). An admin-group user may read both, and no child needs them: a process logs through
+# logd over mach and never reads these files (SANDBOX-5).
+_UNIFIED_LOG: tuple[str, ...] = ("/private/var/db/diagnostics", "/private/var/db/uuidtext")
 
 
 def _mach_rules(extra: Sequence[str] = ()) -> list[str]:
@@ -238,6 +243,8 @@ def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Seq
     if ancestors:
         lines.append("(allow file-read-data " + " ".join(f"(literal {_sb(a)})" for a in ancestors)
                      + ")")
+    # after every read allow, so no read_only or writable path can lift it
+    lines.append("(deny file-read-data " + " ".join(f"(subpath {_sb(p)})" for p in _UNIFIED_LOG) + ")")
     final_deny = _drop_allowed(_default_deny(deny_read), [*read_only, *writable, cwd, tmp])
     if final_deny:
         lines.append("(deny file-read-data " + " ".join(f"(subpath {_sb(p)})" for p in final_deny)

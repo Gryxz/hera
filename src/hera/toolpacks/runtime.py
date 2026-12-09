@@ -129,6 +129,8 @@ def _inside(p: str, root: str) -> bool:
 
 
 _O_EVTONLY = 0x8000                               # macOS: open for its path only, no read access needed
+# macOS path aliases: /.vol/<device>/<inode>, /.nofollow/<path> and /.resolve/<flags>/<path> name any folder
+_MACOS_ALIASES = ("/.vol", "/.nofollow", "/.resolve")
 
 
 def _ondisk(path: str) -> str:
@@ -147,11 +149,14 @@ def _ondisk(path: str) -> str:
 def readable_path_problem(path: str, *, home=None) -> str | None:
     """Why ``path`` may not be read by a command pack, or None. Absolute, normalised, existing, no
     symlink anywhere on it (``realpath`` equals the path), in the disk's own letter case, not ``/``, not the home directory or an
-    ancestor of it, neither inside nor containing ``HERA_HOME`` (where the hidden checks live)."""
+    ancestor of it, neither inside nor containing ``HERA_HOME`` (where the hidden checks live). On macOS also not a path
+    alias (``/.vol``, ``/.nofollow``, ``/.resolve``) or under one, and not the data volume or an ancestor of it."""
     if not isinstance(path, str) or not path or not os.path.isabs(path):
         return "not an absolute path"
     if os.path.normpath(path) != path:
         return "not a normalised path"
+    if sys.platform == "darwin" and any(_inside(path, a) for a in _MACOS_ALIASES):
+        return "uses a macOS path alias (/.vol, /.nofollow or /.resolve)"
     if not os.path.exists(path):
         return "does not exist"
     if os.path.realpath(path) != path:
