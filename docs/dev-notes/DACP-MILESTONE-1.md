@@ -769,6 +769,9 @@ well under a second per round (measured here). Wall-clock share is an acceptance
 - **Roots.** The v15 tables reference artifacts with foreign keys, and T10 adds each column to `REFERENCING_TABLES`
   (`artifacts/index.py:38-50`), so gc keeps them. The canonical head of each job is also pinned
   (`index.pin(conn, hash, "dacp:<job_id>:head", actor="rule:dacp-head")`), and the pin moves at each commit.
+  Job inputs that are not table columns (`eval_sets`, `a_file`) are experiment `input` links (`eval-sets`,
+  `lora-a`), written in the job-creating transaction by both `create_job` and the takeover import; gc keeps them
+  through `experiment_artifacts.hash` (architect answers 2026-12-02, section 15).
 - **Open bugs that must be fixed first.** ARTIFACTS-1 (gc deletes members of a tree that became a root after
   planning) and ARTIFACTS-2 (gc deletes a `.part` that is receiving slices) can corrupt a run if `hera artifact gc
   --apply` runs during training. ARTIFACTS-3 (trees over 64 MiB of manifest) does not apply to DACP's small trees but
@@ -840,7 +843,7 @@ code_commit=...)`; the kind and the `train-shard` role already exist, `store/db.
 | When | Ledger call |
 |---|---|
 | Job start | `append(exp, "started", {"job": manifest_hash})` |
-| Slot accepted or rejected | `records.add_contribution(exp, worker_id=..., role="train-shard", input_hash=<round spec>, output_hash=<delta>, lease_id=<lease job id>, started=..., finished=...)` (data, never evidence) |
+| Slot accepted or rejected | `records.add_contribution(exp, worker_id=..., role="train-shard", input_hash=<round spec>, output_hash=<delta if its index origin is this worker, else this worker's receipt; none when the receipt cannot be bound>, lease_id=<lease job id; none when the accepted lease and result tree cannot be bound>, started=..., finished=...)` (data, never evidence) |
 | Round end | `append(exp, "metric", {"step": round, "name": "probe_loss_e6", "value": ...})`, likewise `accepted`, `rejected`, `wire_bytes`, and `heldout_correct` when measured |
 | Commit | `link(exp, "output", "checkpoint", <checkpoint record hash>)`; `append(exp, "checkpoint", {"round": r, "hash": ...})` |
 | Rollback or abandon | `append(exp, "note", {"round": r, "event": "rolled_back", "reason": ...})` |
@@ -852,6 +855,8 @@ code_commit=...)`; the kind and the `train-shard` role already exist, `store/db.
 - *Manual:* `hera dacp rollback JOB --to-round K --by human:<name>` moves the head pin to the checkpoint of round K
   on the current lineage and records a `note`. Later checkpoints stay in the store (nothing is deleted); the next
   round starts a new lineage (`lineage + 1`) from K, so two checkpoints with the same round never share a lineage.
+  A finished job cannot be rolled back. Continuing from an earlier round of a finished job is an M2 fork and needs
+  its own design. Rolling back a stopped job resumes it (architect answers 2026-12-02, section 11).
 - `experiments.promotion.decide` is the final gate's rule. `rollback_due` is not used in M1 (there is no live use of
   the adapter yet).
 

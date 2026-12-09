@@ -1111,9 +1111,15 @@ Do:
         6.3. ROLLED_BACK: ledger `note`; head, head pin and stored momentum are unchanged.
   2. Reliability: for every slot REJECTED by `screen` or (with `enforce`) by `probe`, call
      `reliability.record_outcome(..., outcome=R.FAULT)` under the job's `task_id` with the slot's lease job id and
-     epoch.
-  3. Ledger: `records.add_contribution(role="train-shard", input_hash=<round spec>, output_hash=<delta>,
-     lease_id=<lease job id>, worker_id=...)` for every DELIVERED slot whatever its verdict.
+     epoch, only when the slot's accepted lease is bound; an unbound delivery is rejected without a FAULT. The FAULT
+     is an audit record. Because the epoch already has an accepted transport result,
+     `reliability.outcomes_from_records` drops it, so DACP content faults do not lower the worker's `c_i`. Known M1
+     limit: nothing reads `estimates` in production. Before a consumer is wired, add a separate post-acceptance
+     correctness record, without loosening the epoch rule. (Architect answers 2026-12-02, sections 8 and 9.)
+  3. Ledger: `records.add_contribution(role="train-shard", input_hash=<round spec>, output_hash=<delta if its index
+     origin is this worker, else this worker's receipt; none when the receipt cannot be bound>, lease_id=<lease job
+     id; none when the accepted lease and result tree cannot be bound>, worker_id=...)` for every DELIVERED slot
+     whatever its verdict.
   4. `steps_total` = previous + sum of `steps_done` of ACCEPTED slots; `wire_bytes_total` = `SELECT
      COALESCE(SUM(bytes),0) FROM transmissions WHERE task_id=? AND decision='sent'` plus the sum of
      `dacp_slots.delta_bytes` and receipt sizes downloaded so far.
@@ -1294,7 +1300,8 @@ Do:
        (a list of `[name, out, in]`), which `hera dacp preflight --emit-layout` writes (T33/T34).
      - `hera dacp preflight --emit-layout OUT.json --config JOB.toml`; `hera dacp preflight --job ID --worker W`; `hera dacp run JOB [--rounds N]`; `hera dacp status [JOB]
        [--json]` (rounds, slots, head, `metrics`); `hera dacp rollback JOB --to-round K --by human:NAME` (design
-       section 6.3: move the head pin, ledger `note`, next lineage); `hera dacp workers JOB --add W | --remove W`;
+       section 6.3: move the head pin, ledger `note`, next lineage; a finished job is refused with exit 3);
+       `hera dacp workers JOB --add W | --remove W`;
        `hera dacp mirrors JOB --add W | --remove W`; `hera dacp import --mirror-store PATH [--job HASH] --by
        human:NAME`; `hera dacp export-adapter JOB --out FILE` (writes the head state's `HDT1` bytes).
   2. Build the gateway and dispatcher the way the `verify --worker` branch of `cli.py` does (reuse its helper that
@@ -1305,6 +1312,8 @@ Tests (CLI through `cli.main([...])` with the worker seams monkeypatched as `tes
   - test_job_create_then_status_json: keys `rounds`, `slots`, `head`, `steps_total`, `wire_bytes_total` present.
   - test_run_two_rounds_then_status_shows_two_committed.
   - test_rollback_moves_the_head_and_starts_a_new_lineage; test_rollback_needs_a_human.
+  - test_rollback_refuses_a_finished_job (in `tests/test_dacp_cli.py`): exit 3; head pin, lineage, experiment
+    events and job status unchanged (architect answers 2026-12-02, section 11).
   - test_export_adapter_bytes_hash_to_the_head_state.
   - test_help_lists_every_subcommand.
 Done when: tests/test_dacp_cli.py, tests/test_cli_getting_started.py pass.

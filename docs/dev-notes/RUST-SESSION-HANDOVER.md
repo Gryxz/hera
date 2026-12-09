@@ -20,7 +20,7 @@ new amendment A1.
 | `audit/R1` | Review fixes for R1. Ported by hand as aa472f3, because a cherry-pick conflicted with R1A. Not merged as a branch. |
 | `audit/R5` | Review fixes for R5. Merged (bf339d9). |
 | `fix/SANDBOX-3` | Merged (6ced418). |
-| `audit/C` | **Not merged.** It reverts C1's dict dispatch in `cli.py` and corrects this file (see "Owner decisions"). Whether to revert is Connor's call. |
+| `audit/C` | **Not merged.** It reverts C1's dict dispatch in `cli.py` and corrects this file (see "Owner decisions"). D-DISPATCH keeps the dict dispatch, so the revert stays unmerged; only its handover corrections may be taken. |
 | `ticket/P1` | D-CLI stream, not part of this session. Not merged. |
 | `worktree-wf_*` | Leftover workflow worktree branches. Safe to delete once their worktrees are removed. |
 
@@ -91,11 +91,12 @@ This session, per ticket:
    `~/.hera`. Then check that both binaries land in `src/hera/_native/` and that `hera doctor` says `transport: rust`.
 6. **macOS and Windows.** Nothing was built or run there. Real public CA trust through `rustls-native-certs` is also
    unverified (every TLS test uses the invented CA via `SSL_CERT_FILE`).
-7. **C1 split**, if Connor approves decision 5. With it, fix `python -m hera.cli`, which still crashes with
-   `NameError: name '_artifact_parser' is not defined`, and add `cli/__main__.py`.
+7. **C1 split**: deferred until the work streams converge (D-C1, decision 5 below), and the five guard tests stay as
+   they are. Add `cli/__main__.py` with the split. `python -m hera.cli` already runs: B3 (14b9baf) fixed it.
 8. **R10**, proxy support in the child (phase 2, D-PROXY).
 9. **R9** stays deferred until a real NVIDIA machine exists and a library is chosen.
-10. **Default flip** of `HERA_GATEWAY` to `rust`: only after decision 2.
+10. **Default flip** of `HERA_GATEWAY` to `rust`: only after R7's parity suite passes with `rust` on both members'
+    machines (D-DEFAULT, decision 2 below).
 
 ## Unresolved review findings
 
@@ -186,7 +187,7 @@ The critic checked the branch read-only at aa472f3. Everything listed under "Tes
 - Section 6 item 3 is not met by config. `rust/clippy.toml` still allows panic and indexing in tests, and says so.
   R6's test helpers rely on this. Needs sign-off, or the tests must be rewritten.
 - R4's full-suite acceptance and R8's fresh setup run were not done (items 4 and 5 under "Remaining").
-- `python -m hera.cli doctor` still crashes (item 7 under "Remaining").
+- ~~`python -m hera.cli doctor` crashed (item 7 under "Remaining").~~ Fixed by B3 (14b9baf).
 - The R7 acceptance text in section 9 and CI disagree on where the seams binary goes (item 3 under "Remaining").
 - The builders' questions above were recorded nowhere until this file.
 
@@ -197,7 +198,7 @@ The critic checked the branch read-only at aa472f3. Everything listed under "Tes
 the difference is R5's new test file.
 
 **Known failures now.**
-- `test_continue.py` x2: the known A1 issue (not amendment A1).
+- `test_continue.py` is no longer a known failure: WORK-QUEUE A1 is resolved (51fdd44), and the file passes.
 - `test_doctor.py` x2: on this machine they come from an ambient `HTTPS_PROXY` WARN.
 - `test_open_sandbox.py::test_private_tmp_removed_even_if_child_locks_it` now passes as root, after the SANDBOX-3
   fix. Drop it from the known-failure list.
@@ -237,19 +238,24 @@ the difference is R5's new test file.
   while checking each side's value. Implemented on `ticket/R7A`.
 
 **Still open:**
-1. Isa's countersignature on DR-RUST-2, or a written statement that Connor signs alone. Confirm amendment A1
-   (section 12) at the same time. A1 changes section 3.5.
-2. When `HERA_GATEWAY` defaults to `rust` (proposed: after R7 passes on both members' machines).
+1. ~~Isa's countersignature on DR-RUST-2, or a written statement that Connor signs alone. Confirm amendment A1
+   (section 12) at the same time. A1 changes section 3.5.~~ Taken: D-SIGN in `OWNER-DECISIONS-2026-12-02.md` (both
+   owners sign; A1 is confirmed).
+2. ~~When `HERA_GATEWAY` defaults to `rust` (proposed: after R7 passes on both members' machines).~~ Taken: D-DEFAULT
+   (`auto` until R7's parity suite passes with `rust` on macOS and Linux; then the default flips and the Rust CI job
+   becomes required).
 3. Signing and notarising prebuilt macOS binaries, and where releases are hosted.
 4. Whether to drop the "CI passes without a Rust toolchain" rule once 2 is decided.
-5. Whether to update the 5 C1 guard tests (test_worker_cli x2, test_cli_tool, test_toolpack_store, test_report).
+5. ~~Whether to update the 5 C1 guard tests (test_worker_cli x2, test_cli_tool, test_toolpack_store, test_report).~~
+   Taken: D-C1 (the C1 split waits until the work streams converge; the five guard tests stay as they are).
 6. From C2: whether to remove the `Usage` import in `providers/openai_compat.py` (a test pins that file's sha256),
    and 5 unreferenced public constants. Each appears only on its own defining line (rechecked at aa472f3):
    `agent/policy.py` `FINAL_STATUSES`, `agent/prompts.py` `SYSTEM_ARTEFACT_ID_NODE_TOOLS`, `dhca/pairing.py`
    `DEFAULT_PORT`, `experiments/store.py` `EVENT_TYPES`, `modelhost.py` `STATES`. The earlier note said 4. `audit/C`
    also says C2 removed 6 imports, not 7.
 7. From C3: whether `dispatch.py` should use the shared `_canonical` (that means moving the call into the `try`).
-8. `audit/C`: whether to revert C1's dict dispatch in `cli.py`. C1 said "move code; do not rewrite it".
+8. ~~`audit/C`: whether to revert C1's dict dispatch in `cli.py`. C1 said "move code; do not rewrite it".~~ Taken:
+   D-DISPATCH (keep the dict dispatch, de7a841; `audit/C`'s revert is not merged).
 9. ~~R7-A: (a) adding `transport` to `scanner_json` breaks 21 whole-row comparisons in R4's
    `tests/test_native_client.py`. Drop the key from those comparisons, or put the field elsewhere? (b) Confirm the
    value comes from `native.transport_for(dest)`.~~ Taken 2026-12-03 (see above).

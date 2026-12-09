@@ -489,11 +489,17 @@ Owns: `tests/test_gateway_native.py` (new), `tests/fixtures/native_servers.py` (
 the one place in `gateway.py` that builds the transmission row detail, and the `hera doctor` line (in whatever
 module C1 left the doctor command; coordinate by running after C1 is merged).
 
-Accept: `cd rust && cargo build --locked --features test-seams`; then
+Accept: `cd rust && cargo build --locked -p hera-gateway` (the plain build, `rust/target/debug/hera-gateway`) and
+`cd rust && cargo build --locked --features test-seams --target-dir target/seams` (the test-seams build, at
+`rust/target/seams/debug/hera-gateway`; its own target directory keeps it from replacing the plain binary); then,
+with `HERA_GATEWAY_BIN` naming the plain build,
 `HERA_REQUIRE_NATIVE=1 HERA_GATEWAY=rust python -m pytest -q tests/test_gateway.py tests/test_gateway_tool.py
 tests/test_gateway_worker.py tests/test_open_gateway.py tests/test_privacy_gate.py tests/test_translog.py
 tests/test_gateway_native.py` passes with no skip; the same line with `HERA_GATEWAY=python` passes;
-`git diff <base> -- <the six existing test files>` is empty.
+`git diff <base> -- <the six existing test files>` is empty. The six existing files run against the plain build,
+and only `tests/test_gateway_native.py` runs against the seams build (`$HERA_GATEWAY_SEAMS_BIN`, whose default is
+that path; the file also reads the plain build for its plain-build and doctor checks). CI's `native-parity` job
+builds and runs it this way.
 
 ### R8. CI jobs and installer scripts
 
