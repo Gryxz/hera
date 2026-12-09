@@ -16,14 +16,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-## Workflow hunt 2, Dec 8-9 2026: DACP rollback lineage, mirror heads and takeover
-
-Confirmed hunt findings, each reproduced by a strict-xfail test in `tests/test_open_dacp.py`.
-
-| ID | Sev | Where | Bug | Reachable from |
-|---|---|---|---|---|
-| DACP-5 | medium | `dacp/cli.py:401` `_rollback` (with `dacp/coordinator.py:331` `RoundDriver._lineage`) | A manual rollback takes `(rollback lineage or head lineage) + 1` as its new lineage. After a takeover, before the importer commits a checkpoint of its own, the head is the adopted checkpoint, so that is `adopted.lineage + 1`: the handover's lineage, on which the importer's rounds already ran. `RoundDriver._lineage` picks the same value, so `run_job` reads those rounds again: a stalled job is marked `stalled` again before any round runs, and a round interrupted there makes every `hera dacp run` fail ("the round does not match the persisted screening or aggregate stage", exit 3) until a second rollback. Design 6.3 says the next round starts a new lineage from K, and architect answers section 11 that rolling back a stalled job resumes it. Tests: `test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage`, `test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage`. | `hera dacp import`, then a `hera dacp run` that commits nothing (three rounds abandoned or rolled back, or one interrupted), then `hera dacp rollback JOB --to-round K --by human:NAME` and `hera dacp run` |
-
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,
@@ -93,6 +85,7 @@ or the resend.
 
 | ID | Commit | Summary |
 |---|---|---|
+| DACP-5 | DACP-5: give a rollback a lineage no round or checkpoint of the job has used | `hera dacp rollback` (`dacp/cli.py` `_rollback`) records one more than the greatest lineage among the job's rounds, its checkpoints, an earlier rollback and the head. On an imported job whose importer has not committed a checkpoint yet, it no longer reuses the handover's lineage, where the importer's failed rounds are: a stalled job resumes, and a round interrupted on the takeover lineage stays there instead of failing every run. A job that was never imported still gets `lineage + 1`. Tests: `tests/test_open_dacp.py` `test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage`, `test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage`, `test_each_rollback_of_an_imported_job_takes_a_lineage_no_round_has_used`. |
 | TOOLPACKS-3 | TOOLPACKS-3: Refuse the macOS data volume and its ancestors as readable paths | src/hera/toolpacks/runtime.py readable_path_problem refuses `/System`, `/System/Volumes` and `/System/Volumes/Data` on macOS ("is or contains the macOS data volume"), and checks a path under `/System/Volumes/Data` again under the spelling the system uses for the same folder. On macOS 26.6.2 F_GETPATH already gives the firmlinked spelling (`/Users/...`) for paths under the data volume, so those were refused by the letter-case rule; only the three ancestors passed. Test: `tests/test_open_toolpacks.py::test_macos_data_volume_root_is_refused_as_a_readable_path`, run on the Mac. |
 | SANDBOX-4 | SANDBOX-4: Build checkout folders one level at a time, never through a symlink | src/hera/workspace.py TaskRepo._materialize creates each parent folder with `os.mkdir`, one level at a time, and an existing entry must `lstat` as a real folder, so a committed symlink that a later path matches by letter case (APFS) is refused before anything is created outside the checkout or written through it; submodule folders get the same check. Test: `tests/test_open_sandbox.py::test_checkout_never_creates_directories_outside`, run on the Mac (APFS, case-insensitive). |
 | DACP-F4 | C21: T37 no-alias rule | A tensor file the coordinator derives from worker data takes a fresh salt instead of becoming a byte-identical indexed object, an unchanged state or momentum reuses the predecessor's file, and each job writes its own genesis objects, so a negating delta no longer adds worker ancestry to the genesis label. Labels are never repaired: a job created before the fix whose genesis label was poisoned stays refused at preflight. Test: `tests/test_open_dacp.py::test_negating_delta_cannot_poison_genesis_lineage`. |

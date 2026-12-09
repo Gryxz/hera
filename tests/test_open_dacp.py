@@ -11,6 +11,7 @@ from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
 from hera.dacp import aggregate, checkpoints, coordinator, labels, mirror, rounds, tensorfile
 from hera.dacp import cli as dacp_cli
+from hera.dacp import store as dstore
 from hera.dacp.coordinator import RoundDriver
 from hera.dhca import protocol as P
 from hera.dhca import transfer
@@ -154,9 +155,6 @@ def _rollback(world, to_round: int) -> None:
     dacp_cli._rollback(world.conn, world.objects, SimpleNamespace(job=JOB_ID, to_round=to_round, by="human:owner"))
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="OPEN BUG DACP-5: a manual rollback of an imported job "
-                   "before its first own checkpoint reuses the takeover lineage, whose three abandoned rounds stall "
-                   "the job again before any round runs")
 def test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage(pair):
     a, remote, b = pair
     driver = commit_through(a, 3)
@@ -180,9 +178,6 @@ def test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage(pair):
     assert _rounds(b)[:3] == [(handover.lineage, n, "ABANDONED") for n in (4, 5, 6)]
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="OPEN BUG DACP-5: a manual rollback of an imported job "
-                   "before its first own checkpoint reuses the takeover lineage, so the interrupted round left on it "
-                   "makes every later run fail")
 def test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage(pair, monkeypatch):
     a, remote, b = pair
     driver = commit_through(a, 3)
@@ -209,3 +204,27 @@ def test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage(p
     rec = checkpoints.load(b.objects, resumed)
     assert (rec.round, rec.predecessor, rec.lineage) == (3, target, handover.lineage + 1)
     assert _rounds(b)[0] == (handover.lineage, 4, "SCREENING")
+
+
+def test_each_rollback_of_an_imported_job_takes_a_lineage_no_round_has_used(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 3)
+    local_inputs(a, b, driver.manifest)
+    importing(b, remote, mirror.find_heads(remote)[0])
+    imported = max(row["lineage"] for row in dstore.checkpoints(b.conn, JOB_ID))
+    # Rolled back straight after the import, before B ran a round: the job resumes from round 2 on the lineage the
+    # rollback recorded, above every imported checkpoint's.
+    target = _active(b, 2)
+    _rollback(b, 2)
+    assert run_b(b, driver.manifest, 1) == "running"
+    resumed, first = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage) == (3, target, first) and first > imported
+    # A second rollback takes the next lineage again, above the one the first rollback's round used.
+    target = _active(b, 1)
+    _rollback(b, 1)
+    assert run_b(b, driver.manifest, 1) == "running"
+    resumed, second = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage, second) == (2, target, first + 1, first + 1)
+    assert _rounds(b) == [(first, 3, "COMMITTED"), (second, 2, "COMMITTED")]
