@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import gzip
+import json
 import sqlite3
 from types import SimpleNamespace
 
@@ -179,12 +180,28 @@ def test_a_gzipped_copy_declaring_its_parent_is_refused_before_blob_has_and_befo
 
 # ================================================================ DONE 4: verdict output byte-identical
 
+def _canon(obj) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _without_durations(row: tuple) -> tuple:
+    """A stored receipts row whose receipt_json (index 5) is split into the text without its "timing" member and
+    the ids of the checks that member times. ``verify`` stores each check's wall-clock duration there, outside the
+    hashed body (docs/ORACLE.md, step 7); it follows the machine's load, not minting (LABELS-5). The stored text is
+    canonical JSON, so nothing but the durations is left out of the comparison."""
+    doc = json.loads(row[5])
+    assert _canon(doc) == row[5]
+    timing = doc.pop("timing")
+    return (*row[:5], _canon(doc), sorted(timing), *row[6:])
+
+
 def _outcome(conn, toy, commit):
     cs = freeze(conn, task_id="toy", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))
     out = V.verify(conn, toy.repo, cs, commit, allow_unsandboxed=True)
     rows = (
-        [tuple(r) for r in conn.execute("SELECT id, task_id, candidate_commit, checkset_hash, env_hash, receipt_json,"
-                                        " subject_hash FROM receipts ORDER BY id")],
+        [_without_durations(tuple(r)) for r in conn.execute(
+            "SELECT id, task_id, candidate_commit, checkset_hash, env_hash, receipt_json, subject_hash FROM receipts"
+            " ORDER BY id")],
         [tuple(r) for r in conn.execute("SELECT * FROM verdicts ORDER BY receipt_id")],
         [tuple(r) for r in conn.execute("SELECT receipt_id, label, confidence, rule, evidence_json FROM attributions"
                                         " ORDER BY id")],
