@@ -238,3 +238,29 @@ def test_a_job_with_4096_heldout_items_finishes_its_heldout_round_and_final_gate
     assert checkpoint.round == 1 and checkpoint.heldout_n == 4096
     [final] = [p["final_gate"] for p in event_payloads(world, "note") if "final_gate" in p]
     assert final["counts"]["heldout"] == final["counts"]["covered"] == 4096
+
+
+# ---------------------------------------------------------------- DACP-11
+
+_ALL_TARGETS = ("down_proj", "gate_proj", "k_proj", "o_proj", "q_proj", "up_proj", "v_proj")
+
+
+def _lora_layouts(layers: int, *, out: int = 4, rank: int = 8) -> tuple[tuple, tuple]:
+    """The B and A layouts `hera dacp job create` builds for layers 0 to `layers - 1` with all seven targets
+    (invented small shapes)."""
+    names = records.layout_names(0, layers - 1, _ALL_TARGETS)
+    return tuple((f"{n}.b", (out, rank)) for n in names), tuple((f"{n}.a", (rank, out)) for n in names)
+
+
+@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
+                   reason="OPEN BUG DACP-11: create_job checks the HDT1 caps (4096 tensors, 512 MiB) for one state "
+                   "only, but a round's bundle holds one delta per accepted slot in one HDT1 file, so a round in "
+                   "which enough slots deliver fails in checkpoints.commit on every resume")
+def test_create_job_refuses_a_job_whose_full_round_bundle_has_too_many_tensors(world):
+    b_layout, a_layout = _lora_layouts(80)          # 560 tensors per state; eight slots make a bundle of 4480
+    assert len(b_layout) <= tensorfile.MAX_TENSORS < 8 * len(b_layout)
+    with pytest.raises(ValueError, match="bundle"):
+        world.create(params=world.params(slots=8, layer_to=79, targets=_ALL_TARGETS),
+                     b_layout=b_layout, a_layout=a_layout)
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+    assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
