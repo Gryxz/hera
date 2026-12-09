@@ -81,6 +81,14 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Second workflow hunt, Dec 9 2026: removing trees that candidate code wrote into
+
+Confirmed by reproduction on macOS (sandbox-exec, Python 3.12). Tests: `tests/test_open_workspace.py`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| WORKSPACE-1 | medium | `src/hera/workspace.py:142-150` `_rm_tree` (its `onerror`), which `TaskRepo.cleanup_verification`, `oracle/contract_runner.py` `_force_rm`, the adapters' `_remove` and `_restore`, and `cli.py` use | When `shutil.rmtree` cannot unlink an entry, `onerror` runs `os.chmod(p, 0o700)` on it, and `os.chmod` follows a symlink. Candidate code run in a verification checkout or a contract run dir (its cwd, which the sandbox lets it write) makes a folder, puts a symlink in it to any file or folder the user owns, and takes away the folder's write permission (`os.chmod(folder, 0o500)`). When HERA removes the tree, the unlink fails, and the cleanup, which runs outside the sandbox, sets the link's target to 0700. Group and other access go, and owner write and execute come, also on files kept read-only on purpose (the frozen check store, artifact objects, git objects). The link is then removed, so nothing shows; the verdict is unaffected (PASS in the test). Tests: 3 strict xfails; the end-to-end one runs `verify()` (sandbox-exec here) and then the same cleanup as its `finally`. | model output: candidate code run by `verify()` (`hera run`, `hera task continue`, `hera verify`), then `cleanup_verification` in its `finally`; each contract run dir through `_force_rm` |
+
 ## Fixed
 
 | ID | Commit | Summary |
