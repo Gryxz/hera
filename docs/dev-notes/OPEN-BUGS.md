@@ -16,6 +16,15 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Workflow hunt 2, Dec 8-9 2026: DACP rollback lineage, mirror heads and takeover
+
+Confirmed hunt findings, each reproduced by a strict-xfail test in `tests/test_open_dacp.py`. DACP-5 is fixed (see
+"Fixed").
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DACP-6 | medium | `dacp/mirror.py:48` `_head` (with `mirror.py:141` `find_heads` and `dacp/cli.py:364` `_import_chain`) | A head announcement takes `seq = checkpoint.round`. A manual rollback restarts at a lower round on a new lineage, so the heads committed after it have smaller seqs than the abandoned branch's, or equal ones (then the object hash decides): after a rollback from round 3 to round 1 and a new round 2 on lineage 1, the mirror's highest seq is still the abandoned round 3. `find_heads` sorts by descending seq and `hera dacp import` takes the first, with no option to pick another, so a takeover verifies and continues the branch the owner discarded, and the handover records that head. Design 4.2: a `dacp/head` is "superseded by a greater `seq`", "`seq` strictly increasing per job and coordinator"; ticket T26 wrote `seq=<round>` before the T28 rollback existed. Test: `test_the_head_committed_after_a_manual_rollback_is_the_mirrors_latest`. | On A: `hera dacp rollback JOB --to-round K --by human:NAME`, then `hera dacp run`, which replicates its next commit; on B: `hera dacp import --mirror-store PATH` |
+
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,

@@ -19,7 +19,7 @@ from hera.privacy import gate
 from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
 from test_dacp_job_create import JOB_ID
-from test_dacp_mirror import mirror_world  # noqa: F401
+from test_dacp_mirror import _commit, mirror_world  # noqa: F401
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
 from test_dacp_takeover import commit_through, importing, local_inputs, pair, run_b  # noqa: F401
@@ -228,3 +228,31 @@ def test_each_rollback_of_an_imported_job_takes_a_lineage_no_round_has_used(pair
     rec = checkpoints.load(b.objects, resumed)
     assert (rec.round, rec.predecessor, rec.lineage, second) == (2, target, first + 1, first + 1)
     assert _rounds(b) == [(first, 3, "COMMITTED"), (second, 2, "COMMITTED")]
+
+
+# ---------------------------------------------------------------- DACP-6
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="OPEN BUG DACP-6: a head announcement's seq is its "
+                   "checkpoint's round, so after a manual rollback the mirror's highest seq stays the abandoned head "
+                   "and an import adopts the branch the owner discarded")
+def test_the_head_committed_after_a_manual_rollback_is_the_mirrors_latest(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 3)                    # lineage 0: rounds 1 to 3, each replicated with its head
+    abandoned = mirror.find_heads(remote)[0]
+    assert abandoned.round == 3
+    _rollback(a, 1)
+    # The next run commits round 2 from round 1 on lineage 1 and replicates it (a new driver reads the rollback).
+    resumed = RoundDriver(a.conn, a.objects, a.gateway, a.dispatcher, driver.job_hash, clock_ms=a.clock,
+                          wall=lambda: NOW, backend_for=driver.backend_for)
+    _commit(a, 2, resumed)
+    current, _ = coordinator.local_head(a.conn, JOB_ID)
+    rec = checkpoints.load(a.objects, current)
+    assert (rec.round, rec.lineage) == (2, 1)
+    # Design 4.2: a head is superseded by a greater seq, strictly increasing per job and coordinator.
+    latest = mirror.find_heads(remote)[0]
+    assert latest.checkpoint == current, "the mirror's latest announcement is the abandoned round 3"
+    assert latest.seq > abandoned.seq
+    # `hera dacp import` takes the latest announcement, so a takeover continues A's current branch.
+    local_inputs(a, b, driver.manifest)
+    handover, _ = importing(b, remote, latest)
+    assert handover.adopted_checkpoint == current and handover.lineage == 2
