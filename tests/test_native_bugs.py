@@ -322,9 +322,6 @@ def send_with_deadline(client, deadline_s: float) -> tuple[threading.Thread, lis
     return thread, results
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG NATIVE-5: Client._request gives the wait for the client "
-                   "lock and the exchange each the whole deadline plus the reply grace, so a model send that "
-                   "waited for another call can take up to twice its budget")
 def test_the_wait_for_a_busy_client_comes_out_of_the_send_deadline(tmp_path, clients, monkeypatch):
     monkeypatch.setattr(native, "REPLY_GRACE_S", GRACE_S)
     client, log = clients(tmp_path, silent=["exchange"])
@@ -345,3 +342,57 @@ def test_the_wait_for_a_busy_client_comes_out_of_the_send_deadline(tmp_path, cli
     finally:
         holder.join(30)
         sending.join(30)
+
+
+def test_a_send_whose_deadline_passed_while_it_waited_sends_nothing(tmp_path, clients, monkeypatch):
+    # a 0.5 s deadline and a 1 s grace: the client is busy for 1 s, past the deadline but within the
+    # budget, so the old code still sent the request after the wait (and got "ok")
+    monkeypatch.setattr(native, "REPLY_GRACE_S", 1.0)
+    client, log = clients(tmp_path, replies={"exchange": [{"status": 200, "body": "ok"}]})
+    client.start()
+    holder = hold_client(client, 1.0)
+    sending, results = send_with_deadline(client, 0.5)
+    try:
+        sending.join(1.5 + BUDGET_SLACK_S)
+        assert not sending.is_alive()
+        r, = results
+        assert (r.sent, r.reason, r.transport_error, r.may_have_arrived) == (False, TOOL_TIMEOUT, True, False)
+        assert frames_of(log, "exchange") == []
+    finally:
+        holder.join(30)
+        sending.join(30)
+
+
+def test_starting_the_child_does_not_count_against_the_send_deadline(tmp_path, clients, monkeypatch):
+    # the send starts the child itself, and its hello takes 1 s, twice the send's whole budget; start-up
+    # has bounds of its own (HELLO_TIMEOUT_S), so the exchange still gets the deadline
+    monkeypatch.setattr(native, "REPLY_GRACE_S", 0.2)
+    hello = native.Client._hello
+
+    def slow_hello(self, child) -> None:
+        time.sleep(1.0)
+        hello(self, child)
+    monkeypatch.setattr(native.Client, "_hello", slow_hello)
+    client, log = clients(tmp_path, replies={"exchange": [{"status": 200, "body": "ok"}]})
+    sending, results = send_with_deadline(client, 0.3)
+    sending.join(30)
+    r, = results
+    assert (r.sent, r.status, r.body) == (True, 200, b"ok")
+    exchange, = frames_of(log, "exchange")
+    assert exchange["header"]["deadline_ms"] >= 200
+
+
+def test_a_resolve_shares_its_deadline_with_the_wait_for_the_client(tmp_path, clients, monkeypatch):
+    monkeypatch.setattr(native, "RESOLVE_TIMEOUT_S", DEADLINE_S)
+    client, log = clients(tmp_path, silent=["resolve"])
+    client.start()
+    wanted = native.child_destinations(model_gateway(db.connect(":memory:"), MODEL_URL))
+    holder = hold_client(client, HELD_S)
+    started = time.monotonic()
+    try:
+        with pytest.raises(native.NativeGatewayError):
+            client.resolve(wanted, "prov")
+        assert time.monotonic() - started <= DEADLINE_S + BUDGET_SLACK_S   # it took 3.5 s before NATIVE-5
+        assert len(frames_of(log, "resolve")) == 1
+    finally:
+        holder.join(30)
