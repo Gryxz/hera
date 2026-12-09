@@ -5,9 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 
-import pytest
-
-from hera.agent.orchestrator import continue_task
+from hera.agent.orchestrator import continue_task, fold, load_events
 from hera.config import Budget
 from scripted_llm import step
 
@@ -15,12 +13,17 @@ from test_dhca_dispatch import FakeClock, one  # noqa: F401  (an in-process work
 from test_gateway_worker import certs  # noqa: F401
 from test_orchestrator import BAD, DIAGNOSIS, GOOD, cached_baseline, rig  # noqa: F401
 
+# Every kind the DHCA modules log under a job's task (leases.coordinator_step through Dispatcher._log,
+# scheduler.accept_result, reliability.record_outcome, Dispatcher._release), and the orchestrator's own notices.
+WORKER_KINDS = ("lease_offered", "lease_started", "lease_declined", "lease_renewed", "lease_expired", "stale_reply",
+                "attempt_failed", "result_accepted", "result_rejected", "result_rejected_stale", "job_failed",
+                "job_requeued", "budget_censored", "worker_outcome", "accepted_release_observed")
+NOTICES = ("routing_table_invalid", "summary_override", "review_not_recorded", "decision_not_recorded",
+           "human_judgement")
+
 
 # ---------------------------------------------------------------- TASKLOG-1
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TASKLOG-1: fold() clears a stalled diagnosis on every event kind "
-                   "except stopped, continued and routing_table_invalid, so the lease events `hera verify --worker` "
-                   "logs under the task make `hera task continue` retry instead of running the diagnosis")
 def test_a_worker_check_after_a_stop_at_the_diagnosis_leaves_the_diagnosis_to_continue(rig, one):
     rig.budget = Budget(strong_tier_max_share=0.0)            # no strong-tier spending: the diagnosis is refused
     rig.add("default", "openai", BAD + BAD + GOOD)
@@ -39,3 +42,27 @@ def test_a_worker_check_after_a_stop_at_the_diagnosis_leaves_the_diagnosis_to_co
     kinds = rig.kinds()
     assert kinds[kinds.index("continued") + 1] == "diagnosis", kinds[kinds.index("continued"):]
     assert out.status == "PASSED" and len(strong.requests) == 1
+
+
+def test_no_notice_or_worker_event_ends_a_stalled_diagnosis_but_a_step_does(rig):
+    rig.budget = Budget(strong_tier_max_share=0.0)
+    rig.add("default", "openai", BAD + BAD)
+    rig.add("strong", "openai", [])                           # never called: the cap refuses the diagnosis
+    assert rig.run().status == "BUDGET_CENSORED"
+    events = load_events(rig.conn, "toy")
+    stop = [e["kind"] for e in events].index("stopped")
+    assert events[stop - 1]["kind"] == "diagnosis" and events[stop - 1]["detail"]["skipped"] == "budget_censored"
+    spec = rig.spec()
+    cont = {"seq": 0, "at": 0.0, "kind": "continued",
+            "detail": {"reason": "budget", "from_status": "BUDGET_CENSORED", "stopped_reason": ""}}
+
+    def next_after(log):                                     # what continue_ computes before it logs anything
+        return fold([*log, cont], spec.limits, spec.rules).pending.kind
+
+    assert next_after(events) == "diagnose"
+    for kind in (*WORKER_KINDS, *NOTICES):
+        other = {"seq": 0, "at": 0.0, "kind": kind, "detail": {}}
+        for at in (stop, stop + 1):                          # before the stop, and between it and the continue
+            assert next_after([*events[:at], other, *events[at:]]) == "diagnose", (kind, at)
+    plan = {"seq": 0, "at": 0.0, "kind": "retry", "detail": {"attempt": 3}}
+    assert next_after([*events[:stop], plan, *events[stop:]]) == "retry"       # a step still ends the stall
