@@ -86,7 +86,9 @@ def openai_usage(d: Dialect, u) -> tuple[Usage, bool]:
     """(usage, reported). Anything missing or odd means NOT reported: the caller then bills a
     size-based estimate rather than zero. Cached tokens are split out of the prompt; reasoning tokens
     are added to the output unless total_tokens shows they are already inside completion_tokens
-    (when the total cannot tell, they are added: over-count, never under-count)."""
+    (when the total cannot tell, they are added: over-count, never under-count). A total above the
+    prompt plus that output counts tokens nothing itemises, such as thought tokens left out of
+    completion_tokens: the output is then the total less the prompt (PROVIDERS-8)."""
     if not isinstance(u, dict):
         return Usage(), False
     try:
@@ -102,6 +104,12 @@ def openai_usage(d: Dialect, u) -> tuple[Usage, bool]:
         included = isinstance(total, int) and not isinstance(total, bool) and total == prompt + completion
         if not included:
             completion += reasoning
+    try:
+        counted = _num(total)
+    except ValueError:                  # an odd total tells nothing: the counts above stand
+        counted = None
+    if counted is not None and counted - prompt > completion:
+        completion = counted - prompt
     return Usage(input_tokens=max(prompt - cached, 0), output_tokens=completion,
                  cache_read_tokens=cached), True
 
