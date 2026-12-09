@@ -1,6 +1,6 @@
 """Open bugs found in src/hera/dhca/ (pairing, dispatch, protocol, leases, scheduler, policies,
-reliability). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes
-are invented."""
+reliability, transfer). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and
+bytes are invented."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,9 @@ from hera.artifacts.store import LocalArtifactStore
 from hera.dhca import dispatch as D
 from hera.dhca import protocol as P
 from hera.dhca.leases import Ev, Event, Lease, LeaseConfig, State, coordinator_step
+
+from test_dhca_dispatch import FakeClock, one  # noqa: F401  (an in-process worker, pc-1)
+from test_gateway_worker import certs  # noqa: F401
 
 JOB = "11111111-2222-4333-8444-555555555555"
 NONCE = "ab" * 32
@@ -149,3 +152,24 @@ def test_orphaned_lease_does_not_block_worker_forever(conn):
     run.labels = ("public",)
     d._snapshot(run)
     assert run.order == ("pc-1",), run.blocked_reason
+
+
+# ---------------------------------------------------------------- DHCA-4
+
+EMPTY = hashlib.sha256(b"").hexdigest()
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG DHCA-4: transfer._preflight refuses an empty artifact before "
+                   "blob/has and blob/put carries at least 1 byte, so a job whose input tree holds an empty file "
+                   "is never offered to a worker")
+def test_a_job_whose_input_tree_holds_an_empty_file_runs_on_the_worker(one):
+    c, _svc, bridge, _ = one
+    # An empty __init__.py, as in most Python packages. The job's uploads are every tree member and then
+    # the tree, as run_visible_checks (`hera verify --worker`) builds them, so sha256(b"") is one of them.
+    job = c.job(argv=["{python}", "-c", "import os; print(os.path.getsize('__init__.py'))"],
+                files={"a.txt": "invented input\n", "__init__.py": ""})
+    assert EMPTY in job.uploads
+    out = c.dispatcher(FakeClock()).run_job(job)
+    assert (out.state, out.worker_id) == ("ACCEPTED", "pc-1"), (out.state, out.reason,
+                                                               [m.KIND for m in bridge.requests])
+    assert c.store.get(out.record["stdout"]) == b"0\n"            # the job saw the empty file, empty

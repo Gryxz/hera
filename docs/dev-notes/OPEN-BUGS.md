@@ -81,6 +81,14 @@ or the resend.
 |---|---|---|---|---|
 | TEACHER-1 | low | tests/test_teacher_review_recording.py:61 test_a_failing_recorder_changes_nothing_about_the_task | The test compares the raw `model_calls` count of its two runs of the same scripted task. When one of the first run's six implement requests is lost before the mock server answers it, the gateway reports a transport error that may have arrived (anything but a refused connection), the provider records an `implement:transport_error:estimated` row, and `agent/loop.py` `_complete` sends the turn once more. Both steps are documented (docs/PROVIDERS.md; docs/AGENT.md: `provider_error` means "the same turn failed twice"). The events and the verdict stay the same, but the first run then has 8 rows and the second 7, so the test fails `7 == 8`; the same loss in the second run fails it `8 == 7`. The count should leave such estimates out, as `report.py` does for diagnose calls. A lost diagnose request is not resent and changes the events, so it fails the test earlier, at line 57. | a transient loopback transport failure during the test (seen once, in the full Linux suite at b26cdec); 20 plain runs of the file on macOS all passed |
 
+## Workflow hunt 2, Dec 8 2026: DHCA and the task log
+
+Confirmed by the second hunt (its findings 10 and 14), reproduced on `consolidate/20261208b`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DHCA-4 | medium | `dhca/transfer.py:509-510` `_preflight` (called by `upload` from `dhca/dispatch.py:845` `Dispatcher._offer`); `dhca/protocol.py:350` (`BlobPutRequest.length` is 1 to 1 MiB); `worker/runtime.py:255` `_check_input` | A job whose input tree holds an empty file (an empty `__init__.py`, `py.typed` or `.gitkeep`) is never sent to a worker. `run_visible_checks` puts every tree member in `Job.uploads` (`dispatch.py:1244`), `sha256(b"")` included, and `_preflight` refuses the empty one ("an empty artifact is not transferred") before `blob/has`, even when the worker already holds it. `blob/put` cannot carry 0 bytes, and the worker runtime still requires every member in its store. The worker is excluded and the job ends BLOCKED "every candidate declined the job"; the real reason stays in `run.last_reason`, and every later check prints "not sent: an earlier check was blocked". The download side already makes an empty object locally (`transfer.download`, size 0). Fails closed, so there is no privacy effect. Test: `tests/test_open_dhca.py::test_a_job_whose_input_tree_holds_an_empty_file_runs_on_the_worker` (BLOCKED, the worker saw only `probe` requests). | `hera verify --worker NAME` on any commit with an empty file (`cli._verify_on_worker` → `dispatch.run_visible_checks` → `Dispatcher.run_job`) |
+
 ## Fixed
 
 | ID | Commit | Summary |
