@@ -133,6 +133,13 @@ class NativeGatewayUnavailable(Exception):
     another protocol version, it is a test build nobody allowed, or `HERA_GATEWAY` is unknown."""
 
 
+class NativeGatewayRefused(NativeGatewayUnavailable):
+    """The binary is refused for what its answer to `hello` says it is: another protocol version
+    (a `hello_ok` of another `proto`, or `fatal` `unsupported_proto`, as the Rust child answers a
+    protocol it does not speak), or a test build nobody allowed. Unlike a crash or a hang, that
+    does not change from one start to the next, so the process does not start it again (NATIVE-3)."""
+
+
 class NativeGatewayError(Exception):
     """The child crashed, stopped answering or broke the protocol, or it and this client disagree
     about a destination. `may_have_arrived` is True when the request frame of an `exchange` had
@@ -703,14 +710,17 @@ class Client:
     def _hello(self, child: _Child) -> None:
         child.write(encode_frame({"type": "hello", "proto": PROTOCOL_VERSION}), HELLO_TIMEOUT_S)
         reply = child.read(HELLO_TIMEOUT_S)
+        if reply.type == "fatal" and reply.fields["code"] == "unsupported_proto":
+            raise NativeGatewayRefused(f"hera-gateway does not speak protocol {PROTOCOL_VERSION} "
+                                       "(it answered hello with unsupported_proto)")
         if reply.type != "hello_ok":
             raise NativeGatewayError(f"answered hello with {reply.type}")
         if reply.fields["proto"] != PROTOCOL_VERSION:
-            raise NativeGatewayUnavailable(f"hera-gateway speaks protocol {reply.fields['proto']}, "
-                                           f"not {PROTOCOL_VERSION}")
+            raise NativeGatewayRefused(f"hera-gateway speaks protocol {reply.fields['proto']}, "
+                                       f"not {PROTOCOL_VERSION}")
         if TEST_SEAMS in reply.fields["features"] and not self.allow_test_binary:
-            raise NativeGatewayUnavailable("hera-gateway is a test build (test-seams); "
-                                           "only tests may use it")
+            raise NativeGatewayRefused("hera-gateway is a test build (test-seams); "
+                                       "only tests may use it")
         self.version, self.features = reply.fields["version"], tuple(reply.fields["features"])
 
     def _ensure_configured(self, child: _Child, wanted: list[dict]) -> None:
@@ -1283,25 +1293,28 @@ def configured_mode() -> str:
 
 _SHARED_LOCK = threading.Lock()
 _SHARED: dict[str, Client] = {}
-_REFUSED: dict[str, str] = {}           # binary path -> why it could not be used (not retried)
+_REFUSED: dict[str, str] = {}           # binary path -> why it is refused for what it is (kept)
 
 
 def shared_client(path: str) -> Client:
     """The one client of the binary at `path`, started on first use.
 
-    A binary that fails `hello` is not started again by this process; a missing one is looked for
-    again next time."""
+    A binary refused for what it is (`NativeGatewayRefused`: another protocol version, a test
+    build) is not started again by this process. Any other failure, a binary that would not
+    start or a child that crashed, hung or broke the protocol in `hello`, is tried again next
+    time (NATIVE-3), as a missing binary is looked for again. Under `rust` a failure is still a
+    refused send, never the Python transport (`select`)."""
     with _SHARED_LOCK:
         if path in _SHARED:
             return _SHARED[path]
         if path in _REFUSED:
-            raise NativeGatewayUnavailable(_REFUSED[path])
+            raise NativeGatewayRefused(_REFUSED[path])
         if not os.path.isfile(path):
             raise NativeGatewayUnavailable(f"hera-gateway not found at {path}")
         client = Client([path])
         try:
             client.start()
-        except NativeGatewayUnavailable as e:
+        except NativeGatewayRefused as e:
             _REFUSED[path] = str(e)
             raise
         _SHARED[path] = client

@@ -221,10 +221,7 @@ def test_a_send_waits_for_a_busy_client_only_until_its_deadline(tmp_path, client
 
 
 # ==== NATIVE-3: a failed hello kept for the life of the process ================================
-NATIVE_3 = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="OPEN BUG NATIVE-3: shared_client keeps every hello failure in _REFUSED for the life of "
-           "the process, a transient one too, so that binary is never used again")
+# Fixed: `shared_client` keeps only `NativeGatewayRefused` (another protocol, a test build).
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the fake binary is a shell script")
 
 
@@ -245,7 +242,6 @@ def fake_binary(tmp_path, monkeypatch):
 
 
 @posix_only
-@NATIVE_3
 @pytest.mark.parametrize("mode", ["auto", "rust"])
 def test_a_binary_that_failed_hello_once_is_used_by_a_later_gateway(fake_binary, monkeypatch, mode):
     log = fake_binary(crash=[{"spawn": 1, "on": "hello", "when": "before_reply"}],
@@ -268,8 +264,11 @@ def test_a_binary_that_failed_hello_once_is_used_by_a_later_gateway(fake_binary,
 
 @posix_only
 @pytest.mark.parametrize("mode", ["auto", "rust"])
-@pytest.mark.parametrize("script", [{"proto": 2}, {"features": ["test-seams"]}],
-                         ids=["another protocol", "a test build"])
+@pytest.mark.parametrize("script", [
+    {"proto": 2}, {"features": ["test-seams"]},
+    # How the Rust child answers a hello of a protocol it does not speak (hera-gateway session.rs)
+    {"raw_reply": {"hello": {"type": "fatal", "code": "unsupported_proto"}}},
+], ids=["another protocol", "a test build", "unsupported_proto"])
 def test_a_binary_refused_for_what_it_is_stays_refused(fake_binary, monkeypatch, mode, script):
     log = fake_binary(**script)
     monkeypatch.setenv("HERA_GATEWAY", mode)

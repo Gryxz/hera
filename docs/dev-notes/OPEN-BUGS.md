@@ -16,12 +16,6 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
-## Gateway and Rust follow-ups (WORK-QUEUE section R)
-
-| ID | Sev | Where | Bug | Reachable from |
-|---|---|---|---|---|
-| NATIVE-3 | low | `privacy/native.py` `shared_client` (`_REFUSED`) | `shared_client` puts every `NativeGatewayUnavailable` from `Client.start` into `_REFUSED` and never starts that binary again in the process. That is right for what the binary is (another protocol version, a test build), but it also keeps a child that crashed, hung past `HELLO_TIMEOUT_S` or broke the protocol during one `hello`. After one such transient failure, every later `Gateway` in the process uses the Python transport under `auto` (its rows say `python`) and refuses every send under `rust` (`NativeGatewayUnavailable`), until the process ends; `hera doctor` keeps reporting the old reason. R4 review finding (c). Tests: `tests/test_native_bugs.py` (2 strict xfails, `auto` and `rust`; 4 passing cases where a binary of another protocol or a test build stays refused and `rust` never falls back). | A `hera-gateway` child whose first `hello` fails once (crash, timeout, broken reply) in a process that builds more than one `Gateway`, under `HERA_GATEWAY=auto` or `rust` |
-
 ## Found while designing DACP
 
 These three appendix findings have no test yet and are not in the xfail inventory.
@@ -71,6 +65,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | GATEWAY-PROXY-1 | R12 | A model URL that `urlsplit` rejects ends as `transport error: ValueError` (`may_have_arrived` False) beside its "sent" row, under every `HERA_GATEWAY` mode and with or without `HERA_HTTPS_PROXY`: `_post` builds the urllib `Request` and runs `remote_proxy_for` inside one `except ValueError`. |
 | NATIVE-1 | R14 | A model URL with a tab, CR or LF gets the Python transport's result through the child too: `NativeTransport._post` reads the URL as urllib does (`_urllib_refusal`: `unwrap`, fragment dropped, `_splittype`, `_splithost`) and, where urllib refuses it before connecting (`InvalidURL`, `ValueError`, `URLError`), returns that transport error with `may_have_arrived` True before any frame is sent. URLs urllib sends are sent as before. |
 | NATIVE-2 | R16 | A send can no longer be held past its deadline by the native transport: `_Child.write` writes on a helper thread and gives up after the call's timeout, killing a child that does not read its stdin (`transport error: NativeGatewayError`, `may_have_arrived` False unless the frame was fully written), and `_once` bounds the write and the read together. `Client._request` waits for the lock no longer than the call's timeout (`NativeGatewayBusy`, a `TimeoutError`); a model send then ends with `TOOL_TIMEOUT` and nothing sent. |
+| NATIVE-3 | R18 | A `hera-gateway` child that fails one `hello` (it would not start, crashed, hung past `HELLO_TIMEOUT_S` or broke the protocol) is started again by the next `select` or `describe`, so a later `Gateway` in the process uses it: `shared_client` keeps in `_REFUSED` only `NativeGatewayRefused`, a binary refused for what its answer to `hello` says it is (a `hello_ok` of another protocol, `fatal` `unsupported_proto`, or a test build nobody allowed), and never starts that one again. Under `HERA_GATEWAY=rust` a binary that cannot be used still refuses every send, never the Python transport. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |
