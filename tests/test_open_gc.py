@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 
 import pytest
@@ -340,3 +341,35 @@ def test_a_stream_pinned_as_a_tree_after_the_plan_keeps_its_members(conn, store,
     assert not removed
     assert [(c.ident, why) for c, why in skipped] == [(deep, "member of a tree rooted since gc plan")]
     assert store.has(deep) and index.get(conn, deep) is not None
+
+
+# -- GC-5 (open, waits for the owner): a large object that starts like a manifest in an accepted output tree ----
+@pytest.mark.xfail(strict=True, raises=gc.GcError, reason="OPEN BUG GC-5: a file over 64 MiB that starts like a "
+                   "manifest in an accepted job's output tree, or such an object as its tree, stops every later "
+                   "gc; the fix changes the ARTIFACTS-3 refusal and waits for the owner")
+@pytest.mark.parametrize("part", ["file", "tree"])
+def test_a_large_part_of_an_output_tree_that_starts_like_a_manifest_does_not_stop_gc(conn, store, tmp_path, part):
+    large = _large_and_starts_like_a_manifest(store)
+    if part == "file":         # a repository file left in the workspace, or a file a worker lists as an output
+        out = tmp_path / "out"
+        out.mkdir()
+        shutil.copyfile(store.object_path(large), out / "data.json")
+        (out / "result.txt").write_bytes(b"invented result\n")
+        tree = store.put_tree(out)
+        files = {e["path"]: e["sha256"] for e in manifest.load_tree(store, tree)}
+        assert files["data.json"] == large
+    else:                      # a worker lists its tree among its outputs, which are capped at 512 MiB, not 64
+        tree, files = large, {}
+    stdout, stderr = store.put(b"invented stdout\n"), store.put(b"")
+    record = _json(store, exit=0, stderr=stderr, stdout=stdout, timed_out=False, tree=tree, truncated=False)
+    spare = store.put(b"invented unreferenced output")
+    named = {record, stdout, stderr, tree, large, *files.values()}
+    _old(conn, store, *named, spare)
+    to_collecting(conn)
+    assert S.accept_result(conn, job_id=JOB, epoch=1, output_manifest_hash=record, at=5.0) is True
+
+    plan = gc.plan(conn, store)
+    assert {c.ident for c in plan.candidates} == {spare}
+    removed, skipped = gc.apply(conn, plan)
+    assert [c.ident for c in removed] == [spare] and not skipped
+    assert all(store.has(h) and index.get(conn, h) is not None for h in named)
