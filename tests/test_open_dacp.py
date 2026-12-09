@@ -20,8 +20,9 @@ from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
 from test_dacp_job_create import JOB_ID
 from test_dacp_mirror import mirror_world  # noqa: F401
-from test_dacp_round_commit import LOCAL, fault, finish, head
+from test_dacp_round_commit import LOCAL, fault, finish, head, start
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
+from test_dacp_run import event_payloads, run
 from test_dacp_takeover import commit_through, importing, local_inputs, pair  # noqa: F401
 from test_dhca_dispatch import NOW
 from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
@@ -221,13 +222,19 @@ def _heldout_items(world, n: int) -> None:
     world.inputs["eval_sets"] = world.artifact("eval sets", kind="dataset", data=tensorfile.encode_tokens(sets))
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
-                   reason="OPEN BUG DACP-10: create_job accepts a held-out set of more than 4096 items, but an eval "
-                   "report holds at most 4096 held-out flags per candidate, so the first held-out round, the last "
-                   "round and the final gate fail on every resume and the job never finishes")
 def test_create_job_refuses_more_heldout_items_than_an_eval_report_holds(world):
     _heldout_items(world, 4097)
     with pytest.raises(ValueError, match="4096"):
         world.create()
     assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
     assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
+
+
+def test_a_job_with_4096_heldout_items_finishes_its_heldout_round_and_final_gate(world, hera_home, monkeypatch):
+    _heldout_items(world, records.HELDOUT_MAX)
+    start(world, monkeypatch, rounds_max=1, eval_every=1, spot_num=0)
+    assert run(world) == "finished"
+    _, checkpoint = head(world)
+    assert checkpoint.round == 1 and checkpoint.heldout_n == 4096
+    [final] = [p["final_gate"] for p in event_payloads(world, "note") if "final_gate" in p]
+    assert final["counts"]["heldout"] == final["counts"]["covered"] == 4096

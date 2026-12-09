@@ -249,6 +249,11 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
         heldout = experiment_read.heldout_tasks(store, heldout_list)
         if len(heldout) != len(eval_tokens["heldout"]):
             raise ValueError("held-out list length differs from the heldout eval set")
+        # An eval report carries one held-out flag per item, at most HELDOUT_MAX of them, so a larger set could
+        # never finish a held-out round or the final gate.
+        if len(eval_tokens["heldout"]) > records.HELDOUT_MAX:
+            raise ValueError(f"the held-out set has more than the {records.HELDOUT_MAX} items an evaluation report "
+                             "can hold")
 
         parents = [index.label_id(content_hash)
                    for content_hash in (base_model, train_set, eval_sets, heldout_list)]
