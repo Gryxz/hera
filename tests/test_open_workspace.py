@@ -51,9 +51,6 @@ def _baseline(toy):
 
 # ---- WORKSPACE-1 --------------------------------------------------------------------------------
 @needs_non_root
-@pytest.mark.xfail(strict=True, reason="OPEN BUG WORKSPACE-1: _rm_tree's onerror chmods the path it could "
-                   "not unlink, and os.chmod follows a symlink there, so the file or folder it points to "
-                   "outside the tree is set to 0700")
 @REMOVERS
 def test_removal_never_chmods_through_a_symlink_in_the_tree(tmp_path, remove):
     f, d = _victims(tmp_path)
@@ -67,6 +64,27 @@ def test_removal_never_chmods_through_a_symlink_in_the_tree(tmp_path, remove):
     assert (oct(_mode(f)), oct(_mode(d))) == (oct(0o400), oct(0o500))
 
 
+@needs_non_root
+@REMOVERS
+def test_removal_never_chmods_a_hard_link_to_a_file_outside_the_tree(tmp_path, remove):
+    f, _d = _victims(tmp_path)
+    planted = tmp_path / "tree" / "a"
+    planted.mkdir(parents=True)
+    os.link(f, planted / "same-file")            # one inode: a chmod of the link is a chmod of f
+    os.chmod(planted, 0o500)
+    remove(tmp_path / "tree")
+    assert not os.path.lexists(tmp_path / "tree")
+    assert oct(_mode(f)) == oct(0o400)
+
+
+@needs_non_root
+def test_a_symlink_given_as_the_tree_is_neither_followed_nor_removed(tmp_path):
+    _f, d = _victims(tmp_path)
+    os.symlink(d, tmp_path / "link")
+    _rm_tree(tmp_path / "link")                  # rmtree refuses a link; nothing may be chmodded through it
+    assert os.path.islink(tmp_path / "link") and oct(_mode(d)) == oct(0o500)
+
+
 PLANT = ("import os\n"
          "for name, target in (('a', {file!r}), ('b', {folder!r})):\n"
          "    os.mkdir(name)\n"
@@ -75,8 +93,6 @@ PLANT = ("import os\n"
 
 
 @needs_non_root
-@pytest.mark.xfail(strict=True, reason="OPEN BUG WORKSPACE-1: cleaning up after verify() chmods, to 0700, "
-                   "files outside the checkout that candidate code pointed a symlink at")
 def test_verify_cleanup_leaves_files_outside_the_checkouts_alone(conn, toy, tmp_path):
     f, d = _victims(tmp_path)
     cs = freeze(conn, task_id="toy", requirements=REQUIREMENTS, checks=CHECKS, files=dict(CHECK_FILES))

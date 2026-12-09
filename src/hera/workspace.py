@@ -139,11 +139,22 @@ def find_escaping_symlinks(root) -> list[str]:
     return sorted(bad)
 
 
+def _open_dir(p) -> None:
+    """Add owner rwx to ``p`` if it is a real directory. Checked with lstat, so never through a
+    symlink: os.chmod follows one, and candidate code can plant a link to any file of the user."""
+    try:
+        st = os.lstat(p)
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(p, stat.S_IMODE(st.st_mode) | 0o700)
+    except OSError:
+        pass
+
+
 def _rm_tree(path: Path) -> None:
     def onerror(func, p, _exc):
         try:
-            os.chmod(os.path.dirname(p), 0o700)
-            os.chmod(p, 0o700)
+            _open_dir(os.path.dirname(p))
+            _open_dir(p)
             func(p)
         except OSError:
             pass
