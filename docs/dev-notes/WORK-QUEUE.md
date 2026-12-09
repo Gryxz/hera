@@ -395,7 +395,7 @@ record "needs a run outside Codex" under Questions and mark `[?]`; never edit a 
     tests/test_toolpack*.py` with both former xfails passing; `test_private_tmp_removed_even_if_child_locks_it`
     passes as a normal user. L2 recorded.
   - Source: old queue HW2; inventory HW2.
-- [ ] HW5 [HW=mac] Full suite on the Mac at the branch tip, default and under `HERA_GATEWAY=python`.
+- [x] HW5 (bac0b30, 2026-12-08; see Log) [HW=mac] Full suite on the Mac at the branch tip, default and under `HERA_GATEWAY=python`.
   - Read: MERGE-PLAYBOOK-GRYXZ.md section 6; RUST-SESSION-HANDOVER.md "Remaining" item 4.
   - Files: `docs/dev-notes/WORK-QUEUE.md` (Log only), `docs/dev-notes/RUST-SESSION-HANDOVER.md` (test baseline).
   - Accept: `env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy pytest` and the same with
@@ -635,3 +635,11 @@ Not loop items; Alex or Connor does them by hand. Step 0 order is in HANDOVER-AL
     script and the live calibration remain open.
   - [?] F3 follow-up: the malformed-PEM cross-check sees extra certificate-store entries on the cloud OpenSSL. It
     needs a strict certificate-loading ticket, or it waits for device verification.
+- HW5, 2026-12-08, M1 Pro, macOS, Python 3.12, normal user, proxy variables unset, branch tip `bac0b30`, four pytest
+  shards and a venv installed from that checkout:
+  - default gateway: 6121 passed, 186 skipped, 5 xfailed, 0 failed.
+  - `HERA_GATEWAY=python`: 6120 passed, 186 skipped, 5 xfailed, 1 failed. The failure was
+    `tests/test_never_leaving_labels.py::test_verdict_output_is_byte_identical_with_and_without_minting`
+    (`minted == plain` differs at index 8). It passed 10 of 10 runs alone under both gateways, so it is load
+    dependent. The verdict output appears to carry something timing-dependent; this is to be investigated as a
+    flake, not counted as a gateway difference.
