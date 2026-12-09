@@ -320,6 +320,9 @@ class EvalRequest(P.Message):
     salt: int = _F(SALT)
 
 
+HELDOUT_MAX = 4096          # design 4.2: `heldout_pass` is a list of at most 4096 flags, one per held-out item
+
+
 @dataclass(frozen=True, kw_only=True)
 class CandidateScore(P.Message):
     """Nested in `EvalReport`; not a record of its own."""
@@ -331,7 +334,7 @@ class CandidateScore(P.Message):
     regress_loss_e6: int = _F(E6)
     heldout_correct: int = _F(COUNT)
     heldout_n: int = _F(COUNT)
-    heldout_pass: tuple = _F(P.list_kind(P.BOOL, 4096))
+    heldout_pass: tuple = _F(P.list_kind(P.BOOL, HELDOUT_MAX))
 
 
 @register

@@ -36,6 +36,14 @@ def bundle_encode(deltas_by_slot: Mapping[int, tensorfile.Tensors]) -> tensorfil
     return out
 
 
+def bundle_layout(layout_: tensorfile.Layout, slots: int) -> tensorfile.Layout:
+    """The layout of the bundle `bundle_encode` writes when every slot 0 to `slots - 1` delivers a delta of
+    `layout_`: the largest bundle a round of a job with that many slots can commit."""
+    if type(slots) is not int or not 1 <= slots <= _MAX_SLOT + 1:
+        raise ValueError("slot count out of range")
+    return tuple(sorted((f"s{slot}/{name}", tuple(shape)) for slot in range(slots) for name, shape in layout_))
+
+
 def bundle_decode(tensors: Mapping) -> dict[int, tensorfile.Tensors]:
     out: dict[int, tensorfile.Tensors] = {}
     for full in tensors:

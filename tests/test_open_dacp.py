@@ -1,16 +1,18 @@
 """Open bugs found in src/hera/dacp/ and the DHCA worker path it uses (OPEN-BUGS.md, "Found while designing
-DACP"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes are invented."""
+DACP" and "Workflow hunt 2"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, ids and bytes
+are invented."""
 from __future__ import annotations
 
 import array
 import hashlib
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, checkpoints, coordinator, labels, mirror, records, rounds, tensorfile
+from hera.dacp import aggregate, checkpoints, coordinator, labels, localrun, mirror, records, rounds, seeds, tensorfile
 from hera.dacp import cli as dacp_cli
 from hera.dacp import store as dstore
 from hera.dacp.coordinator import RoundDriver
@@ -21,8 +23,9 @@ from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
 from test_dacp_job_create import JOB_ID
 from test_dacp_mirror import MIRROR_ID, _commit, mirror_world  # noqa: F401
-from test_dacp_round_commit import LOCAL, fault, finish, head
+from test_dacp_round_commit import LOCAL, fault, finish, head, start
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
+from test_dacp_run import event_payloads, run
 from test_dacp_takeover import commit_through, importing, local_inputs, pair, poison_checkpoint, run_b  # noqa: F401
 from test_dhca_dispatch import NOW
 from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
@@ -388,3 +391,177 @@ def test_a_mirrored_state_above_the_drift_cap_never_reaches_the_evaluator(pair):
     # only, which passes.
     assert evaluated == [checkpoints.load(b.objects, honest).state]
     assert (handover.adopted_checkpoint, handover.verified_rounds, handover.recomputed_ok) == (honest, 3, True)
+# ---------------------------------------------------------------- DACP-9
+
+class _StopBeforeCommit(Exception):
+    pass
+
+
+def _reads_as_a_card(digest: str):
+    """A scanner that finds in `digest` what the default scanners find in about 1 SHA-256 hex digest in 500: a digit
+    run that the payment-card rule reads as a card number (DR6 measured 40 quoted digests in 20,000)."""
+    needle = digest.encode("ascii")
+
+    def scan(data: bytes) -> list[str]:
+        return ["pii:payment_card"] if needle in data else []
+    return scan
+
+
+def _report_named_by_commit(driver, training, monkeypatch) -> str:
+    """The evaluation report hash that finishing `training` passes to `checkpoints.commit`. The commit is stopped,
+    so the round's transaction rolls back and the round stays SCREENING."""
+    named = []
+
+    def stop(*_args, eval_report_hash, **_kwargs):
+        named.append(eval_report_hash)
+        raise _StopBeforeCommit
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoints, "commit", stop)
+        with pytest.raises(_StopBeforeCommit):
+            driver.finish_round(training, LOCAL)
+    [report] = named
+    return report
+
+
+@pytest.mark.xfail(strict=True, raises=records.RecordError,
+                   reason="OPEN BUG DACP-9: the eval report has no salt, so when its SHA-256 hex holds a digit run "
+                   "the scanners block, the checkpoint record that names it has no clean salt and the round can "
+                   "never commit; the evaluation is deterministic, so every resume fails the same way")
+def test_round_commits_when_its_eval_report_hash_reads_as_a_card_number(world, monkeypatch):
+    driver = world.driver()
+    training = driver.run_training(1)
+    report = _report_named_by_commit(driver, training, monkeypatch)
+    before, _ = head(world)
+    assert dstore.load_round(world.conn, JOB_ID, 0, 1).state is rounds.RoundState.SCREENING
+
+    monkeypatch.setattr(world.gateway, "scanners", (*world.gateway.scanners, _reads_as_a_card(report)))
+    final = driver.finish_round(dstore.load_round(world.conn, JOB_ID, 0, 1), LOCAL)
+    assert final.state is rounds.RoundState.COMMITTED
+    after, checkpoint = head(world)
+    assert after != before and checkpoint.round == 1 and checkpoint.predecessor == before
+
+
+@pytest.mark.xfail(strict=True, raises=mirror.ImportRefused,
+                   reason="OPEN BUG DACP-9: the importer's own eval report has no salt, so when its SHA-256 hex holds "
+                   "a digit run the scanners block, the handover record that names it has no clean salt and the "
+                   "takeover is refused, the same way on every attempt")
+def test_takeover_is_adopted_when_the_importers_eval_report_hash_reads_as_a_card_number(pair, monkeypatch):
+    a, remote, b = pair
+    driver = commit_through(a, 1)
+    announced = mirror.find_heads(remote)[0]
+    local_inputs(a, b, driver.manifest)
+    # The import below evaluates the genesis state and the announced state; this is the report it gets.
+    state = checkpoints.load(a.objects, announced.checkpoint).state
+    measured = localrun.measure_unindexed(a.objects, b.gateway, announced.job, driver.manifest,
+                                          (driver.manifest.genesis_state, state), mirror._EVAL_SETS, LOCAL,
+                                          work_root=a.tmp)
+    report = records.record_hash(measured.report)
+
+    monkeypatch.setattr(b.gateway, "scanners", (*b.gateway.scanners, _reads_as_a_card(report)))
+    handover, _ = importing(b, remote, announced)
+    assert handover.adopted_checkpoint == announced.checkpoint and handover.verified_rounds == 1
+
+
+# ---------------------------------------------------------------- DACP-10
+
+def _heldout_items(world, n: int) -> None:
+    """Give the world's job inputs a held-out list and a heldout eval set of `n` invented items each."""
+    tasks = [f"heldout-{i:05d}" for i in range(n)]
+    world.inputs["heldout_list"] = world.artifact(
+        "held-out list", kind="dataset",
+        data=json.dumps({"format": "hera-heldout/1", "tasks": tasks}, sort_keys=True, separators=(",", ":")).encode())
+    sets, _ = tensorfile.decode_tokens(world.objects.get(world.inputs["eval_sets"]))
+    sets["heldout"] = [tensorfile.Example(i, i % 2, (1, 2)) for i in range(n)]
+    world.inputs["eval_sets"] = world.artifact("eval sets", kind="dataset", data=tensorfile.encode_tokens(sets))
+
+
+def test_create_job_refuses_more_heldout_items_than_an_eval_report_holds(world):
+    _heldout_items(world, 4097)
+    with pytest.raises(ValueError, match="4096"):
+        world.create()
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+    assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
+
+
+def test_a_job_with_4096_heldout_items_finishes_its_heldout_round_and_final_gate(world, hera_home, monkeypatch):
+    _heldout_items(world, records.HELDOUT_MAX)
+    start(world, monkeypatch, rounds_max=1, eval_every=1, spot_num=0)
+    assert run(world) == "finished"
+    _, checkpoint = head(world)
+    assert checkpoint.round == 1 and checkpoint.heldout_n == 4096
+    [final] = [p["final_gate"] for p in event_payloads(world, "note") if "final_gate" in p]
+    assert final["counts"]["heldout"] == final["counts"]["covered"] == 4096
+
+
+# ---------------------------------------------------------------- DACP-11
+
+_ALL_TARGETS = ("down_proj", "gate_proj", "k_proj", "o_proj", "q_proj", "up_proj", "v_proj")
+
+
+def _lora_layouts(layers: int, *, out: int = 4, rank: int = 8) -> tuple[tuple, tuple]:
+    """The B and A layouts `hera dacp job create` builds for layers 0 to `layers - 1` with all seven targets
+    (invented small shapes)."""
+    names = records.layout_names(0, layers - 1, _ALL_TARGETS)
+    return tuple((f"{n}.b", (out, rank)) for n in names), tuple((f"{n}.a", (rank, out)) for n in names)
+
+
+def test_create_job_refuses_a_job_whose_full_round_bundle_has_too_many_tensors(world):
+    b_layout, a_layout = _lora_layouts(80)          # 560 tensors per state; eight slots make a bundle of 4480
+    assert len(b_layout) <= tensorfile.MAX_TENSORS < 8 * len(b_layout)
+    with pytest.raises(ValueError, match="bundle"):
+        world.create(params=world.params(slots=8, layer_to=79, targets=_ALL_TARGETS),
+                     b_layout=b_layout, a_layout=a_layout)
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+    assert world.conn.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 0
+
+
+def test_create_job_refuses_a_job_whose_full_round_bundle_is_over_512_mib(world, monkeypatch):
+    """A Llama-3.1-8B-shaped layout with all seven targets at rank 64: one 336 MiB state fits, two slots do not.
+    The job is refused before any tensor file is built."""
+    out = {"q_proj": 4096, "k_proj": 1024, "v_proj": 1024, "o_proj": 4096, "gate_proj": 14336, "up_proj": 14336,
+           "down_proj": 4096}
+    fan_in = {**dict.fromkeys(out, 4096), "down_proj": 14336}
+    names = records.layout_names(0, 31, _ALL_TARGETS)
+    b_layout = tuple(sorted((f"{n}.b", (out[n.split(".")[1]], 64)) for n in names))
+    a_layout = tuple(sorted((f"{n}.a", (64, fan_in[n.split(".")[1]])) for n in names))
+    state = tensorfile.expected_size(b_layout, 0)
+    assert state <= tensorfile.MAX_BYTES < 2 * state
+
+    def no_tensor_files(*_args, **_kwargs):
+        pytest.fail("create_job started building tensor files before refusing the job")
+    monkeypatch.setattr(seeds, "make_a", no_tensor_files)
+    with pytest.raises(ValueError, match="bundle"):
+        world.create(params=world.params(slots=2, rank=64, layer_to=31, targets=_ALL_TARGETS),
+                     b_layout=b_layout, a_layout=a_layout)
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+
+
+def test_create_job_refuses_a_state_name_too_long_for_its_bundle_prefix(world):
+    name = "l0." + "q" * 89 + ".b"                  # 94 characters: a valid state name, 97 once prefixed with s0/
+    with pytest.raises(ValueError, match="bundle"):
+        world.create(params=world.params(slots=1), b_layout=((name, (4, 8)),), a_layout=((name[:-1] + "a", (8, 4)),))
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_jobs").fetchone()[0] == 0
+
+
+def test_a_round_whose_bundle_has_exactly_4096_tensors_commits(world, monkeypatch):
+    n = tensorfile.MAX_TENSORS // 2                 # two slots that both deliver make a bundle of exactly 4096
+    layouts = dict(b_layout=tuple(sorted((f"l{i}.q_proj.b", (1, 8)) for i in range(n))),
+                   a_layout=tuple(sorted((f"l{i}.q_proj.a", (8, 1)) for i in range(n))))
+    create = world.create
+    monkeypatch.setattr(world, "create", lambda **kwargs: create(**kwargs, **layouts))
+    driver = start(world, monkeypatch, spot_num=0)
+    assert finish(driver).state is rounds.RoundState.COMMITTED
+    _, checkpoint = head(world)
+    assert checkpoint.accepted_slots == (0, 1)
+    assert len(tensorfile.layout(world.objects.get(checkpoint.bundle))) == tensorfile.MAX_TENSORS
+
+
+def test_bundle_layout_is_the_layout_of_the_bundle_a_full_round_writes():
+    layout = (("l0.q_proj.b", (4, 2)), ("l0.v_proj.b", (4, 2)))
+    zeros = tensorfile.zeros_like(layout)
+    for slots in (1, 2, 8):
+        written = tensorfile.encode(checkpoints.bundle_encode(dict.fromkeys(range(slots), zeros)))
+        assert checkpoints.bundle_layout(layout, slots) == tensorfile.layout(written)
+    for slots in (0, 9, True, "2"):
+        with pytest.raises(ValueError, match="slot count"):
+            checkpoints.bundle_layout(layout, slots)
