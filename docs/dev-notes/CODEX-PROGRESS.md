@@ -31,13 +31,36 @@ Phase: B (DACP and convergence)
 
 ## Questions
 
-- DACP checkpoint provenance | How should zero SGD momentum be represented when it is byte-identical to genesis state? After two commits its accumulated label ancestry includes worker outputs, and the original round-three preflight rejects that lineage. T27 was verified on legitimate Nesterov rounds with distinct worker deltas.
+- DACP checkpoint provenance | How should zero SGD momentum be represented when it is byte-identical to genesis state? After two commits its accumulated label ancestry includes worker outputs, and the original round-three preflight rejects that lineage. T27 was verified on legitimate Nesterov rounds with distinct worker deltas. Answered (DACP-ARCHITECT-ANSWERS-2026-12-02.md section 10): both refusals stay; new ticket T37 (no-alias rule) reuses the predecessor's momentum when its tensors are unchanged and gives each job its own genesis object, after a strict-xfail test for OPEN BUG DACP-F4. Not built yet.
 
-- T33 | Which preflight result contract should carry the A/B layouts? The strict report constructor rejects extra fields and the ticket does not define an alternate path.
-- T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing.
+- T33 | Which preflight result contract should carry the A/B layouts? The strict report constructor rejects extra fields and the ticket does not define an alternate path. Answered (section 2): `PreflightReport` and `preflight()` stay strict; a separate header-only `TrainerBackend.layout` runs behind `hera dacp preflight --emit-layout`. Built in 9d16951.
+- T34 | The CUDA/CPU backend inherits the T33 preflight layout requirement. Confirm the layout transport for both backend paths before implementing. Answered (section 3): one contract covers `mlx`, `torch-cuda` and `torch-cpu`. Built in 3cd21f7.
 
-- T31 | What approved dependency path can connect the worker monitor to the capability sampler and DACP eligibility policy while preserving the worker import allowlist? T31 requires both dependencies, which the existing allowlist excludes.
+- T31 | What approved dependency path can connect the worker monitor to the capability sampler and DACP eligibility policy while preserving the worker import allowlist? T31 requires both dependencies, which the existing allowlist excludes. Answered (section 1): a sibling monitor process (`python -m hera.dacp.yieldmon`) reaches the worker only through control files and a heartbeat, so the allowlist is unchanged. Built in 45bb607.
 - PROMO-1 | Should an open dispute also block a human rollback or a human override of a disputed HOLD?
+
+- GC-5 | Should gc's oversize-manifest refusal (ARTIFACTS-3: an object over 64 MiB whose first 12 bytes are
+  `{"entries":[` stops gc with `GcError`) still apply to objects gc reaches only through an accepted job's output
+  record, that is the record's tree and the files in it? Since 62d9544 these are roots for as long as the record, and
+  `job_results` is append-only, so one such object stops every later `hera artifact gc` for good. A remote worker can
+  send one, and a repository file can bring one in through `hera verify --worker`. Options:
+  1. Keep the refusal everywhere and add an owner override that marks one object as not a tree.
+  2. Treat such an object below a record's tree as a leaf, without the refusal: no over-limit manifest can be parsed
+     anyway. Keep the refusal for pinned, referenced and fresh objects and the trees they reach. A wider variant skips
+     the refusal for every object with a `worker:` origin, which also covers `dacp_slots.delta_hash`. The GC-5 test
+     follows this option.
+  3. Refuse only when the object also ends as a canonical manifest does (`],"format":"hera-tree/1"}`). This stops
+     honest data files from matching, but not a crafted object.
+  4. In the dispatcher, also cap the tree at `MAX_TREE_MANIFEST_BYTES` when the worker lists it among its outputs.
+     This closes the record-tree case for new results only.
+
+  See OPEN-BUGS.md GC-5 and `tests/test_open_gc.py`.
+- GC-2 | gc now keeps what an accepted command output record names (62d9544, refined by GC-4): the record's tree, read
+  like any other root tree, and its stdout and stderr, kept as byte streams and never read (the module docstring of
+  `src/hera/artifacts/gc.py`). The roots in docs/ARTIFACTS.md section 8, the owner-approved W1 spec, do not list this
+  yet, and `job_results.output_manifest_hash` holds the record (docs/INFERENCE.md section 5), not a tree manifest as
+  its name suggests. Confirm the rule and add it to section 8's roots, or say how a job result's outputs should stay
+  rooted instead.
 
 ## Log
 

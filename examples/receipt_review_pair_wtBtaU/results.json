@@ -1,0 +1,83 @@
+{
+  "local": {
+    "hits": {
+      "J": {
+        "events": [
+          "stage",
+          "print",
+          "lose",
+          "retry",
+          "poll"
+        ],
+        "step": 5,
+        "invariant": "receipt",
+        "observed": false,
+        "expected": true
+      }
+    },
+    "unconfirmed": [],
+    "false_alarms": [],
+    "abstained": [
+      "K",
+      "L",
+      "M"
+    ],
+    "candidate_transitions": 20,
+    "reference_transitions": 20,
+    "unused_per_machine": 12
+  },
+  "claude": {
+    "status": "missing"
+  },
+  "codex": {
+    "hits": {
+      "J": {
+        "events": [
+          "stage",
+          "print",
+          "lose",
+          "retry",
+          "poll"
+        ],
+        "step": 5,
+        "invariant": "receipt",
+        "observed": false,
+        "expected": true
+      },
+      "K": {
+        "events": [
+          "stage",
+          "rotate",
+          "rotate",
+          "print"
+        ],
+        "step": 4,
+        "invariant": "ticket",
+        "observed": 0,
+        "expected": null
+      },
+      "M": {
+        "events": [
+          "stage",
+          "print",
+          "lose",
+          "retry",
+          "reboot",
+          "poll"
+        ],
+        "step": 6,
+        "invariant": "receipt",
+        "observed": false,
+        "expected": true
+      }
+    },
+    "unconfirmed": [],
+    "false_alarms": [],
+    "abstained": [
+      "L"
+    ],
+    "candidate_transitions": 15,
+    "reference_transitions": 15,
+    "unused_per_machine": 17
+  }
+}

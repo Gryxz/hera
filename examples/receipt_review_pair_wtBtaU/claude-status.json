@@ -1,0 +1,12 @@
+{
+  "reviewer": "claude",
+  "status": "rejected",
+  "prompt_sha256": "99627d3ef42144a1cf45f749045808fb5dd1678b936d66e34257474e90ca5a50",
+  "exit_code": 0,
+  "rejected_phase": "after_init",
+  "event_tag": "bbc5e661e106c6dc",
+  "subtype_tag": "0141d45a8fb7e024",
+  "reason": "unknown Claude event",
+  "wall_s": 5.579471374861896,
+  "max_child_rss_mib": 205.59375
+}

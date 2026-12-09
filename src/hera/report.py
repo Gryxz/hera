@@ -118,10 +118,7 @@ def _fallback_receipt(conn: sqlite3.Connection, task_id: str, commit: str | None
     return None
 
 
-def attempt_records(conn: sqlite3.Connection, *, since: float | None = None,
-                    task_id: str | None = None) -> list[AttemptRecord]:
-    """One record per finished attempt, ordered by task then attempt number. ``since`` is a Unix time:
-    only attempts started at or after it. A running attempt has no record yet."""
+def _attempt_scope(since: float | None, task_id: str | None) -> tuple[str, list]:
     where, args = ["status != 'running'"], []
     if since is not None:
         where.append("started_at >= ?")
@@ -129,7 +126,25 @@ def attempt_records(conn: sqlite3.Connection, *, since: float | None = None,
     if task_id is not None:
         where.append("task_id = ?")
         args.append(task_id)
-    rows = conn.execute(f"SELECT * FROM attempts WHERE {' AND '.join(where)} ORDER BY task_id, seq", args).fetchall()
+    return " AND ".join(where), args
+
+
+def attempt_listing(conn: sqlite3.Connection, *, since: float | None, task_id: str | None,
+                    limit: int) -> list[sqlite3.Row]:
+    """Read only the columns exposed in a scoped HTML report."""
+    where, args = _attempt_scope(since, task_id)
+    return conn.execute(
+        f"SELECT task_id, seq, id, started_at, status FROM attempts WHERE {where} ORDER BY task_id, seq LIMIT ?",
+        (*args, limit),
+    ).fetchall()
+
+
+def attempt_records(conn: sqlite3.Connection, *, since: float | None = None,
+                    task_id: str | None = None) -> list[AttemptRecord]:
+    """One record per finished attempt, ordered by task then attempt number. ``since`` is a Unix time:
+    only attempts started at or after it. A running attempt has no record yet."""
+    where, args = _attempt_scope(since, task_id)
+    rows = conn.execute(f"SELECT * FROM attempts WHERE {where} ORDER BY task_id, seq", args).fetchall()
     out: list[AttemptRecord] = []
     by_task: dict[str, list] = {}
     for r in rows:
@@ -254,15 +269,18 @@ def _pass_rates(records, key) -> dict:
 def _candidate_outcomes(records, select) -> tuple[int, int]:
     """(evaluated, passed) over the candidates of the records ``select`` picks: a candidate is
     evaluated once any of its attempts was verified, and passed if any of them passed."""
-    evaluated = passed = 0
+    selected: set[tuple[str, str]] = set()
+    evaluated: set[tuple[str, str]] = set()
+    passed: set[tuple[str, str]] = set()
     for r in records:
-        if not select(r):
-            continue
-        same = [o for o in records if o.task_id == r.task_id and o.candidate == r.candidate]
-        if any(o.verdict is not None for o in same):
-            evaluated += 1
-            passed += any(o.passed for o in same)
-    return evaluated, passed
+        key = (r.task_id, r.candidate)
+        if select(r):
+            selected.add(key)
+        if r.verdict is not None:
+            evaluated.add(key)
+            if r.passed:
+                passed.add(key)
+    return len(selected & evaluated), len(selected & passed)
 
 
 def check_health(conn: sqlite3.Connection, task_ids) -> dict:

@@ -144,6 +144,36 @@ _RANK = P.int_kind(1, 64)
 _SLOTS = P.int_kind(1, 8)
 
 
+LAYOUT_MAX_BYTES = 65_536
+
+
+def layout_names(layer_from: int, layer_to: int, targets: list[str] | tuple[str, ...]) -> list[str]:
+    """Validate a layout request and return its exact ASCII-ordered names."""
+    SMALL.check(layer_from, "layer_from")
+    SMALL.check(layer_to, "layer_to")
+    if layer_from > layer_to or type(targets) not in (list, tuple) or not 1 <= len(targets) <= 7:
+        raise RecordError("invalid layout request")
+    for target in targets:
+        _TARGET.check(target, "target")
+    if list(targets) != sorted(set(targets)):
+        raise RecordError("layout targets must be distinct and sorted")
+    return sorted(f"l{layer}.{module}" for layer in range(layer_from, layer_to + 1) for module in targets)
+
+
+def validate_layout(obj, layer_from: int, layer_to: int, targets: list[str] | tuple[str, ...]) -> list:
+    """Check all names, order, and matrix dimensions against the layout request."""
+    names = layout_names(layer_from, layer_to, targets)
+    if type(obj) is not list or len(obj) != len(names):
+        raise RecordError("incorrect layout entry count")
+    for name, row in zip(names, obj):
+        if type(row) is not list or len(row) != 3 or type(row[0]) is not str or row[0] != name:
+            raise RecordError("incorrect layout name or entry")
+        for dim in row[1:]:
+            if type(dim) is not int or not 1 <= dim <= 2**31 - 1:
+                raise RecordError("invalid layout dimension")
+    return obj
+
+
 def _fail(msg: str):
     raise P.ProtocolError(msg)
 
@@ -290,6 +320,9 @@ class EvalRequest(P.Message):
     salt: int = _F(SALT)
 
 
+HELDOUT_MAX = 4096          # design 4.2: `heldout_pass` is a list of at most 4096 flags, one per held-out item
+
+
 @dataclass(frozen=True, kw_only=True)
 class CandidateScore(P.Message):
     """Nested in `EvalReport`; not a record of its own."""
@@ -301,7 +334,7 @@ class CandidateScore(P.Message):
     regress_loss_e6: int = _F(E6)
     heldout_correct: int = _F(COUNT)
     heldout_n: int = _F(COUNT)
-    heldout_pass: tuple = _F(P.list_kind(P.BOOL, 4096))
+    heldout_pass: tuple = _F(P.list_kind(P.BOOL, HELDOUT_MAX))
 
 
 @register

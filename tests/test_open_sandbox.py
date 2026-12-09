@@ -101,9 +101,6 @@ def _commit_tree(repo: TaskRepo, entries) -> str:
              "-m", "probe")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SANDBOX-4: workspace._materialize on a case-insensitive "
-                   "volume follows a committed symlink 'A' when creating parents of 'a/b/c/x' and "
-                   "mkdirs outside the verification checkout before the escape check fires")
 def test_checkout_never_creates_directories_outside(hera_home, tmp_path):
     src = tmp_path / "src"
     src.mkdir()
@@ -124,3 +121,66 @@ def test_checkout_never_creates_directories_outside(hera_home, tmp_path):
     with pytest.raises(ValueError):
         repo.verification_checkout(commit)
     assert list(outside.iterdir()) == [], "directories were created outside the checkout"
+
+
+# ---- SANDBOX-5 ----------------------------------------------------------------------------------
+_READ_PROBE = ("import os, sys\n"
+               "for p in sys.argv[1:]:\n"
+               "    try:\n"
+               "        if os.path.isdir(p):\n"
+               "            os.listdir(p)\n"
+               "        else:\n"
+               "            with open(p, 'rb') as f:\n"
+               "                f.read(1)\n"
+               "        print('READ', p)\n"                       # never what was read
+               "    except OSError as e:\n"
+               "        print('DENIED', p, e.errno)\n")
+
+
+def _unified_log_paths() -> list[str]:
+    """Each unified-log folder this user may list outside the sandbox and one file in it this user may
+    read (a .tracev3 log where there is one), under both spellings: /var is a link to /private/var."""
+    out: list[str] = []
+    for root, suffix in (("/private/var/db/diagnostics", ".tracev3"), ("/private/var/db/uuidtext", "")):
+        if not os.access(root, os.R_OK | os.X_OK):
+            continue
+        out.append(root)
+        for dirpath, _dirnames, filenames in os.walk(root):
+            hits = [os.path.join(dirpath, n) for n in sorted(filenames)
+                    if n.endswith(suffix) and os.access(os.path.join(dirpath, n), os.R_OK)]
+            if hits:
+                out.append(hits[0])
+                break
+    return out + [p.replace("/private/var/", "/var/", 1) for p in out]
+
+
+@needs_seatbelt
+def test_sandboxed_code_cannot_read_the_unified_log(tmp_path):
+    targets = _unified_log_paths()
+    if not targets:
+        pytest.skip("this user cannot read the unified log outside the sandbox either")
+    r = sandbox.run([PY, "-c", _READ_PROBE, *targets], cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.decode().splitlines()
+    assert len(lines) == len(targets) and all(ln.startswith("DENIED ") for ln in lines), lines
+
+
+@needs_seatbelt
+def test_unified_log_stays_unreadable_under_a_read_only_path_that_holds_it(tmp_path):
+    targets = _unified_log_paths()
+    if not targets:
+        pytest.skip("this user cannot read the unified log outside the sandbox either (not an admin)")
+    near = [p for p in ("/etc/localtime",) if os.access(p, os.R_OK)]   # time zone data in /private/var/db
+    r = sandbox.run([PY, "-c", _READ_PROBE, *near, *targets], cwd=tmp_path, read_only=["/private/var/db"])
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.decode().splitlines()
+    assert [ln.split()[0] for ln in lines] == ["READ"] * len(near) + ["DENIED"] * len(targets), lines
+
+
+def test_unified_log_deny_comes_after_every_read_allow_in_the_profile():
+    prof = sandbox._sbpl_profile(cwd="/c", tmp="/t", read_only=["/private/var/db"], writable=[], deny_read=[])
+    lines = prof.splitlines()
+    rule = [i for i, ln in enumerate(lines) if '"/private/var/db/diagnostics"' in ln]
+    assert len(rule) == 1 and lines[rule[0]].startswith("(deny file-read-data ")
+    assert '(subpath "/private/var/db/uuidtext")' in lines[rule[0]]
+    assert not [ln for ln in lines[rule[0] + 1:] if ln.startswith("(allow file-read")]

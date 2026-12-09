@@ -321,6 +321,11 @@ owner, mark `WAITING-OWNER` with that part's name and stop.
 
 **L4a (PC): start the worker and turn pairing on.**
 
+For a DACP training check, start `python -m hera.dacp.yieldmon --control-dir DIR` as the same user after the
+train-enabled worker creates its configured `control_dir`. Use the same directory for both processes.
+Verify the monitor is running before sending a train offer. The base DHCA pairing exercise below uses a jobs
+worker without DACP training enabled.
+
 ```bash
 # scratch home first (section B3), then:
 PC_ADDR="<the PC_ADDR value from Owner notes in the ledger>"

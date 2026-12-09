@@ -35,6 +35,8 @@ def healthy(tmp_path, monkeypatch):
     db.connect(paths.db_path()).close()
     shutil.copy(ROOT / "config" / "hera.example.toml", paths.config_path())
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-SECRET-VALUE-1234")
+    for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):    # doctor rightly WARNs on an ambient
+        monkeypatch.delenv(k, raising=False)                               # proxy; a healthy machine has none
     monkeypatch.setattr(doctor, "_git_version", lambda: ("/usr/bin/git", (2, 43, 0)))
     monkeypatch.setattr(doctor.sandbox, "detect_mechanism", lambda: "bwrap")
     monkeypatch.setattr(nodeenv, "find_node", lambda explicit=None: "/opt/node/bin/node")

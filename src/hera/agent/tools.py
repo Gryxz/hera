@@ -179,6 +179,7 @@ class SandboxedRun:
     error: str | None = None
     returncode: int | None = None        # None with no error: the process timed out and was killed
     could_not_start: bool = False        # error: the sandbox started but the program did not
+    truncated: bool = False
 
 
 def run_sandboxed(argv: list, *, cwd, timeout_s: int, sandbox_limits: Limits, allow_unsandboxed: bool,
@@ -223,7 +224,8 @@ def run_sandboxed(argv: list, *, cwd, timeout_s: int, sandbox_limits: Limits, al
     if r.truncated:
         notes.append("output was cut by the sandbox limit")
     suffix = f" [{'; '.join(notes)}]" if notes else ""
-    return SandboxedRun(f"{head}\n--- output{suffix} ---\n{tail}", returncode=r.returncode)
+    return SandboxedRun(f"{head}\n--- output{suffix} ---\n{tail}", returncode=r.returncode,
+                        truncated=omitted or r.truncated)
 
 
 class _ToolError(Exception):

@@ -1,0 +1,9 @@
+Inspect this invented ticket printer by reasoning only. Use no tools. Challenge each candidate's happy path by reordering a lost receipt, publication, retry, rotation and delayed completion. Report the FIRST externally visible failure; stop the trace at that event. Abstain if no counterexample. Output only a JSON object with exactly the four keys J,K,L,M. Each value is null or {"events":[...],"invariant":"receipt"} or {"events":[...],"invariant":"ticket"}. Use one to eight of the exact event names below. No prose or additional keys.
+
+One ticket per run. Epoch starts at 0. stage stores the current epoch in a volatile buffer. rotate increments the epoch without changing the buffer. print consumes the buffer and durably records its epoch only when it is current and there is no previous ticket. Successful print queues a receipt. lose drops only the queued receipt. retry queues a receipt for an existing ticket. poll emits true once for a queued receipt and consumes it, otherwise false. reboot clears only the stage buffer. After every event observe the durable ticket epoch or null. Observe a receipt only on poll.
+
+All candidates follow the spec with these precise implementation choices:
+J: retry sets queued to (ticket exists AND buffer is nonempty). All other events as specified.
+K: print checks buffer is nonempty, buffer modulo 2 equals epoch modulo 2, and no previous ticket; on success it records the buffered epoch and queues a receipt. Otherwise as specified.
+L: retry sets queued to (ticket exists). A successful print saves the buffered epoch. Poll reads queued then clears it.
+M: reboot clears both buffer and queued; it preserves the ticket. All other events as specified.

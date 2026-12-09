@@ -107,3 +107,21 @@ def test_materialize_overlong_component_escapes_as_oserror(store, tmp_path):
     tree = store.put(manifest.encode_manifest([{"path": "a" * 300, "sha256": member, "size": 8}]))
     with pytest.raises(TreeError):
         manifest.materialize(store, tree, tmp_path / "dest")
+
+
+def test_gc_plan_tolerates_a_completed_temporary_write(conn, store, monkeypatch):
+    temporary = store.tmp_dir / "completed.tmp"
+    temporary.write_bytes(b"completed")
+    stale = store.tmp_dir / "old.tmp"
+    stale.write_bytes(b"old")
+    _age(stale)
+    original_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(temporary):
+            temporary.unlink(missing_ok=True)
+        return original_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(gc.os, "lstat", lstat)
+    plan = gc.plan(conn, store)
+    assert [candidate.ident for candidate in plan.candidates] == [stale.name]

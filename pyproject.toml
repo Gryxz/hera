@@ -11,6 +11,8 @@ dependencies = []            # core is standard library only (DA-1)
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+dacp-mlx = ["mlx", "mlx-lm"]
+dacp-cuda = ["torch", "transformers", "safetensors"]
 
 [project.scripts]
 hera = "hera.cli:main"
@@ -19,7 +21,7 @@ hera = "hera.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-hera = ["store/*.sql"]
+hera = ["store/*.sql", "_native/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

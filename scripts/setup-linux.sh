@@ -6,6 +6,9 @@
 # package manager; the system asks for the password, this script never reads it. Never pipes curl
 # to sh, never adds a repository or key, never runs pip outside .venv, never changes sysctl,
 # AppArmor, SELinux or the firewall.
+# If Rust (cargo) is already installed, it also builds HERA's two optional native binaries from rust/
+# (cargo fetches the crates pinned in rust/Cargo.lock). It never installs Rust, and a failed build
+# does not fail setup: HERA then uses its Python transport.
 set -euo pipefail
 
 # The ONLY packages this script can ever install. Literals: no flag, variable or file can change them.
@@ -263,6 +266,35 @@ if ! "$VENV/bin/python" -m pip install -q -e "$target" >/dev/null 2>"$PIPLOG"; t
 fi
 rm -f "$PIPLOG"
 ok "HERA installed in $VENV"
+
+# f2) the native binaries hera-gateway and hera-gpu (optional; docs/COMPATIBILITY.md, "Native binaries (Rust)").
+# Built only when cargo is already on PATH; setup never installs Rust. cargo runs inside rust/ because rustup
+# reads the pinned toolchain from rust-toolchain.toml in the current folder, and RUSTUP_AUTO_INSTALL=0 stops
+# rustup from downloading that toolchain when it is missing. The old copies are removed first, so without
+# cargo, or after a failed build, HERA really does use its Python transport, as the message says.
+NATIVE="$REPO/src/hera/_native"
+# Called as an `if` condition, where set -e is off, so each step stops it explicitly on failure.
+build_native() {  # $1 = file that receives cargo's output
+  (cd "$REPO/rust" && RUSTUP_AUTO_INSTALL=0 cargo build --release --locked --target-dir "$REPO/rust/target" \
+     -p hera-gateway -p hera-gpu) >"$1" 2>&1 || return 1
+  mkdir -p "$NATIVE" || return 1
+  cp "$REPO/rust/target/release/hera-gateway" "$REPO/rust/target/release/hera-gpu" "$NATIVE/" || return 1
+  chmod 755 "$NATIVE/hera-gateway" "$NATIVE/hera-gpu"
+}
+rm -f "$NATIVE/hera-gateway" "$NATIVE/hera-gpu"
+if ! have cargo; then
+  echo "Rust (cargo) was not found, so HERA will use its Python transport; this is fine."
+else
+  echo "Building HERA's native binaries with cargo (this can take a few minutes)..."
+  CARGOLOG="$(mktemp "${TMPDIR:-/tmp}/hera-cargo.XXXXXX")"
+  if build_native "$CARGOLOG"; then
+    rm -f "$CARGOLOG"
+    ok "Native binaries hera-gateway and hera-gpu in $NATIVE"
+  else
+    rm -f "$NATIVE/hera-gateway" "$NATIVE/hera-gpu"
+    echo "! The native binaries did not build (cargo's output: $CARGOLOG), so HERA will use its Python transport; setup continues."
+  fi
+fi
 
 # g) hera init (safe to repeat; skipped when the store already exists)
 if [ -f "$HHOME/state.sqlite" ]; then

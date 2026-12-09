@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "settings": {"collection": "one isolated installed-client turn per arm", "tools": "disabled", "reply_bytes": 16384, "candidate_events_per_case": 8, "reference_events_per_case": 8, "max_traces_per_case": 2, "model": "same resolved model and unchanged client settings within each provider pair"},
+  "arms": ["neutral", "adversarial"],
+  "clients": ["claude", "codex"]
+}

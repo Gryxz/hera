@@ -1,0 +1,9 @@
+{
+  "model": "mlx-community/Qwen3.5-9B-OptiQ-4bit",
+  "assembly_s": 19.20702137495391,
+  "verify_s": 1.5291618332266808,
+  "direct_ok": true,
+  "assembled_ok": true,
+  "direct_sha256": "841007052e2a660335f4e7718af469efcbe4feee19bc0ba24e397461b5e9ffc3",
+  "artifact_sha256": "841007052e2a660335f4e7718af469efcbe4feee19bc0ba24e397461b5e9ffc3"
+}

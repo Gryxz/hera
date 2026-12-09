@@ -769,6 +769,11 @@ well under a second per round (measured here). Wall-clock share is an acceptance
 - **Roots.** The v15 tables reference artifacts with foreign keys, and T10 adds each column to `REFERENCING_TABLES`
   (`artifacts/index.py:38-50`), so gc keeps them. The canonical head of each job is also pinned
   (`index.pin(conn, hash, "dacp:<job_id>:head", actor="rule:dacp-head")`), and the pin moves at each commit.
+  Job inputs that are not table columns (`eval_sets`, `a_file`) are experiment `input` links (`eval-sets`,
+  `lora-a`), written in the job-creating transaction by both `create_job` and the takeover import; gc keeps them
+  through `experiment_artifacts.hash`. `run_job` adds the two links for a job created before this rule, and refuses
+  with a `ValueError` naming the hash, before any round work, when an input is already gone; it never re-creates
+  one (architect answer 2026-12-02, section 15).
 - **Open bugs that must be fixed first.** ARTIFACTS-1 (gc deletes members of a tree that became a root after
   planning) and ARTIFACTS-2 (gc deletes a `.part` that is receiving slices) can corrupt a run if `hera artifact gc
   --apply` runs during training. ARTIFACTS-3 (trees over 64 MiB of manifest) does not apply to DACP's small trees but
@@ -778,6 +783,21 @@ well under a second per round (measured here). Wall-clock share is an acceptance
   referenced through `dacp_slots`; bundles through `dacp_checkpoints`.
 - **Worker disk.** A worker's store is never collected (appendix A, F2). M1 documents a manual cleanup command for
   the worker's `store_root` between jobs.
+- **No aliasing (T37; architect answer 2026-12-02, section 10).** The index keeps the first origin of a hash and a
+  label only ever gains parents, so a file the coordinator writes must never land on a byte-identical object that
+  already exists (OPEN-BUGS DACP-F4). A tensor file derived from worker data (evaluation candidates, the pre-gate
+  new state, and the state, momentum and bundle of `checkpoints.commit`) takes the first salt whose hash is neither
+  scanner-blocked nor already indexed (`labels.put_tensors(..., fresh=True)`). The one exception is a `local:dacp`
+  object whose label already lists every requested parent: a re-put after a restart, which changes no label, and
+  the way `commit` reuses the pre-gate state, whose parents include the manifest and the head checkpoint. A state or
+  momentum whose tensors equal the predecessor's (the SGD momentum) names the predecessor's file and writes no
+  label; the gate then evaluated the same tensors at another salt. Each job has its own genesis objects:
+  `create_job` writes `genesis_state` at the first salt that no indexed object has, `checkpoints.genesis` checks
+  that stored file and adds only the manifest as a parent, and the zero momentum takes such a salt too.
+  `recompute` and `_genesis_ok` read the salt from each file, so any salt verifies here and on an importer (6.4
+  step 4 is unchanged). No label is ever repaired: a job created before T37 whose genesis label gained worker
+  ancestry stays refused at preflight, and only a job created after T37 gets its own genesis. Known limit: salts
+  stop at 4095 and each job uses two salts of its layout's zero file, so at the cap `create_job` fails closed.
 
 ### 6.1a Scan cost and the base weights (architect answer, 2026-12-02)
 
@@ -840,7 +860,7 @@ code_commit=...)`; the kind and the `train-shard` role already exist, `store/db.
 | When | Ledger call |
 |---|---|
 | Job start | `append(exp, "started", {"job": manifest_hash})` |
-| Slot accepted or rejected | `records.add_contribution(exp, worker_id=..., role="train-shard", input_hash=<round spec>, output_hash=<delta>, lease_id=<lease job id>, started=..., finished=...)` (data, never evidence) |
+| Slot accepted or rejected | `records.add_contribution(exp, worker_id=..., role="train-shard", input_hash=<round spec>, output_hash=<delta if its index origin is this worker, else this worker's receipt; none when the receipt cannot be bound>, lease_id=<lease job id; none when the accepted lease and result tree cannot be bound>, started=..., finished=...)` (data, never evidence) |
 | Round end | `append(exp, "metric", {"step": round, "name": "probe_loss_e6", "value": ...})`, likewise `accepted`, `rejected`, `wire_bytes`, and `heldout_correct` when measured |
 | Commit | `link(exp, "output", "checkpoint", <checkpoint record hash>)`; `append(exp, "checkpoint", {"round": r, "hash": ...})` |
 | Rollback or abandon | `append(exp, "note", {"round": r, "event": "rolled_back", "reason": ...})` |
@@ -852,6 +872,8 @@ code_commit=...)`; the kind and the `train-shard` role already exist, `store/db.
 - *Manual:* `hera dacp rollback JOB --to-round K --by human:<name>` moves the head pin to the checkpoint of round K
   on the current lineage and records a `note`. Later checkpoints stay in the store (nothing is deleted); the next
   round starts a new lineage (`lineage + 1`) from K, so two checkpoints with the same round never share a lineage.
+  A finished job cannot be rolled back. Continuing from an earlier round of a finished job is an M2 fork and needs
+  its own design. Rolling back a stopped job resumes it (architect answers 2026-12-02, section 11).
 - `experiments.promotion.decide` is the final gate's rule. `rollback_due` is not used in M1 (there is no live use of
   the adapter yet).
 
@@ -882,7 +904,7 @@ the result.
 ### 7.1 What `capability.py` gains (T31)
 
 `CapabilityRecord` has `on_battery`, `cpu_load_1m`, `ram_available_gb` and per-GPU `vram_free_gb`
-(`capability.py:49-56`, `80-104`), and no thermal field.
+alongside the thermal fields below.
 
 | New field | Source | Unknown when |
 |---|---|---|
@@ -905,13 +927,13 @@ whether the GPU is reachable inside it. `ProbeReply` is unchanged (the worker's 
 - An unknown field never pauses (this is courtesy to the device owner, not a privacy or verdict decision), and it is
   recorded as unknown.
 
-The worker program samples every 10 s outside the sandbox.
-- **Before a round:** if the state is not `RUN` the worker answers the offer `busy` (an existing reply,
-  `dhca/protocol.py:236`); the slot goes back to OPEN and another worker may take it.
-- **During a round:** on `PAUSE` the worker creates the file `yield` in its control directory, which the sandbox sees
+The worker's sibling monitor process samples every 10 s outside the sandbox and publishes a `monitor` heartbeat.
+- **Before a round:** the worker answers a train offer `busy` unless the heartbeat is within 30 seconds and both
+  control flags are absent. The slot goes back to OPEN and another worker may take it.
+- **During a round:** on `PAUSE` the monitor creates the file `yield` in the worker's control directory, which the sandbox sees
   read-only. The trainer checks for it after every step; when present it writes the delta and a receipt with
   `yielded = true` and exits. A partial delta with `steps_done ≥ min_steps` is a valid contribution; a smaller one is
-  dropped. On `THROTTLE` the worker creates `throttle`, and the trainer sleeps for one step's measured duration after
+  dropped. On `THROTTLE` the monitor creates `throttle`, and the trainer sleeps for one step's measured duration after
   each step.
 - **Resume:** there is no resume inside a round. The worker takes part again in the next round it is offered, from
   the then-current head. "Checkpoint every N local steps" is therefore unnecessary in M1: the global checkpoint is

@@ -1,5 +1,8 @@
 # Convergence playbook for gryxz
 
+> **Executed.** F1 (1c5494c), F2 (13eadfc) and F3 (a2f3868) landed, the convergence merged to `main` as PR 20, and
+> the claude branch took PR 20 in with the merge b26cdec. The plan below is kept as a record.
+
 Merge `main`, PR Gryxz/hera#19 (`loop/20261202`), `origin/integration` and `claude/happy-maxwell-l62nng` into one
 branch. gryxz runs this by hand or with an agent (D-MERGE in `OWNER-DECISIONS-2026-12-02.md`). The session that wrote
 this playbook only analysed and dry-ran it. It did not merge, commit to or push any Codex branch.

@@ -55,11 +55,16 @@ pub enum IpcError {
 
     /// The header does not match the schema of its `type`: an unknown, missing, duplicated or
     /// mistyped field.
+    ///
+    /// Both positions are 0 for every protocol 1 message: the messages are internally tagged
+    /// enums, which serde buffers before it checks the schema, so `serde_json` reports none.
     #[error("the message header does not match its type's schema (line {line}, column {column})")]
     InvalidMessage {
-        /// Line of the error in the header, counted from 1.
+        /// Line of the error in the header, counted from 1; 0 when the decoder reports no
+        /// position.
         line: usize,
-        /// Column of the error in the header, counted from 1.
+        /// Column of the error in the header, counted from 1; 0 when the decoder reports no
+        /// position.
         column: usize,
     },
 

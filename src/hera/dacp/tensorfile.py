@@ -86,8 +86,10 @@ def encode(tensors: Mapping[str, tuple[tuple[int, ...], array.array]], *, salt: 
         if _check_shape(shape) != len(arr):
             raise TensorFileError("array length differs from the shape")
         layout_.append((name, tuple(shape)))
-    _check_layout(tuple(layout_))
+    elements = _check_layout(tuple(layout_))
     head = _header(tuple(layout_), salt)
+    if 8 + len(head) + 4 * elements > MAX_BYTES:
+        raise TensorFileError("file too large")
     parts = [MAGIC, struct.pack("<I", len(head)), head]
     for name in names:
         arr = array.array("f", tensors[name][1])        # a copy: the caller's array is never swapped in place

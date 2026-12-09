@@ -619,9 +619,8 @@ No test calls a vendor.
 | Budget | Shadow rows count against `[budget.subscription]` and not against the real-money day; call caps counted from handoff rows. |
 
 Every acceptance run also includes `tests/test_network_isolation.py tests/test_authority_isolation.py
-tests/test_sandbox.py`. `tests/test_continue.py` has 2 known failures at the tip (WORK-QUEUE A1:
-`test_a_provider_error_stop_continues_from_the_next_rung`, `test_a_crash_right_after_the_continued_event_resumes`).
-Acceptance that includes it means "no failures beyond those two, by name", until A1 is resolved.
+tests/test_sandbox.py`. WORK-QUEUE A1 is resolved (51fdd44), so acceptance that includes `tests/test_continue.py`
+means `tests/test_continue.py` with no failures.
 
 ---
 
@@ -638,10 +637,10 @@ existing test file edited; command prefix `.venv/bin/python -m pytest -q -p no:c
 | P3 | Gateway branch: `CliEndpoint`, `Destination.cli`, sentinel URL, `add_destination` checks, `_post` dispatch first, `_run_cli`, handoff row, response scanning, vendor-token tripwire, call caps from translog inside the flock, result mapping. | `src/hera/privacy/gateway.py`, new `tests/test_gateway_cli.py` | P2 | `tests/test_gateway_cli.py` per section 12 |
 | P4 | Relay. Starts with a spike: listening-socket handoff under bwrap, and the choice between nested bwrap and a static helper (6.3). Then the selectors loop, allow-list, resolution, SNI, splice counters, tunnel rows, caps, refused-tunnel continuation, fd checks, `HERA_HTTPS_PROXY` chaining, refusal under `rust`. | `src/hera/privacy/gateway.py`, `src/hera/privacy/vendorcli.py`, new `tests/test_gateway_cli_relay.py`; the helper crate only if (b) is chosen | P3, OD-2, OD-3 | `tests/test_gateway_cli_relay.py` per section 12 |
 | P5 | `CliProvider`; vendor profiles as data (Claude enabled; Codex and Kimi disabled with `unverified` lists and `checked="2026-12-02"`); `hera-cli-1`; strict reply parser; classifier; the `_error_for` hook in BASE (pure refactor; replaces the `_error_message` path for CLI); `cli_nonconformant` no-resend; usage-limit and auth via `BudgetExceeded`; cooldown pre-check; `LocalUnavailable` subclass; registry build. | new `src/hera/providers/cli.py`, `src/hera/providers/base.py`, `src/hera/providers/registry.py`, `src/hera/agent/loop.py`, new `tests/test_cli_provider.py`, new `tests/test_cli_isolation.py` | P3 | `tests/test_cli_provider.py tests/test_cli_isolation.py tests/test_providers*.py tests/test_ledger*.py` |
-| P6 | Routing and UX: FALLBACK role, start-of-task local probe and `local_available`, route line, exit-2 checks, `hera cli` commands, doctor, `providers check` skip, wizard option. | `src/hera/agent/orchestrator.py`, `src/hera/cli.py`, new `src/hera/vendor_cmd.py`, `src/hera/doctor.py`, `src/hera/providers/check.py`, `src/hera/setup_wizard.py`, new `tests/test_cli_fallback_routing.py`, new `tests/test_cli_commands.py` | P5 | those files plus `tests/test_doctor*.py tests/test_setup_wizard.py tests/test_continue.py` (2 known A1 failures only) |
-| P7 | Subscription cap set: `[budget.subscription]`, the `Ledger.check` branch, exclusion from real-money sums, `shadow` labels in reports. | `src/hera/config.py`, `src/hera/ledger.py`, report views, new `tests/test_cli_budget.py` | P5, OD-5 | `tests/test_cli_budget.py tests/test_ledger*.py tests/test_config*.py` |
+| P6 | Routing and UX: FALLBACK role, start-of-task local probe and `local_available`, route line, exit-2 checks, `hera cli` commands, doctor, `providers check` skip, wizard option. | `src/hera/agent/orchestrator.py`, `src/hera/cli.py`, new `src/hera/vendor_cmd.py`, `src/hera/doctor.py`, `src/hera/providers/check.py`, `src/hera/setup_wizard.py`, new `tests/test_cli_fallback_routing.py`, new `tests/test_cli_commands.py` | P5 | those files plus `tests/test_doctor*.py tests/test_setup_wizard.py tests/test_continue.py` (`tests/test_continue.py` with no failures) |
+| P7 | Subscription cap set: `[budget.subscription]`, the `Ledger.check` branch, exclusion from real-money sums, `shadow` labels in reports. | `src/hera/config.py`, `src/hera/ledger.py`, report views, new `tests/test_cli_budget.py` | P5, OD-5 | `tests/test_cli_budget.py tests/test_ledger*.py tests/test_cli_config.py tests/test_budget_guards.py` |
 | P8 | Live acceptance on Linux by the owner: `hera cli add/login/approve/check`. Settle the P8 items in section 15. Record observed hosts (they confirm, never widen, the list) and set `exercised`. Then the full suite. | `src/hera/providers/cli.py` (profile data), docs | P4, P6, P7, OD-1, OD-4, OD-5, OD-8, OD-10 | `hera cli check fallback` passes with only allow-listed hosts and no tool event; full suite |
-| P9 | Mid-task hop and first-call `LocalUnavailable`: `Caps.fallback`, one `_advance` branch before the AGENTTOOLS-5 line, the `Rules` flag `[fallback] on_local_failure = false`, `route()` caps updates. Never under `local_only`, never for private repositories. | `src/hera/agent/policy.py`, `src/hera/agent/orchestrator.py`, tests in `tests/test_cli_fallback_routing.py` | P6, OD-6, A1 resolved | `tests/test_cli_fallback_routing.py tests/test_policy_ladder.py tests/test_continue.py` |
+| P9 | Mid-task hop and first-call `LocalUnavailable`: `Caps.fallback`, one `_advance` branch before the AGENTTOOLS-5 line, the `Rules` flag `[fallback] on_local_failure = false`, `route()` caps updates. Never under `local_only`, never for private repositories. | `src/hera/agent/policy.py`, `src/hera/agent/orchestrator.py`, tests in `tests/test_cli_fallback_routing.py` | P6, OD-6, A1 resolved | `tests/test_cli_fallback_routing.py tests/test_policy_ladder.py tests/test_continue.py` (`tests/test_continue.py` with no failures) |
 | P10 | macOS: Seatbelt profile for the CLI, loopback relay with a per-run token, Keychain behaviour with HOME changed, DNS-closure test. | `src/hera/privacy/vendorcli.py`, `src/hera/privacy/gateway.py`, tests | P8, SANDBOX-1 fix, OD-7 | jail and relay tests on macOS; live check |
 | P11 | Rust port of the relay into `hera-gateway`, no new crate. | the gateway crate, `DR-RUST-2.md` | P8, DR-RUST-2 R10 | parity suite with `rust` |
 | P12 | Enable Kimi: native build or a separate owner rule for script installs; stdin or file prompt; tools off; session handling; terms read. | `src/hera/providers/cli.py`, tests | P8, OD-8 | fixtures plus a live check |
@@ -723,7 +722,7 @@ true rule.
 
 | Finding | Action |
 |---|---|
-| 1 `test_continue.py` fails at the tip | Fixed: acceptance names the 2 known failures; P9 depends on A1. |
+| 1 `test_continue.py` fails at the tip | Fixed: acceptance named the 2 known failures until A1 was resolved (51fdd44), and now requires no failures; P9 depends on A1. |
 | 2 caps cannot finish a task | Fixed: 8.2 numbers, 8.3 caps, OD-5. |
 | 3 main case not delivered | Fixed: 2.1, 4.2, OD-11. |
 | 4 tripwire records a paid call as free | Fixed: 6.6. |

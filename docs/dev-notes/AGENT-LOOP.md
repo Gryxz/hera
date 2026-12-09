@@ -33,6 +33,7 @@ the branch and open a PR to `main`.
    - Make sure you are not on `main`. If you are, stop.
 2. **Pick one item.** Take the first `[ ]` line in WORK-QUEUE.md.
    - Skip `HW` lines unless the `HW` environment variable says you are on that machine.
+   - Also skip a line marked `after: X` until X is `[x]`.
    - If no open item is left that you are allowed to do, append `ALL-DONE` (or `BLOCKED: <why>`, if only `[?]` items
      remain) as the last line of WORK-QUEUE.md, commit, and stop.
 3. **Understand it.** Read the item's source:

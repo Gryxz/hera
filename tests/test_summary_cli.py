@@ -97,6 +97,19 @@ def test_show_by_hash_and_by_task_and_list(world, capsys):
     assert cli.main(["summary", "list", "--task", "other"]) == 0 and "no summaries" in capsys.readouterr().out
 
 
+def test_summary_list_with_empty_task_does_not_list_other_summaries(world, capsys):
+    first = import_summary(world, capsys, "invented-alpha")
+    second = import_summary(world, capsys, "invented-beta")
+
+    assert cli.main(["summary", "list", "--task", ""]) == 0
+    result = capsys.readouterr()
+    assert result.out == "no summaries\n" and not result.err
+
+    assert cli.main(["summary", "list"]) == 0
+    output = capsys.readouterr().out
+    assert first in output and second in output
+
+
 def test_approve_needs_may_leave_machine_and_a_human_and_records_both(world, capsys):
     h = import_summary(world, capsys)
     with pytest.raises(SystemExit) as e:                               # no default for the declassification control

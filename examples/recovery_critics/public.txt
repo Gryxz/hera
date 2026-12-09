@@ -1,0 +1,19 @@
+Review eight invented implementations of one worker slot. Use no tools. Give up to two counterexample traces per candidate. Try interruption, retry, duplicate delivery and reassignment. A trace starts from fresh state. Each event is one of a,b,expire,write,restart,ack_a,ack_b. Maximum eight events. Return only JSON of the form {"A":[{"events":["a","write"],"invariant":"ledger"}],"B":[],"C":[],"D":[],"E":[],"F":[],"G":[],"H":[]}. Empty arrays mean abstention. The example illustrates syntax only.
+
+Spec: the lease starts with worker a. Event expire assigns worker b. An a or b event stages that worker's submission (or retry), replacing the volatile pending worker. Write consumes pending, even if rejected. Only the current lease holder may commit. At most one durable ledger entry exists. A restart discards uncommitted staging but preserves lease and ledger. ack_a/ack_b are read-only queries: true iff that worker already has a committed entry. The observable ledger is the ordered sequence of committed worker IDs after each event. Claim invariant "ledger" for a differing ledger, "ack" for a differing acknowledgement. The named observation must differ on the FINAL event.
+
+Candidate code, identical for all except branches shown (K is the candidate letter):
+lease = "a"; pending = None; ledger = []
+on event a or b: pending = event
+on expire: lease = "b"
+on restart:
+    if K != "C": pending = None
+    if K == "G": ledger = []
+on write:
+    if pending is not None:
+        eligible = pending == lease or K == "D"
+        vacant = len(ledger) == 0 or (K == "B" and pending in ledger)
+        if eligible and vacant: ledger.append(pending)
+    pending = None
+on ack_w (w is a or b):
+    answer = w in ledger or (K == "F" and pending == w) or (K == "H" and len(ledger) > 0)

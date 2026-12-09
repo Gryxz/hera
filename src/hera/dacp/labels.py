@@ -6,6 +6,7 @@ Nothing here changes `privacy/`.
 from __future__ import annotations
 
 import fnmatch
+import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Callable, Sequence
@@ -149,12 +150,41 @@ def put_record(conn, store, gateway, rec, *, kind: str, parents: Sequence[str], 
         return h, salted
 
 
-def put_tensors(conn, store, gateway, tensors, *, kind: str, parents: Sequence[str], scan: bool = True) -> str:
+def _not_indexed(conn, is_blocked: Callable[[bytes], bool], parents: Sequence[str],
+                 reuse: bool) -> Callable[[bytes], bool]:
+    """The no-alias rule (T37): also refuse a salt whose hash is already indexed, so a new file never takes over
+    the origin and label of a byte-identical object. With `reuse`, a `local:dacp` object whose label already lists
+    every requested parent is the one exception (a re-put after a restart, which changes no label)."""
+    wanted = set(parents)
+
+    def refused(quoted_digest: bytes) -> bool:
+        if is_blocked(quoted_digest):
+            return True
+        h = json.loads(quoted_digest)
+        row = index.get(conn, h)
+        if row is None:
+            return False
+        if not reuse or row["origin"] != ORIGIN:
+            return True
+        label = LabelStore(conn).get(index.label_id(h))
+        return label is None or not wanted <= set(label.derived_from)
+    return refused
+
+
+def put_tensors(conn, store, gateway, tensors, *, kind: str, parents: Sequence[str], scan: bool = True,
+                fresh: bool = False, reuse: bool = True) -> str:
     """Store and label a tensor file. `scan=False` is for a file that never leaves this machine (an evaluation
     candidate): it stays unscanned, and the transfer layer refuses every unscanned artifact, so it cannot be sent
-    until `labels.scan` has passed it. Everything that is sent to a worker or a mirror keeps the default."""
+    until `labels.scan` has passed it. Everything that is sent to a worker or a mirror keeps the default.
+
+    `fresh=True` is for a file the coordinator derives from worker data or writes once per job (T37): it takes the
+    first salt whose hash is neither scanner-blocked nor already indexed (`_not_indexed`; `reuse=False` also refuses
+    the restart exception)."""
     with _measured_scan(scan):
-        data, _salt = tensorfile.encode_clean(tensors, blocked_by(gateway))
+        is_blocked = blocked_by(gateway)
+        if fresh:
+            is_blocked = _not_indexed(conn, is_blocked, parents, reuse)
+        data, _salt = tensorfile.encode_clean(tensors, is_blocked)
         h = record_public(conn, store, data, kind=kind, parents=parents)
         if scan:
             _scan(conn, store, gateway, h)

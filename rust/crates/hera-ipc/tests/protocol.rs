@@ -471,6 +471,77 @@ fn the_child_decoder_is_as_strict_as_the_parent_decoder() {
     }
 }
 
+// ---- review findings (audit R1) ---------------------------------------------------------------
+
+#[test]
+fn refuses_a_duplicated_field_inside_a_destination() {
+    // `serde_json::Value` keeps only the last `local`; the decoder must refuse the pair.
+    let one = destination("a").to_string();
+    let twice = one.replacen("\"local\":false", "\"local\":false,\"local\":true", 1);
+    assert_ne!(one, twice);
+    let header = format!("{{\"type\":\"configure\",\"destinations\":[{twice}]}}");
+    let result = decode_text(header.as_bytes());
+    assert!(
+        matches!(result, Err(IpcError::InvalidMessage { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_schema_error_reports_no_position() {
+    let result = decode(&json!({"type": "hello", "proto": 1, "extra": true}));
+    assert!(
+        matches!(result, Err(IpcError::InvalidMessage { line: 0, column: 0 })),
+        "{result:?}"
+    );
+}
+
+/// `response` and `opened` must carry `peer_cert_sha256`, `null` allowed, as the Python
+/// decoder requires.
+#[test]
+fn a_child_message_must_carry_peer_cert_sha256_even_when_null() {
+    let response = json!({
+        "type": "response",
+        "id": 1,
+        "status": 200,
+        "headers": [],
+        "address": "203.0.113.5",
+        "peer_cert_sha256": null,
+    });
+    let opened = json!({
+        "type": "opened",
+        "id": 1,
+        "address": "203.0.113.5",
+        "peer_cert_sha256": null,
+    });
+    for mut header in [response, opened] {
+        assert!(ChildFrame::decode(frame(&header, b"")).is_ok(), "{header}");
+        header["peer_cert_sha256"] = json!("ab".repeat(32));
+        assert!(ChildFrame::decode(frame(&header, b"")).is_ok(), "{header}");
+
+        header.as_object_mut().unwrap().remove("peer_cert_sha256");
+        let result = ChildFrame::decode(frame(&header, b""));
+        assert!(
+            matches!(result, Err(IpcError::InvalidMessage { .. })),
+            "{header}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_seams_says_whether_the_seam_fields_are_accepted() {
+    assert_eq!(hera_ipc::TEST_SEAMS, cfg!(feature = "test-seams"));
+    for (field, value) in [
+        ("test_resolve", json!([])),
+        ("test_allow_loopback", json!(false)),
+        ("test_connect", json!([])),
+    ] {
+        let mut header = json!({"type": "configure", "destinations": []});
+        header[field] = value;
+        assert_eq!(decode(&header).is_ok(), hera_ipc::TEST_SEAMS, "{field}");
+    }
+}
+
 // ---- property tests ---------------------------------------------------------------------------
 
 fn failure_code() -> impl Strategy<Value = FailureCode> {
