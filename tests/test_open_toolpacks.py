@@ -83,9 +83,6 @@ def test_invisible_variation_selectors_do_not_reach_the_model_unseen():
 
 # TOOLPACKS-7 ------------------------------------------------------------------------------------------
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS path aliases only")
-@pytest.mark.xfail(strict=True, reason="OPEN BUG TOOLPACKS-7: readable_path_problem accepts /.vol, /.nofollow "
-                                       "and /.resolve, macOS path aliases under which any folder can be named, "
-                                       "the home directory and HERA_HOME included")
 @pytest.mark.parametrize("alias", ["/.vol", "/.nofollow", "/.resolve"])
 def test_macos_path_alias_roots_are_refused_as_readable_paths(hera_home, tmp_path, alias):
     if not os.path.exists(alias):
@@ -98,3 +95,15 @@ def test_macos_path_alias_roots_are_refused_as_readable_paths(hera_home, tmp_pat
     f = tmp_path / "alias.toml"
     f.write_bytes(_cmd_pack(readable_paths=(alias,)))
     assert cli.main(["tool", "import", str(f)]) == 2
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS path aliases only")
+def test_home_and_hera_home_through_a_path_alias_are_refused_by_the_alias_rule(hera_home):
+    # refused before F_GETPATH is asked, so the answer does not depend on how this macOS spells an alias
+    names = []
+    for target in (os.path.realpath(os.path.expanduser("~")), os.path.realpath(hera_home)):
+        st = os.stat(target)
+        names += ["/.nofollow" + target, "/.resolve/1" + target, f"/.vol/{st.st_dev}/{st.st_ino}",
+                  "/.NoFollow" + target]
+    problems = {n: R.readable_path_problem(n, home=hera_home) for n in names}
+    assert all(p is not None and "macOS path alias" in p for p in problems.values()), problems
