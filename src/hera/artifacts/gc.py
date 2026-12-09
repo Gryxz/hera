@@ -8,7 +8,8 @@ Roots, never removed: pinned artifacts; artifacts named by any ``index.REFERENCI
 object or ``*.tmp`` / ``*.part`` file whose mtime is younger than the grace period; and every member
 of a root tree, recursively through members that are themselves manifests. A command output record
 (docs/INFERENCE.md section 5: the accepted job result that ``job_results.output_manifest_hash`` names)
-counts as a manifest whose members are its stdout, stderr and tree.
+keeps its tree as a member, read like any other, and its stdout and stderr as leaves: byte streams that
+are kept but never read as trees (GC-4).
 """
 from __future__ import annotations
 
@@ -54,6 +55,7 @@ class Plan:
     grace: float = GRACE_SECONDS
     roots: frozenset = frozenset()            # the root closure plan() computed
     store: LocalArtifactStore | None = None
+    leaves: frozenset = frozenset()           # the roots plan() kept as byte streams without reading them
 
     @property
     def total_bytes(self) -> int:
@@ -71,42 +73,47 @@ def _referenced(conn: sqlite3.Connection) -> set[str]:
     return out
 
 
-def _record_outputs(data: bytes) -> list[str]:
-    """The stdout, stderr and tree identifiers if ``data`` is a command output record, else []."""
+def _ids(*values) -> list[str]:
+    return [h for h in values if type(h) is str and _HEX64.fullmatch(h)]
+
+
+def _record_outputs(data: bytes) -> tuple[list[str], list[str]]:
+    """([tree], [stdout, stderr]) if ``data`` is a command output record, else ([], [])."""
     if len(data) > _RECORD_CAP_BYTES or not data.startswith(b'{"exit":'):
-        return []
+        return [], []
     try:
         obj = json.loads(data)
     except (ValueError, RecursionError):
-        return []
+        return [], []
     if type(obj) is not dict or set(obj) != _RECORD_KEYS:
-        return []
-    return [h for h in (obj["stdout"], obj["stderr"], obj["tree"]) if type(h) is str and _HEX64.fullmatch(h)]
+        return [], []
+    return _ids(obj["tree"]), _ids(obj["stdout"], obj["stderr"])
 
 
-def _members(store: LocalArtifactStore, h: str) -> list[str]:
-    """Member identifiers if ``h`` is a stored tree manifest, the stdout, stderr and tree if it is a
-    command output record, else []. Reads the object without re-hashing."""
+def _members(store: LocalArtifactStore, h: str) -> tuple[list[str], list[str]]:
+    """(members, leaves) of a stored object, read without re-hashing. Members are read in turn: those
+    of a tree manifest, or a command output record's tree. Leaves are a record's stdout and stderr,
+    which the record names as byte streams: kept, never read as trees (GC-4). Else ([], [])."""
     try:
         path = store.object_path(h)
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode):
-            return []
+            return [], []
         if st.st_size > manifest.MAX_MANIFEST_BYTES:
             with open(path, "rb") as fh:
                 head = fh.read(12)
             if head == b'{"entries":[':            # how every canonical manifest starts
                 raise GcError(f"tree manifest {h} is over the size limit; refusing to collect")
-            return []
+            return [], []
         data = path.read_bytes()
     except (OSError, ValueError):
-        return []
+        return [], []
     if b"hera-tree/" not in data:
         return _record_outputs(data)
     try:
-        return [e["sha256"] for e in manifest.parse_manifest(data)]
+        return [e["sha256"] for e in manifest.parse_manifest(data)], []
     except manifest.TreeError:
-        return []
+        return [], []
 
 
 def _objects(store: LocalArtifactStore):
@@ -132,13 +139,9 @@ def plan(conn: sqlite3.Connection, store: LocalArtifactStore, *, now: float | No
     roots = {r[0] for r in conn.execute("SELECT DISTINCT hash FROM artifact_pins")}
     roots |= _referenced(conn)
     roots |= {h for h, (_, st) in on_disk.items() if now - st.st_mtime < grace}
-    stack = list(roots)
-    while stack:
-        for m in _members(store, stack.pop()):
-            if m not in roots:
-                roots.add(m)
-                stack.append(m)
-    result = Plan(kept_roots=len(roots), now=now, grace=grace, roots=frozenset(roots), store=store)
+    roots, read = _closure(store, roots)
+    result = Plan(kept_roots=len(roots), now=now, grace=grace, roots=frozenset(roots), store=store,
+                  leaves=frozenset(roots - read))
     for h in sorted(set(indexed) | set(on_disk)):
         if h in roots:
             continue
@@ -179,21 +182,30 @@ def _still_unrooted(conn: sqlite3.Connection, c: Candidate, now: float, grace: f
     return None
 
 
-def _closure(store: LocalArtifactStore, start) -> set[str]:
-    seen = set(start)
-    stack = list(seen)
+def _closure(store: LocalArtifactStore, start) -> tuple[set[str], set[str]]:
+    """(kept, read): ``start`` and everything it keeps (``_members``), and the part of that read for
+    members. An object kept as a leaf is still read where it is also a start or a member."""
+    kept, read = set(start), set()
+    stack = list(kept)
     while stack:
-        for m in _members(store, stack.pop()):
-            if m not in seen:
-                seen.add(m)
-                stack.append(m)
-    return seen
+        h = stack.pop()
+        if h in read:
+            continue
+        read.add(h)
+        members, leaves = _members(store, h)
+        kept.update(members, leaves)
+        stack.extend(m for m in members if m not in read)
+    return kept, read
+
+
+def _read_by_plan(plan_: Plan, h: str) -> bool:
+    return h in plan_.roots and h not in plan_.leaves
 
 
 def _new_db_roots(conn: sqlite3.Connection, plan_: Plan) -> frozenset:
-    """Pinned or referenced now, but not a root when plan() ran."""
+    """Pinned or referenced now, but not read as a root when plan() ran (not a root then, or a leaf)."""
     cur = {r[0] for r in conn.execute("SELECT DISTINCT hash FROM artifact_pins")} | _referenced(conn)
-    return frozenset(cur - plan_.roots)
+    return frozenset(h for h in cur if not _read_by_plan(plan_, h))
 
 
 def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
@@ -209,7 +221,8 @@ def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[
     fresh: set[str] = set()
     if plan_.store is not None:                   # objects written since plan(): a received tree manifest
         wall = max(now, time.time())
-        fresh = {h for h, _p, st in _objects(plan_.store) if wall - st.st_mtime < plan_.grace} - plan_.roots
+        fresh = {h for h, _p, st in _objects(plan_.store)
+                 if wall - st.st_mtime < plan_.grace and not _read_by_plan(plan_, h)}
     for c in plan_.candidates:
         if c.kind in ("unindexed", "indexed"):
             reason = None
@@ -222,7 +235,7 @@ def apply(conn: sqlite3.Connection, plan_: Plan) -> tuple[list[Candidate], list[
                         if reason is None and plan_.store is not None:
                             key = _new_db_roots(conn, plan_)
                             if key not in cache:
-                                cache[key] = _closure(plan_.store, key | fresh)
+                                cache[key] = _closure(plan_.store, key | fresh)[0]
                             if c.ident in cache[key]:
                                 reason = "member of a tree rooted since gc plan"
                         if reason is None and c.kind == "indexed":

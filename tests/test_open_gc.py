@@ -253,16 +253,23 @@ def test_verify_all_reports_an_indexed_object_removed_while_it_lists_the_store(h
     assert sorted(capsys.readouterr().out.splitlines()) == sorted([f"{kept} ok", f"{gone} missing"])
 
 
-# -- GC-4: a command output record's stdout and stderr are byte streams, never read as trees -------------------
+# -- GC-4 (fixed): a command output record's stdout and stderr are byte streams, never read as trees -----------
 def _large_and_starts_like_a_manifest(store) -> str:
     """An object one byte over the manifest size limit that starts as every canonical manifest does. A remote
     worker may return one as its stdout or stderr: the dispatcher accepts an output object up to 512 MiB."""
     return store.put(b'{"entries":[' + b" " * (manifest.MAX_MANIFEST_BYTES - 11))
 
 
-@pytest.mark.xfail(strict=True, raises=gc.GcError, reason="OPEN BUG GC-4: gc reads an accepted record's stdout "
-                   "and stderr as possible tree manifests, so one over 64 MiB that starts like a manifest stops "
-                   "every later gc")
+def _nested_tree(store, tmp_path) -> tuple[str, str]:
+    """(a tree manifest, its one member)."""
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    (inner / "deep.txt").write_bytes(b"invented deep file\n")
+    tree = store.put_tree(inner)
+    (member,) = [e["sha256"] for e in manifest.load_tree(store, tree)]
+    return tree, member
+
+
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_a_large_output_stream_that_starts_like_a_manifest_does_not_stop_gc(conn, store, tmp_path, stream):
     out = tmp_path / "out"
@@ -285,3 +292,51 @@ def test_a_large_output_stream_that_starts_like_a_manifest_does_not_stop_gc(conn
     removed, skipped = gc.apply(conn, plan)
     assert [c.ident for c in removed] == [spare] and not skipped
     assert all(store.has(h) and index.get(conn, h) is not None for h in named)
+
+
+def test_a_result_with_a_large_stdout_accepted_after_the_plan_does_not_stop_apply(conn, store):
+    large, stderr = _large_and_starts_like_a_manifest(store), store.put(b"")
+    record = _json(store, exit=0, stderr=stderr, stdout=large, timed_out=False, tree=None, truncated=False)
+    spare = store.put(b"invented unreferenced output")
+    _old(conn, store, record, large, stderr, spare)
+    plan = gc.plan(conn, store)
+    assert {c.ident for c in plan.candidates} == {record, large, stderr, spare}
+    to_collecting(conn)                                            # the job's result is accepted now
+    assert S.accept_result(conn, job_id=JOB, epoch=1, output_manifest_hash=record, at=5.0) is True
+    removed, skipped = gc.apply(conn, plan)
+    assert [c.ident for c in removed] == [spare]
+    assert {c.ident for c, _why in skipped} == {record, large, stderr}
+    assert all(store.has(h) and index.get(conn, h) is not None for h in (record, large, stderr))
+
+
+def test_a_stream_that_is_also_a_member_of_the_output_tree_is_still_read_as_a_tree(conn, store, tmp_path):
+    inner, deep = _nested_tree(store, tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "inner.json").write_bytes(store.get(inner))   # the job wrote that manifest into its workspace...
+    tree = store.put_tree(out)
+    assert [e["sha256"] for e in manifest.load_tree(store, tree)] == [inner]
+    stderr = store.put(b"")
+    record = _json(store, exit=0, stderr=stderr, stdout=inner, timed_out=False, tree=tree,
+                   truncated=False)                      # ...and printed it
+    named = {record, stderr, tree, inner, deep}
+    _old(conn, store, *named)
+    to_collecting(conn)
+    assert S.accept_result(conn, job_id=JOB, epoch=1, output_manifest_hash=record, at=5.0) is True
+    assert not named & {c.ident for c in gc.plan(conn, store).candidates}
+
+
+def test_a_stream_pinned_as_a_tree_after_the_plan_keeps_its_members(conn, store, tmp_path):
+    inner, deep = _nested_tree(store, tmp_path)
+    stderr = store.put(b"")
+    record = _json(store, exit=0, stderr=stderr, stdout=inner, timed_out=False, tree=None, truncated=False)
+    _old(conn, store, record, stderr, inner, deep)
+    to_collecting(conn)
+    assert S.accept_result(conn, job_id=JOB, epoch=1, output_manifest_hash=record, at=5.0) is True
+    plan = gc.plan(conn, store)
+    assert [c.ident for c in plan.candidates] == [deep]          # a stdout is kept, never read as a tree
+    index.pin(conn, inner, "keep", actor="human:test")           # the same bytes, pinned as a tree now
+    removed, skipped = gc.apply(conn, plan)
+    assert not removed
+    assert [(c.ident, why) for c, why in skipped] == [(deep, "member of a tree rooted since gc plan")]
+    assert store.has(deep) and index.get(conn, deep) is not None
