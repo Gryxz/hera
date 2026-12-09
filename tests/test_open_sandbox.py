@@ -101,9 +101,6 @@ def _commit_tree(repo: TaskRepo, entries) -> str:
              "-m", "probe")
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SANDBOX-4: workspace._materialize on a case-insensitive "
-                   "volume follows a committed symlink 'A' when creating parents of 'a/b/c/x' and "
-                   "mkdirs outside the verification checkout before the escape check fires")
 def test_checkout_never_creates_directories_outside(hera_home, tmp_path):
     src = tmp_path / "src"
     src.mkdir()

@@ -60,7 +60,6 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | ID | Sev | Where | Bug | Reachable from |
 |---|---|---|---|---|
 | SANDBOX-1 | high | src/hera/sandbox.py:181 _sbpl_profile ("(allow default)" leaves mach-lookup to securityd open) | Candidate code under sandbox-exec can enumerate the user's login keychain. `security dump-keychain` run inside the sandbox returns the same output as outside it (930 lines in my run), even though reading ~/Library/Keychains directly is denied. securityd reads the keychain on the sandboxed process's behalf, and the profile only blocks shm, mach-register, user-preference-write and the pasteboard. This breaks the documented guarantee of 'no view of ... credentials'. Keychain items whose ACL trusts a system helper (for example git-credential-osxkeychain) are probably readable as secrets too; I did not test that against real user data. Anything read this way can be written into the worktree and committed, or shown to the model. | model output (agent shell/test commands and candidate code run through sandbox.run with mechanism sandbox-exec) |
-| SANDBOX-4 | medium | src/hera/workspace.py:424-429 TaskRepo._materialize (parent.mkdir(parents=True) before the realpath check) | On a case-insensitive volume (the APFS default on macOS), a commit with symlink 'A' -> /any/dir and file 'a/b/c/x' makes verification_checkout create directories outside the checkout (/any/dir/b and /any/dir/b/c). ls-tree sorts 'A' first, so the symlink is created first. mkdir(parents=True) then resolves 'a' through it, and only after that does the realpath(parent) escape check raise ValueError. Through the same case collision, files can also be written through a committed symlink to another directory inside the checkout, so the checkout no longer matches the commit's tree. | model output (candidate commits a tree via its worktree -> verify() -> verification_checkout) |
 | TOOLPACKS-3 | low | src/hera/toolpacks/runtime.py:147-183 readable_path_problem | On macOS, readable_path_problem returns None (accepted) for '/System/Volumes/Data', and very likely for '/System/Volumes' and '/System' too. The data volume's mount point holds /Users/<me> and HERA_HOME under their firmlinked aliases. The home and HERA_HOME checks only compare spellings (realpath plus F_GETPATH), so a parent of the firmlink boundary passes every rule. I tested in the sandbox and the read is still denied for now, because Seatbelt resolves firmlinks. So this is a validator gap and defence in depth only, not a working leak today. | Config file: the pack TOML command.readable_paths, approved through the CLI, then checked at offer and call time |
 
 ### Refuted by the skeptics (tests deleted, listed so nobody re-reports them)
@@ -87,6 +86,7 @@ or the resend.
 
 | ID | Commit | Summary |
 |---|---|---|
+| SANDBOX-4 | SANDBOX-4: Build checkout folders one level at a time, never through a symlink | src/hera/workspace.py TaskRepo._materialize creates each parent folder with `os.mkdir`, one level at a time, and an existing entry must `lstat` as a real folder, so a committed symlink that a later path matches by letter case (APFS) is refused before anything is created outside the checkout or written through it; submodule folders get the same check. Test: `tests/test_open_sandbox.py::test_checkout_never_creates_directories_outside`, run on the Mac (APFS, case-insensitive). |
 | DACP-F4 | C21: T37 no-alias rule | A tensor file the coordinator derives from worker data takes a fresh salt instead of becoming a byte-identical indexed object, an unchanged state or momentum reuses the predecessor's file, and each job writes its own genesis objects, so a negating delta no longer adds worker ancestry to the genesis label. Labels are never repaired: a job created before the fix whose genesis label was poisoned stays refused at preflight. Test: `tests/test_open_dacp.py::test_negating_delta_cannot_poison_genesis_lineage`. |
 | SCANNERS-7 | D8 | Inspect at most 19 digit groups per window without copying the remaining list. |
 | PROVIDERS-7 | D9 | Include cached input in the provider diagnostic. |
@@ -165,5 +165,5 @@ Commit subject: `AGENTTOOLS-5: Cover automatic escalation and provider-error con
 
 ## Left open (not fixed in this pass)
 
-- SANDBOX-1, SANDBOX-4, TOOLPACKS-3: left for owner/Mac (macOS-only).
+- SANDBOX-1, TOOLPACKS-3: left for owner/Mac (macOS-only).
 - DATASET-1 and PROMO-1 were approved 2026-12-02. Both fixes are listed above.
