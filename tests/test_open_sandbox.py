@@ -155,9 +155,6 @@ def _unified_log_paths() -> list[str]:
 
 
 @needs_seatbelt
-@pytest.mark.xfail(strict=True, reason="OPEN BUG SANDBOX-5: the Seatbelt profile lets candidate code list and "
-                   "read the unified log (/private/var/db/diagnostics and /private/var/db/uuidtext), which "
-                   "can hold other apps' private data")
 def test_sandboxed_code_cannot_read_the_unified_log(tmp_path):
     targets = _unified_log_paths()
     if not targets:
@@ -166,3 +163,24 @@ def test_sandboxed_code_cannot_read_the_unified_log(tmp_path):
     assert r.returncode == 0, r.stderr
     lines = r.stdout.decode().splitlines()
     assert len(lines) == len(targets) and all(ln.startswith("DENIED ") for ln in lines), lines
+
+
+@needs_seatbelt
+def test_unified_log_stays_unreadable_under_a_read_only_path_that_holds_it(tmp_path):
+    targets = _unified_log_paths()
+    if not targets:
+        pytest.skip("this user cannot read the unified log outside the sandbox either (not an admin)")
+    near = [p for p in ("/etc/localtime",) if os.access(p, os.R_OK)]   # time zone data in /private/var/db
+    r = sandbox.run([PY, "-c", _READ_PROBE, *near, *targets], cwd=tmp_path, read_only=["/private/var/db"])
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.decode().splitlines()
+    assert [ln.split()[0] for ln in lines] == ["READ"] * len(near) + ["DENIED"] * len(targets), lines
+
+
+def test_unified_log_deny_comes_after_every_read_allow_in_the_profile():
+    prof = sandbox._sbpl_profile(cwd="/c", tmp="/t", read_only=["/private/var/db"], writable=[], deny_read=[])
+    lines = prof.splitlines()
+    rule = [i for i, ln in enumerate(lines) if '"/private/var/db/diagnostics"' in ln]
+    assert len(rule) == 1 and lines[rule[0]].startswith("(deny file-read-data ")
+    assert '(subpath "/private/var/db/uuidtext")' in lines[rule[0]]
+    assert not [ln for ln in lines[rule[0] + 1:] if ln.startswith("(allow file-read")]
