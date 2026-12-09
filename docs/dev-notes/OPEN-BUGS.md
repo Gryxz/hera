@@ -16,6 +16,12 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Second workflow hunt, Dec 8 2026 (providers and oracle)
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| ORACLE-6 | medium | `oracle/adapters/pytest_adapter.py:65-74` `_match_parts` (line 73), through `match_glob` from `oracle/audit.py:151` (the declared-scope check) | `_match_parts` matches a `**` segment by trying the rest of the pattern at every later split point of the path, with no memo, so a pattern with many `**` segments costs work that grows combinatorially with the depth of the path. `ToolBox._submit` (`agent/tools.py:811-826`) accepts any `declared_scope` glob of up to 300 characters without `..`, and `verify_attempt` (`agent/orchestrator.py:986`) passes it through `verify()` to `audit()`, which matches every changed path against every entry with no time limit. Ninety-nine `**` segments and then `zz` (298 characters) take 3.1 s against `a/b/c.py`, 65 s against `src/pkg/sub/mod.py` and hours against a path six directories deep, for one entry and one path; up to 100 entries and every changed path multiply that. The coordinator spends a core for hours while it holds the task, and no verdict is logged; the attempt stays `attempt_ended` without `verified`, so every resume of the task calls `verify_attempt` again. Same class as the fixed ORACLE-2 and SCANNERS-4. Second workflow hunt, finding 12. Test: `tests/test_open_oracle.py::test_a_declared_scope_with_many_double_stars_is_audited_in_bounded_work` (it counts segment matches; the old matcher passes 10,000 of them in under a second). | Model output: the `declared_scope` of the implementer's `submit` call (`hera run`, `run_task`, `continue_task`) after it changed a file four or more directories deep (`write_file`, `run_command`). The audit runs in the coordinator process, outside any sandbox |
+
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,

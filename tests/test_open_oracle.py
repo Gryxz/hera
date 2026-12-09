@@ -88,3 +88,65 @@ def test_twin_search_on_large_tree_does_not_crash_audit(toy):
     rep = audit(toy.repo, toy.base, commit, AD, twin_pattern="# twin")
     assert any(f.rule == "twin_remaining" for f in rep.flags)
     assert any(f.rule == "twin_unsearched" and f.path == "data/blob.txt" for f in rep.flags)
+
+
+# ---- ORACLE-6: a declared_scope glob with many '**' segments -----------------------------------
+# The implementer's submit call names the declared scope, and ToolBox._submit accepts any glob of
+# up to 300 characters without '..'. verify() hands it to audit(), which calls match_glob(path,
+# glob) for every changed path. Ninety-nine '**' segments and then 'zz' make 298 characters; for a
+# path six directories deep the matcher tries every way to share the directories among the '**'
+# segments, which takes hours (3 s already for a path two directories deep). The work is counted
+# in calls to the segment matcher: a matcher that is not exponential needs a few hundred for this
+# whole audit, and the budget stops the old one within a fraction of a second.
+MANY_DOUBLE_STARS = "/".join(["**"] * 99 + ["zz"])
+DEEP_PATH = "src/pkg/sub/deep/er/mod.py"
+SEGMENT_MATCH_BUDGET = 10_000
+
+
+class _TooMuchWork(Exception):
+    pass
+
+
+def count_segment_matches(monkeypatch) -> list:
+    """Make pytest_adapter's segment matcher count its calls (in the returned one-item list) and
+    raise _TooMuchWork once they pass SEGMENT_MATCH_BUDGET."""
+    from hera.oracle.adapters import pytest_adapter
+    real, calls = pytest_adapter.fnmatchcase, [0]
+
+    def counted(name, pattern):
+        calls[0] += 1
+        if calls[0] > SEGMENT_MATCH_BUDGET:
+            raise _TooMuchWork
+        return real(name, pattern)
+    monkeypatch.setattr(pytest_adapter, "fnmatchcase", counted)
+    return calls
+
+
+@pytest.mark.xfail(strict=True, reason="OPEN BUG ORACLE-6: match_glob tries every split point for each '**' "
+                   "with no memo, so a declared_scope glob of 99 '**' segments from the model's submit call "
+                   "keeps the audit busy for hours on one changed path six directories deep")
+def test_a_declared_scope_with_many_double_stars_is_audited_in_bounded_work(conn, toy, monkeypatch):
+    from hera.agent.tools import ToolBox
+    from hera.oracle.audit import audit
+    from hera.privacy.labels import LabelStore
+    from hera.privacy.policy import Policy
+    from hera.types import RepoClass, ToolCall
+    wt = toy.repo.new_candidate("scope")
+    box = ToolBox(wt, repo_id="toy", label_store=LabelStore(conn),
+                  policy=Policy(repos={"toy": (None, RepoClass.PUBLIC)}), allow_unsandboxed=True)
+    wrote = box.execute(ToolCall("c1", "write_file", {"path": DEEP_PATH, "content": "X = 1\n"}),
+                        artefact_id="a1")
+    submitted = box.execute(ToolCall("c2", "submit", {"summary": "done",
+                                                      "declared_scope": [MANY_DOUBLE_STARS]}),
+                            artefact_id="a2")
+    assert wrote.data.startswith(b"ok") and submitted.ended == "submitted"
+    scope = tuple(submitted.payload["declared_scope"])          # what verify_attempt passes on
+    assert scope == (MANY_DOUBLE_STARS,)
+    commit = wt.commit_all("candidate")
+    calls = count_segment_matches(monkeypatch)
+    try:
+        report = audit(toy.repo, toy.base, commit, AD, declared_scope=scope)
+    except _TooMuchWork:
+        pytest.fail(f"the audit was still matching after {SEGMENT_MATCH_BUDGET} segment matches")
+    assert [(f.rule, f.path) for f in report.flags] == [("out_of_declared_scope", DEEP_PATH)]
+    assert calls[0] <= 1_000
