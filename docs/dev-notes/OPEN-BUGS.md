@@ -16,6 +16,14 @@ Find them all with `grep -rn "OPEN BUG" tests/`.
 - Never touch `~/.hera`; tests use `tmp_path`.
 - Commits use the author `Claude <noreply@anthropic.com>`.
 
+## Workflow hunt 2, Dec 8-9 2026: DACP rollback lineage, mirror heads and takeover
+
+Confirmed hunt findings, each reproduced by a strict-xfail test in `tests/test_open_dacp.py`.
+
+| ID | Sev | Where | Bug | Reachable from |
+|---|---|---|---|---|
+| DACP-5 | medium | `dacp/cli.py:401` `_rollback` (with `dacp/coordinator.py:331` `RoundDriver._lineage`) | A manual rollback takes `(rollback lineage or head lineage) + 1` as its new lineage. After a takeover, before the importer commits a checkpoint of its own, the head is the adopted checkpoint, so that is `adopted.lineage + 1`: the handover's lineage, on which the importer's rounds already ran. `RoundDriver._lineage` picks the same value, so `run_job` reads those rounds again: a stalled job is marked `stalled` again before any round runs, and a round interrupted there makes every `hera dacp run` fail ("the round does not match the persisted screening or aggregate stage", exit 3) until a second rollback. Design 6.3 says the next round starts a new lineage from K, and architect answers section 11 that rolling back a stalled job resumes it. Tests: `test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage`, `test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage`. | `hera dacp import`, then a `hera dacp run` that commits nothing (three rounds abandoned or rolled back, or one interrupted), then `hera dacp rollback JOB --to-round K --by human:NAME` and `hera dacp run` |
+
 ## Found while designing DACP
 
 DACP-F1 and DACP-F2 are design-appendix findings; the third, DACP-F3, was refuted (below the table). DACP-F4,

@@ -3,20 +3,25 @@ DACP"). Each test is marked xfail(strict=True) until the bug is fixed. Hashes, i
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 
 import pytest
 
 from hera.artifacts import index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, labels, rounds, tensorfile
+from hera.dacp import aggregate, checkpoints, coordinator, labels, mirror, rounds, tensorfile
+from hera.dacp import cli as dacp_cli
 from hera.dacp.coordinator import RoundDriver
 from hera.dhca import protocol as P
 from hera.dhca import transfer
 from hera.privacy import gate
 from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
+from test_dacp_job_create import JOB_ID
+from test_dacp_mirror import mirror_world  # noqa: F401
 from test_dacp_round_commit import LOCAL, fault, finish, head
 from test_dacp_round_dispatch import WORKERS, certs, world  # noqa: F401
+from test_dacp_takeover import commit_through, importing, local_inputs, pair, run_b  # noqa: F401
 from test_dhca_dispatch import NOW
 from test_worker_server import JOB_A, NONCE, call, job, make_service, offer, wait_finished
 
@@ -129,3 +134,78 @@ def test_a_released_job_leaves_nothing_in_the_worker_store(tmp_path):
     released, _ = call(svc, P.ReleaseRequest(job_id=JOB_A, epoch=1, lease_nonce=NONCE, reason="accepted"))
     assert released.released and svc.wait_idle(30)
     assert _stored(svc.store) <= before           # a released job leaves nothing behind
+
+
+# ---------------------------------------------------------------- DACP-5
+
+def _rounds(world) -> list[tuple[int, int, str]]:
+    return [tuple(r) for r in world.conn.execute(
+        "SELECT lineage, round, state FROM dacp_rounds WHERE job_id=? ORDER BY lineage, round", (JOB_ID,))]
+
+
+def _active(world, round_no: int) -> str:
+    """The checkpoint of `round_no` on the job's active chain."""
+    head_hash, _ = coordinator.local_head(world.conn, JOB_ID)
+    return next(h for h, cp in checkpoints.walk(world.objects, head_hash) if cp.round == round_no)
+
+
+def _rollback(world, to_round: int) -> None:
+    """`hera dacp rollback JOB --to-round N --by human:owner`, on the world's own database and store."""
+    dacp_cli._rollback(world.conn, world.objects, SimpleNamespace(job=JOB_ID, to_round=to_round, by="human:owner"))
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="OPEN BUG DACP-5: a manual rollback of an imported job "
+                   "before its first own checkpoint reuses the takeover lineage, whose three abandoned rounds stall "
+                   "the job again before any round runs")
+def test_rollback_of_a_stalled_imported_job_resumes_it_on_a_new_lineage(pair):
+    a, remote, b = pair
+    driver = commit_through(a, 3)
+    local_inputs(a, b, driver.manifest)
+    handover, _ = importing(b, remote, mirror.find_heads(remote)[0])
+    # B's only worker refuses every offer: B's rounds 4, 5 and 6 are abandoned on the takeover lineage, and the job
+    # stalls before B commits a checkpoint of its own.
+    b.bridges["pc-3"].svc.eligible = lambda: False
+    assert run_b(b, driver.manifest, None) == "stalled"
+    assert _rounds(b) == [(handover.lineage, n, "ABANDONED") for n in (4, 5, 6)]
+    b.bridges["pc-3"].svc.eligible = lambda: True
+
+    target = _active(b, 2)
+    _rollback(b, 2)
+    # Design 6.3: the rollback resumes the stalled job, and its next round starts a new lineage from round 2.
+    assert run_b(b, driver.manifest, 1) == "running", "the job stalled again without running a round"
+    resumed, lineage = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage, lineage) == (3, target, handover.lineage + 1,
+                                                                   handover.lineage + 1)
+    assert _rounds(b)[:3] == [(handover.lineage, n, "ABANDONED") for n in (4, 5, 6)]
+
+
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="OPEN BUG DACP-5: a manual rollback of an imported job "
+                   "before its first own checkpoint reuses the takeover lineage, so the interrupted round left on it "
+                   "makes every later run fail")
+def test_rollback_after_an_interrupted_imported_round_resumes_on_a_new_lineage(pair, monkeypatch):
+    a, remote, b = pair
+    driver = commit_through(a, 3)
+    local_inputs(a, b, driver.manifest)
+    handover, _ = importing(b, remote, mirror.find_heads(remote)[0])
+
+    class Killed(Exception):
+        """The coordinator process ends after B's first round has trained, before the round is screened."""
+
+    def killed(self, round_, cfg):
+        raise Killed()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RoundDriver, "finish_round", killed)
+        with pytest.raises(Killed):
+            run_b(b, driver.manifest, 1)
+    assert _rounds(b) == [(handover.lineage, 4, "SCREENING")]
+
+    target = _active(b, 2)
+    _rollback(b, 2)
+    # The pending round stays on the takeover lineage; the next round starts a new lineage from round 2.
+    assert run_b(b, driver.manifest, 1) == "running"
+    resumed, _ = coordinator.local_head(b.conn, JOB_ID)
+    rec = checkpoints.load(b.objects, resumed)
+    assert (rec.round, rec.predecessor, rec.lineage) == (3, target, handover.lineage + 1)
+    assert _rounds(b)[0] == (handover.lineage, 4, "SCREENING")
