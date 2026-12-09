@@ -232,9 +232,6 @@ def test_each_rollback_of_an_imported_job_takes_a_lineage_no_round_has_used(pair
 
 # ---------------------------------------------------------------- DACP-6
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="OPEN BUG DACP-6: a head announcement's seq is its "
-                   "checkpoint's round, so after a manual rollback the mirror's highest seq stays the abandoned head "
-                   "and an import adopts the branch the owner discarded")
 def test_the_head_committed_after_a_manual_rollback_is_the_mirrors_latest(pair):
     a, remote, b = pair
     driver = commit_through(a, 3)                    # lineage 0: rounds 1 to 3, each replicated with its head
@@ -256,3 +253,38 @@ def test_the_head_committed_after_a_manual_rollback_is_the_mirrors_latest(pair):
     local_inputs(a, b, driver.manifest)
     handover, _ = importing(b, remote, latest)
     assert handover.adopted_checkpoint == current and handover.lineage == 2
+
+
+def test_head_seq_is_the_round_until_a_rollback_and_then_keeps_increasing(mirror_world):
+    world, bridge = mirror_world
+    driver = commit_through(world, 3)
+    assert [(h.seq, h.round) for h in mirror.find_heads(bridge.svc.store)] == [(3, 3), (2, 2), (1, 1)]
+    _rollback(world, 1)
+    resumed = RoundDriver(world.conn, world.objects, world.gateway, world.dispatcher, driver.job_hash,
+                          clock_ms=world.clock, wall=lambda: NOW, backend_for=driver.backend_for)
+    for no in (2, 3, 4):
+        resumed = _commit(world, no, resumed)
+    # Lineage 1 passes the abandoned round 3 without a tie: every later commit announces a greater seq.
+    heads = mirror.find_heads(bridge.svc.store)
+    assert [(h.seq, h.round) for h in heads] == [(6, 4), (5, 3), (4, 2), (3, 3), (2, 2), (1, 1)]
+    current, _ = coordinator.local_head(world.conn, JOB_ID)
+    assert heads[0].checkpoint == current and checkpoints.load(world.objects, current).lineage == 1
+
+
+def test_head_seq_never_passes_the_record_field(conn):
+    """A seq past the head record's 16-bit field fails that replication (every mirror reports it); it never wraps."""
+    def artifact(name: str) -> str:
+        h = hashlib.sha256(name.encode()).hexdigest()
+        conn.execute("INSERT INTO artifacts(hash,kind,size,created,label,origin) VALUES(?,?,?,?,?,?)",
+                     (h, "checkpoint", 1, NOW, "public", "local:dacp"))
+        return h
+
+    state = artifact("invented state")
+    last, after = artifact("invented round 65535"), artifact("invented round 1 after a rollback")
+    for h, lineage, round_no in ((last, 0, 65535), (after, 1, 1)):
+        dstore.insert_checkpoint(conn, checkpoint_hash=h, job_id=JOB_ID, lineage=lineage, round=round_no,
+                                 predecessor=None, state_hash=state, momentum_hash=state, bundle_hash=None,
+                                 origin="own", at=NOW, verified=True)
+    assert mirror._seq(conn, JOB_ID, last) == 65535
+    with pytest.raises(checkpoints.ChainError, match="every head sequence number"):
+        mirror._seq(conn, JOB_ID, after)
