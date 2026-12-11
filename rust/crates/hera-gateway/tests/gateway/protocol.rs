@@ -389,6 +389,9 @@ fn a_frame_cut_short_is_fatal() {
 #[test]
 fn a_release_build_refuses_the_test_fields() {
     let fields = [
+        json!({"test_resolve": []}),
+        json!({"test_allow_loopback": false}),
+        json!({"test_connect": []}),
         json!({"test_resolve": [["tool.hera.test", "203.0.113.10"]]}),
         json!({"test_allow_loopback": true}),
         json!({"test_connect": [["203.0.113.10", "127.0.0.1:1"]]}),

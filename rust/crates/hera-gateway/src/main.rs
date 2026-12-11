@@ -26,7 +26,11 @@ mod tls;
 use std::io::{self, BufWriter, Read, Write};
 use std::process::ExitCode;
 
-use hera_ipc::{ChildMessage, read_parent_frame, write_child_frame};
+#[cfg(not(feature = "test-seams"))]
+use hera_ipc::message::read_production_parent_frame as read_parent_frame;
+#[cfg(feature = "test-seams")]
+use hera_ipc::read_parent_frame;
+use hera_ipc::{ChildMessage, write_child_frame};
 
 use crate::session::{Fatal, Flow, Session};
 

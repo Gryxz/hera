@@ -40,8 +40,11 @@ sends the TCP connection for one address to a local socket address while that ad
 the one judged and reported. A build without the feature refuses all three like any unknown field.
 
 ```
-cargo test --workspace --locked --features hera-ipc/test-seams
+cargo test --workspace --locked --features hera-gateway/test-seams
 ```
+
+Also run `cargo test --workspace --locked --features hera-ipc/test-seams` to verify that
+the production gateway still rejects test fields when Cargo enables them in the IPC library alone.
 
 A build with `test-seams` reports it in `hello_ok.features`, and the Python client refuses such a
 binary outside tests. Only `tests/test_gateway_native.py` uses a test-seams build; the six existing

@@ -427,7 +427,11 @@ impl ParentFrame {
     ///
     /// The [`IpcError`] variant that names the first problem found.
     pub fn decode(frame: RawFrame) -> Result<Self, IpcError> {
-        let message: ParentMessage = decode_header(&frame.header, &PARENT_TYPES)?;
+        Self::decode_for_gateway(frame, cfg!(feature = "test-seams"))
+    }
+
+    fn decode_for_gateway(frame: RawFrame, test_seams: bool) -> Result<Self, IpcError> {
+        let message: ParentMessage = decode_header(&frame.header, &PARENT_TYPES, test_seams)?;
         if !message.takes_body() && !frame.body.is_empty() {
             return Err(IpcError::UnexpectedBody {
                 message_type: message.type_name(),
@@ -459,7 +463,7 @@ impl ChildFrame {
     ///
     /// The [`IpcError`] variant that names the first problem found.
     pub fn decode(frame: RawFrame) -> Result<Self, IpcError> {
-        let message: ChildMessage = decode_header(&frame.header, &CHILD_TYPES)?;
+        let message: ChildMessage = decode_header(&frame.header, &CHILD_TYPES, false)?;
         if !message.takes_body() && !frame.body.is_empty() {
             return Err(IpcError::UnexpectedBody {
                 message_type: message.type_name(),
@@ -479,6 +483,20 @@ impl ChildFrame {
 /// Any error of [`read_frame`] or [`ParentFrame::decode`].
 pub fn read_parent_frame(reader: &mut impl Read) -> Result<Option<ParentFrame>, IpcError> {
     read_frame(reader)?.map(ParentFrame::decode).transpose()
+}
+
+/// Reads a parent frame for a gateway built without test seams. Cargo may have enabled
+/// the IPC feature for a different workspace member sharing this library.
+///
+/// # Errors
+///
+/// As for [`read_parent_frame`], also rejecting any test-only configuration field.
+pub fn read_production_parent_frame(
+    reader: &mut impl Read,
+) -> Result<Option<ParentFrame>, IpcError> {
+    read_frame(reader)?
+        .map(|frame| ParentFrame::decode_for_gateway(frame, false))
+        .transpose()
 }
 
 /// Reads and decodes one frame from the child. `Ok(None)` at a clean end of input.
@@ -517,7 +535,11 @@ pub fn write_child_frame(
 ///
 /// `known_types` lists the `type` values this side accepts; anything else is
 /// [`IpcError::UnknownType`] even if the other side may send it.
-fn decode_header<T: DeserializeOwned>(header: &[u8], known_types: &[&str]) -> Result<T, IpcError> {
+fn decode_header<T: DeserializeOwned>(
+    header: &[u8],
+    known_types: &[&str],
+    test_seams: bool,
+) -> Result<T, IpcError> {
     let text = std::str::from_utf8(header).map_err(|_| IpcError::InvalidUtf8)?;
 
     let value: serde_json::Value =
@@ -526,13 +548,25 @@ fn decode_header<T: DeserializeOwned>(header: &[u8], known_types: &[&str]) -> Re
             column: err.column(),
         })?;
 
-    let message_type = value
-        .as_object()
-        .and_then(|object| object.get("type"))
+    let fields = value.as_object().ok_or(IpcError::MissingType)?;
+    let message_type = fields
+        .get("type")
         .and_then(serde_json::Value::as_str)
         .ok_or(IpcError::MissingType)?;
     if !known_types.contains(&message_type) {
         return Err(IpcError::UnknownType);
+    }
+
+    // Check field presence before serde defaults make an omitted test field and an
+    // explicitly empty one indistinguishable. Plain IPC builds already reject these.
+    if cfg!(feature = "test-seams")
+        && !test_seams
+        && message_type == "configure"
+        && fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "type" | "destinations"))
+    {
+        return Err(IpcError::InvalidMessage { line: 1, column: 1 });
     }
 
     // Parsed again from the text, not from `value`, so a schema error keeps its position.
