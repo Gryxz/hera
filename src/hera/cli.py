@@ -2,7 +2,6 @@ from __future__ import annotations
 import argparse
 import sys
 from . import __version__, compat, paths
-from .privacy import translog
 from .store import db
 
 
@@ -379,7 +378,7 @@ def _providers(a) -> int:
             return 3
         except ProviderError as e:
             # no HTTP status: the message is HERA's own text (never a provider body), so say why
-            print(f"error: provider failed" + (f" (HTTP {e.status})" if e.status else f": {e}"), file=sys.stderr)
+            print("error: provider failed" + (f" (HTTP {e.status})" if e.status else f": {e}"), file=sys.stderr)
             if e.kind:
                 print(f"  what it looks like: {e.kind}", file=sys.stderr)
             if e.shape:
@@ -1786,7 +1785,7 @@ def _dataset(a) -> int:
             print(f"label: {res.label.value}")
             print(f"counts: attempts_seen={c['attempts_seen']} exported={c['exported']} train={c['train']} "
                   f"heldout={c['heldout']} train_tasks={c['train_tasks']} heldout_tasks={c['heldout_tasks']}")
-            print(f"skipped: " + " ".join(f"{k}={v}" for k, v in c["skipped"].items()))
+            print("skipped: " + " ".join(f"{k}={v}" for k, v in c["skipped"].items()))
             print(f"ledger experiment: {exp}")
             return 0
         # show
@@ -1837,7 +1836,6 @@ def _decisions_parser(sub) -> None:
 
 
 def _decisions(a) -> int:
-    import json
     from . import decisions as dmod
     from .artifacts import index
     from .artifacts.store import LocalArtifactStore
@@ -2230,7 +2228,6 @@ def _tool_probe(argv: list, allow_unsandboxed: bool) -> str:
 
 def _tool_draft(a) -> int:
     import json
-    import os
     import sys as _sys
     from . import sandbox
     from .toolpacks import pack as P

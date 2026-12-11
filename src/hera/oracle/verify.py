@@ -27,7 +27,7 @@ from .adapters import get_adapter
 from .audit import AuditReport, Finding, audit
 from .contract_runner import ContractRunner
 from .disputes import has_open_dispute
-from .model import CheckSet, RunReport, checks_by_runner
+from .model import CheckSet, RunReport
 from .verdict import verdict as compute_verdict
 
 FEEDBACK_MAX_CHARS = 6000

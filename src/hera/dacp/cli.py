@@ -1,7 +1,6 @@
 """Command line operations for local DACP jobs."""
 from __future__ import annotations
 
-import argparse
 import json
 import secrets
 import shutil

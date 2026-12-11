@@ -93,8 +93,11 @@ For each area below, look for new bugs.
   Adapter, caller and isolation tests on Linux recorded 620 passes and four skips.
 - [x] RUST-DEPS-1 (b597d03). Update the locked serde_json for RUSTSEC-2026-0649, 0650 and 0659, and replace
   three yanked Serde releases. Cargo deny passed. Default and gateway test builds passed 321 and 339 tests.
-- [x] RUST-GATEWAY-1. A production gateway rejects test fields even if Cargo enables the IPC library's
+- [x] RUST-GATEWAY-1 (8b15557). A production gateway rejects test fields even if Cargo enables the IPC library's
   test feature. Default, IPC-only and gateway test builds passed 321, 322 and 339 tests, respectively.
+- [x] CLEANUP-1. Remove unused imports and redundant string formatting. Preserve the capability parser
+  export and the hash-checked provider file. The affected Python tests recorded 1,952 passes and 18 skips,
+  with three Bubblewrap-dependent tests run separately. All three also failed at 32c2a96 with SandboxUnavailable.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

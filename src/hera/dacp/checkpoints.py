@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Mapping
 
 from hera.artifacts import index
 from hera.artifacts.store import ArtifactCorrupt, ArtifactNotFound

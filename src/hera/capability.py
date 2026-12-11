@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from .modelhost import available_memory_bytes, parse_meminfo
+from .modelhost import available_memory_bytes, parse_meminfo as parse_meminfo
 
 SCHEMA_VERSION = 2
 GIB = 1024 ** 3
