@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -68,6 +69,19 @@ def sim(tmp_path_factory):
     r = subprocess.run([sys.executable, "-c", SCRIPT], cwd=work, env=env, capture_output=True, timeout=300)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")[-2000:]
     return json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
+
+
+def test_mac_setup_tests_collect_without_pty(tmp_path):
+    # Pytest imports even the non-portable modules before applying -m portable.
+    script = (
+        "import sys, pytest; sys.modules['pty'] = None; "
+        "raise SystemExit(pytest.main(['--collect-only', '-q', '-p', 'no:cacheprovider', *sys.argv[1:]]))"
+    )
+    tests = Path(__file__).resolve().parent
+    result = subprocess.run(
+        [sys.executable, "-c", script, tests / "test_setup_scripts.py", tests / "test_final_review_cli_setup.py"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_every_module_imports_without_the_posix_only_modules(sim):

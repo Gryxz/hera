@@ -95,9 +95,11 @@ For each area below, look for new bugs.
   three yanked Serde releases. Cargo deny passed. Default and gateway test builds passed 321 and 339 tests.
 - [x] RUST-GATEWAY-1 (8b15557). A production gateway rejects test fields even if Cargo enables the IPC library's
   test feature. Default, IPC-only and gateway test builds passed 321, 322 and 339 tests, respectively.
-- [x] CLEANUP-1. Remove unused imports and redundant string formatting. Preserve the capability parser
+- [x] CLEANUP-1 (c55a903). Remove unused imports and redundant string formatting. Preserve the capability parser
   export and the hash-checked provider file. The affected Python tests recorded 1,952 passes and 18 skips,
   with three Bubblewrap-dependent tests run separately. All three also failed at 32c2a96 with SandboxUnavailable.
+- [x] PORTABLE-1. Allow pytest to collect the Mac setup module without the POSIX pty library.
+  The Linux portable run passed 188 tests, including a collection check with pty unavailable.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

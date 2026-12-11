@@ -7,6 +7,11 @@ from pathlib import Path
 
 import pytest
 
+try:
+    import pty
+except ImportError:  # native Windows still collects this module before filtering portable tests
+    pty = None
+
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / "scripts" / "setup-mac.sh"
 UPDATE = ROOT / "scripts" / "update-from-bundle.sh"
@@ -262,8 +267,6 @@ def test_no_flag_writes_nothing(tmp_path):
 # The signed python.org .pkg path is NOT built (the PSF Team ID could not be confirmed), so the
 # no-Homebrew path only ever opens the python.org download page.
 # ---------------------------------------------------------------------------------------------
-import pty  # noqa: E402  (POSIX only; every test below needs bash anyway)
-
 PAGE = "https://www.python.org/downloads/macos/"
 
 
@@ -291,6 +294,8 @@ def _calls(log):
 
 def _run_tty(env, answer, *args):
     """Run the copied script with a real pseudo-terminal on stdin, typing `answer`."""
+    if pty is None:
+        pytest.skip("needs a POSIX pty")
     repo = Path(env["HOME"]).parent / "repo"
     (repo / "scripts").mkdir(parents=True, exist_ok=True)
     copy = repo / "scripts" / "setup-mac.sh"
