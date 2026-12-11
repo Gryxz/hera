@@ -96,6 +96,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | ORACLE-3 | Fix ORACLE-3: ignore an over-long TAP count line instead of int() on it | src/hera/oracle/adapters/node_adapter.py:151 _parse_tap |
 | ORACLE-4 | Fix ORACLE-4: walk the junit tree iteratively; too-deep nesting is not parsed (fails closed) | src/hera/oracle/adapters/node_adapter.py:182-185 _evaluate.walk |
 | ORACLE-5 | Fix ORACLE-5: twin search reads in bounded batches; files over 8 MiB are flagged twin_unsearched | src/hera/oracle/audit.py:155 audit (twin search) |
+| ORACLE-6 | Reject unreadable JUnit output, unsupported XML encodings and linked results directories in both adapters. | Shared JUnit reader in `oracle/adapters/pytest_adapter.py` |
 | PROVIDERS-1 | Fix PROVIDERS-1: token counts that are ints never go through float, so a huge int clamps instead of OverflowError | src/hera/providers/normalise.py:60 _num (used by openai_usage / anthropic_usage) |
 | PROVIDERS-3 | Fix PROVIDERS-3: Grok usage fields go through the shared count parser; odd values no longer lose a billed reply | src/hera/providers/grok.py:39 GrokProvider._parse |
 | PROVIDERS-4 | Fix PROVIDERS-4: deeply nested tool arguments become an __invalid__ call (RecursionError caught) | src/hera/providers/base.py:123 make_tool_call (via normalise.normalise_calls) |

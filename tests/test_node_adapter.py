@@ -193,6 +193,17 @@ def test_candidate_cannot_plant_results_for_a_later_run(jtoy, conn, hera_home):
     assert rep.sentinels_ok and rep.exit_code_consistent
 
 
+def test_node_bad_junit_encoding_is_unparsed(tmp_path, monkeypatch):
+    def run(argv, *, cwd, **kwargs):
+        (cwd / na.RESULTS_DIR / na.JUNIT_NAME).write_bytes(
+            b'<?xml version="1.0" encoding="no-such-charset"?><testsuites/>')
+        return sandbox.RunResult(0, b"", b"", False, False, 0.1, "test")
+
+    monkeypatch.setattr(sandbox, "run", run)
+    result = AD._execute(tmp_path, AD._info(), "example.test.js", na.RESULTS_DIR, Limits(), 1, False)
+    assert not result.parsed
+
+
 def test_heap_cap_follows_the_memory_limit():
     assert na.heap_cap_option(512) == "--max-old-space-size=512"
     assert na.heap_cap_option(10) == "--max-old-space-size=64"       # floor: V8 needs some heap to start

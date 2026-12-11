@@ -32,12 +32,11 @@ from pathlib import Path
 
 from ... import sandbox
 from ...types import CheckResult, CheckStatus
-from ...workspace import _rm_tree
 from ..checkstore import verify_integrity
 from ..model import CheckSet, PrepareReport, ProjectRunReport, RunReport, checks_by_runner
 from ..nodeenv import NodeInfo, readable_paths, require_node
 from .pytest_adapter import (CHECKS_DIR, FAILURE_TEXT_CAP, PROJECT_DIR, RESULTS_DIR, PytestAdapter, _norm,
-                             _read_results, _remove, _restore, _same_link, match_glob)
+                             _read_junit, _remove, _restore, _same_link, match_glob)
 
 SENTINEL_REL = f"{CHECKS_DIR}/_sentinel/hera_sentinel.test.mjs"
 MUST_PASS, MUST_FAIL = "hera_must_pass", "hera_must_fail"
@@ -414,13 +413,7 @@ class NodeAdapter:
             env["NODE_OPTIONS"] = heap_cap_option(limits.memory_mb)
         rr = sandbox.run(self._argv(info, rel, results_dir), cwd=checkout, env=env,
                          read_only=readable_paths(info.path), limits=lim, allow_unsandboxed=allow_unsandboxed)
-        root = None
-        data = _read_results(rdir / JUNIT_NAME)
-        if data is not None:
-            try:
-                root = ET.fromstring(data)
-            except ET.ParseError:
-                root = None
+        root = None if rr.timed_out else _read_junit(rdir / JUNIT_NAME)
         return _evaluate(rr, root, _parse_tap(rr.stdout, rr.truncated), rel)
 
     # ---- run -------------------------------------------------------------------------

@@ -358,21 +358,38 @@ def _restore(checkout: Path, rel: str, data: bytes) -> str | None:
     return outcome
 
 
-def _read_results(path: Path) -> bytes | None:
+def _open_results(filename: str, flags: int) -> int:
+    """Open only inside the runner's results directory, without waiting on a FIFO."""
+    path = Path(filename)
+    if os.open in os.supports_dir_fd:
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+    if not stat.S_ISDIR(path.parent.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError("invalid results path")
+    return os.open(path, flags)
+
+
+def _read_junit(path: Path) -> ET.Element | None:
+    """Treat unreadable or malformed runner output as missing evidence."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with open(path, "rb", opener=_open_results) as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            data = f.read(MAX_RESULTS_BYTES + 1)
     except OSError:
         return None
-    with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            return None
-        data = f.read(MAX_RESULTS_BYTES + 1)
     if len(data) > MAX_RESULTS_BYTES or b"\0" in data:
         return None
     low = data.lower()
     if b"<!doctype" in low or b"<!entity" in low:
         return None
-    return data
+    try:
+        return ET.fromstring(data)
+    except (ET.ParseError, LookupError, ValueError):
+        return None
 
 
 _TEARDOWN_MARK = "failed on teardown"
@@ -460,13 +477,7 @@ def _parse(checkout: Path, checkset: CheckSet, include_hidden: bool, rr) -> RunR
     modules[SENTINEL_MODULE] = ("sentinel", "")
 
     # pytest writes junit only at session finish, so after a timeout any file there was forged.
-    data = None if rr.timed_out else _read_results(checkout / JUNIT_REL)
-    root = None
-    if data is not None:
-        try:
-            root = ET.fromstring(data)
-        except ET.ParseError:
-            root = None
+    root = None if rr.timed_out else _read_junit(checkout / JUNIT_REL)
     base = dict(returncode=rr.returncode, timed_out=rr.timed_out)
     if root is None and not rr.timed_out:
         return RunReport(sentinels_ok=False, exit_code_consistent=False, **base)
@@ -544,13 +555,7 @@ def _parse(checkout: Path, checkset: CheckSet, include_hidden: bool, rr) -> RunR
 
 def _parse_project(checkout: Path, rr) -> ProjectRunReport:
     # pytest writes junit only at session finish, so after a timeout any file there was forged.
-    data = None if rr.timed_out else _read_results(checkout / PROJECT_JUNIT_REL)
-    root = None
-    if data is not None:
-        try:
-            root = ET.fromstring(data)
-        except ET.ParseError:
-            root = None
+    root = None if rr.timed_out else _read_junit(checkout / PROJECT_JUNIT_REL)
     base = dict(returncode=rr.returncode, timed_out=rr.timed_out)
     if root is None:
         return ProjectRunReport(**base)

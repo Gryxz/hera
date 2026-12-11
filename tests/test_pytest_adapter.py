@@ -213,6 +213,34 @@ def run_with_results(toy, cs, junit_text: bytes | None):
     return pa._parse(checkout, cs, True, R)
 
 
+@pytest.mark.parametrize("project", [False, True])
+@pytest.mark.parametrize("bad_result", ["directory", "linked_parent", "unknown_encoding", "multibyte_encoding"])
+def test_unreadable_junit_is_unparsed(tmp_path, cs, project, bad_result):
+    from hera.oracle.adapters import pytest_adapter as pa
+    from hera.sandbox import RunResult
+
+    path = tmp_path / (pa.PROJECT_JUNIT_REL if project else pa.JUNIT_REL)
+    if bad_result == "linked_parent":
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / path.name).write_bytes(b"<testsuites/>")
+        path.parent.symlink_to(other, target_is_directory=True)
+    elif bad_result == "directory":
+        path.mkdir(parents=True)
+    else:
+        path.parent.mkdir()
+        encoding = "no-such-charset" if bad_result == "unknown_encoding" else "shift_jis"
+        path.write_bytes(f'<?xml version="1.0" encoding="{encoding}"?><testsuites/>'.encode())
+    rr = RunResult(0, b"", b"", False, False, 0.1, "test")
+    if project:
+        report = pa._parse_project(tmp_path, rr)
+        assert not report.statuses
+    else:
+        report = pa._parse(tmp_path, cs, True, rr)
+        assert not report.results and not report.sentinels_ok and not report.exit_code_consistent
+    assert not report.results_parsed
+
+
 def test_results_with_doctype_or_entity_refused(toy, cs):
     for doc in (b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><testsuites/>',
                 b'<?xml version="1.0"?><!doctype x><testsuites/>',
