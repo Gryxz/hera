@@ -89,8 +89,10 @@ For each area below, look for new bugs.
 
 - [x] DACP-2 (08d8a88). The offline report rejects duplicate evidence keys, invalid timings and malformed final gate records.
 - [x] DACP-3 (860bf9b). Offline calibration bounds the manifest read and rejects altered bytes.
-- [x] ORACLE-6. Pytest and Node reject unreadable JUnit results and linked result directories.
+- [x] ORACLE-6 (a13900d). Pytest and Node reject unreadable JUnit results and linked result directories.
   Adapter, caller and isolation tests on Linux recorded 620 passes and four skips.
+- [x] RUST-DEPS-1. Update the locked serde_json for RUSTSEC-2026-0649, 0650 and 0659, and replace
+  three yanked Serde releases. Cargo deny passed. Default and gateway test builds passed 321 and 339 tests.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`
