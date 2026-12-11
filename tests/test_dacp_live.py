@@ -1,11 +1,14 @@
 """T35 read-only qualification reports from invented measurements."""
 import importlib.util
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from hera import paths
+from hera.artifacts import store as artifacts
+from hera.dacp import records
 from hera.experiments import store
 from hera.store import db
 from test_dacp_cli import certs, cli_world  # noqa: F401
@@ -102,6 +105,48 @@ def test_positive_train_time_without_verification_timing_does_not_pass():
     assert result["M8"][0] == "NOT RUN"
 
 
+def _create_job(cli_world, tmp_path, enforce, rounds_max):
+    from test_dacp_cli import _run_fixture_job_create, _write_job_inputs
+
+    config, layout = _write_job_inputs(cli_world, tmp_path)
+    config.write_text(config.read_text().replace("enforce = true", f"enforce = {str(enforce).lower()}")
+                      .replace("rounds_max = 4", f"rounds_max = {rounds_max}"))
+    assert _run_fixture_job_create(config, layout) == 0
+    return cli_world.conn.execute("SELECT job_id,manifest_hash FROM dacp_jobs").fetchone()
+
+
+def test_calibration_rejects_valid_manifest_bytes_with_a_wrong_hash(cli_world, tmp_path, capsys):
+    job_id, digest = _create_job(cli_world, tmp_path, False, 10)
+    objects = cli_world.objects
+    manifest = records.decode(objects.get(digest), kind="dacp/job")
+    path = objects.object_path(digest)
+    path.chmod(0o600)
+    path.write_bytes(records.encode(replace(manifest, rounds_max=11)))
+    capsys.readouterr()
+    assert live.main(["calibrate", job_id, "--check-only"]) == 2
+    assert not capsys.readouterr().out
+
+
+def test_calibration_stops_reading_an_oversized_manifest(cli_world, tmp_path, capsys, monkeypatch):
+    job_id, digest = _create_job(cli_world, tmp_path, False, 10)
+    path = cli_world.objects.object_path(digest)
+    path.chmod(0o600)
+    path.write_bytes(b"x" * artifacts.BLOCK_SIZE)
+    read = artifacts._read
+    sizes = []
+
+    def measured_read(fd, size):
+        data = read(fd, size)
+        sizes.append(len(data))
+        return data
+
+    monkeypatch.setattr(artifacts, "_read", measured_read)
+    capsys.readouterr()
+    assert live.main(["calibrate", job_id, "--check-only"]) == 2
+    assert not capsys.readouterr().out
+    assert sum(sizes) < artifacts.BLOCK_SIZE
+
+
 @pytest.mark.parametrize(("enforce", "rounds_max", "code", "message"), [
     (True, 10, 2, "requires enforce=false"),
     (False, 9, 2, "requires at least 10 rounds"),
@@ -109,16 +154,12 @@ def test_positive_train_time_without_verification_timing_does_not_pass():
 ])
 def test_calibration_check_reads_the_manifest_without_starting_a_job(
         cli_world, tmp_path, capsys, enforce, rounds_max, code, message):
-    from test_dacp_cli import _run_fixture_job_create, _write_job_inputs
-
-    config, layout = _write_job_inputs(cli_world, tmp_path)
-    config.write_text(config.read_text().replace("enforce = true", f"enforce = {str(enforce).lower()}")
-                      .replace("rounds_max = 4", f"rounds_max = {rounds_max}"))
-    assert _run_fixture_job_create(config, layout) == 0
-    (job_id,) = cli_world.conn.execute("SELECT job_id FROM dacp_jobs").fetchone()
+    job_id, digest = _create_job(cli_world, tmp_path, enforce, rounds_max)
     capsys.readouterr()
     assert live.main(["calibrate", job_id, "--check-only"]) == code
     captured = capsys.readouterr()
     assert message in (captured.out if code == 0 else captured.err)
+    if code == 0:
+        assert digest in captured.out
     assert cli_world.conn.execute("SELECT status FROM dacp_jobs").fetchone()[0] == "created"
     assert cli_world.conn.execute("SELECT COUNT(*) FROM dacp_rounds").fetchone()[0] == 0

@@ -87,7 +87,8 @@ For each area below, look for new bugs.
 
 - [x] T35 calibration manifest check. Offline validation refuses enforced jobs and verifies the ten-round configuration.
 
-- [x] DACP-2. The offline report rejects duplicate evidence keys, invalid timings and malformed final gate records.
+- [x] DACP-2 (08d8a88). The offline report rejects duplicate evidence keys, invalid timings and malformed final gate records.
+- [x] DACP-3. Offline calibration bounds the manifest read and rejects altered bytes.
 
 ## HW. Real hardware (see CODEX-LIVE-DEVICE-LOOP.md; record results in LIVE-DEVICE-LEDGER.md)
 - [ ] HW1 Mac: SANDBOX-1 (keychain, high), with `HERA_TEST_REAL_KEYCHAIN=1`

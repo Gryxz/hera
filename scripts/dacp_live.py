@@ -148,7 +148,9 @@ def _check_calibration(job: str) -> int:
     if row is None:
         raise ValueError("unknown DACP job")
     manifest_hash = row[0]
-    manifest = records.decode(LocalArtifactStore().get(manifest_hash), kind="dacp/job")
+    # Reading one byte past the cap reaches the hash check at EOF for every valid record.
+    with LocalArtifactStore().open(manifest_hash) as source:
+        manifest = records.decode(source.read(records.CAPS["dacp/job"] + 1), kind="dacp/job")
     if manifest.job_id != job:
         raise ValueError("stored manifest does not match the job")
     if manifest.enforce or manifest.rounds_max < CALIBRATION_ROUNDS:
