@@ -62,6 +62,7 @@ Where a bug's test is marked macOS-only, it skips on Linux, and **SANDBOX-1's te
 | CLI-7 | D12 | Return a command error when HTML report output cannot be written. |
 | DACP-1 | D13 | Enforce the existing HDT byte cap before assembling tensor data. |
 | UI-1 | D14 | Read the same pinned rollback head in DACP summaries and details. |
+| DACP-2 | T35 qualification | Reject ambiguous evidence and invalid timing samples. Never substitute an older final gate for a malformed latest record. |
 | DATASET-1 | B1: persist the stricter repository class for dataset export | Runs record the class for local trajectory recording, and dataset builds enforce the stricter of the stored and current class. |
 | PROMO-1 | B2: hold rule-based rollback while a live verdict is disputed | Either rollback window can block the comparison, and the evidence reports open disputes without treating them as failures. |
 | NEW-8 | B3: initialise all commands before running the CLI module | `python -m hera.cli` now loads every command parser before calling `main`. |

@@ -10,6 +10,7 @@ import sys
 
 from hera.artifacts.store import ArtifactCorrupt, ArtifactNotFound, LocalArtifactStore
 from hera.dacp import coordinator, records
+from hera.dhca.protocol import no_dupes
 from hera.ui.readonly import SchemaMismatch, open_readonly
 
 MAX_EVIDENCE_BYTES = 16 * 1024
@@ -30,7 +31,7 @@ def read_evidence(path: Path, job: str, head: str | None) -> dict:
         data = source.read(MAX_EVIDENCE_BYTES + 1)
     if len(data) > MAX_EVIDENCE_BYTES:
         raise ValueError("evidence file exceeds the size limit")
-    evidence = json.loads(data)
+    evidence = json.loads(data, object_pairs_hook=no_dupes)
     if (type(evidence) is not dict or set(evidence) - EVIDENCE_FIELDS
             or "job" not in evidence or "head" not in evidence):
         raise ValueError("invalid evidence fields")
@@ -58,6 +59,8 @@ def _final_result(final_gate: dict | None) -> tuple[str, str]:
     if final_gate is None:
         return _row(None, "final held-out gate is missing")
     counts = final_gate.get("counts", {})
+    if type(counts) is not dict:
+        raise ValueError("invalid final gate counts")
     gain, p_value = counts.get("gain"), counts.get("p_value")
     if (type(gain) not in (int, float) or not -1 <= gain <= 1
             or type(p_value) not in (int, float) or not 0 <= p_value <= 1):
@@ -76,17 +79,18 @@ def qualify(metrics: dict, final_gate: dict | None, evidence: dict) -> dict[str,
         value = evidence.get(field)
         rows[criterion] = _row(value, "operator evidence missing" if value is None else description)
     budget = evidence.get("wire_budget_per_step")
-    steps, wire = metrics.get("steps_total", 0), metrics.get("wire_bytes_total", 0)
+    steps, wire = metrics.get("steps_total", 0), metrics.get("wire_bytes_total")
     idle_ms = metrics.get("idle_ms")
     train_ms = metrics.get("train_wall_ms", 0)
-    if not steps or budget is None or idle_ms is None or idle_ms < 0 or train_ms <= 0:
-        rows["M7"] = _row(None, "accepted steps, wire budget or usable timing is missing")
+    if (steps <= 0 or wire is None or wire < 0 or budget is None
+            or idle_ms is None or idle_ms < 0 or train_ms <= 0):
+        rows["M7"] = _row(None, "accepted steps, wire data or usable timing is missing")
     else:
         idle_share = idle_ms / (train_ms + idle_ms)
         rows["M7"] = _row(wire <= 2 * budget * steps,
                           f"wire={wire} bytes, steps={steps}, budget={budget} bytes/step, idle={idle_share:.1%}")
     verify_ms = metrics.get("verify_wall_ms")
-    if train_ms <= 0 or verify_ms is None:
+    if train_ms <= 0 or verify_ms is None or verify_ms < 0:
         rows["M8"] = _row(None, "training or verification timing is missing")
     else:
         rows["M8"] = _row(100 * verify_ms <= 35 * train_ms, f"verification share={verify_ms / train_ms:.1%}")
@@ -100,18 +104,30 @@ def _report(job: str, evidence_path: Path | None) -> int:
         experiment, status = conn.execute(
             "SELECT experiment_id,status FROM dacp_jobs WHERE job_id=?", (job,)).fetchone()
         evidence = {} if evidence_path is None else read_evidence(evidence_path, job, head)
+        # Validate individual timings before metrics() sums them as integers.
+        recorded = set()
+        for (payload,) in conn.execute(
+                "SELECT payload_json FROM experiment_events WHERE experiment_id=? AND type='metric'", (experiment,)):
+            metric = json.loads(payload)
+            name, value = metric["name"], metric["value"]
+            if name in ("train_wall_ms", "verify_wall_ms", "scan_wall_ms", "idle_ms"):
+                if type(value) is not int or value < 0:
+                    raise ValueError("invalid timing measurement")
+                recorded.add(name)
         metrics = coordinator.metrics(conn, job)
-        recorded = {name for (name,) in conn.execute(
-            "SELECT DISTINCT json_extract(payload_json,'$.name') FROM experiment_events "
-            "WHERE experiment_id=? AND type='metric'", (experiment,))}
         for measure in ("idle_ms", "verify_wall_ms", "scan_wall_ms"):
             if measure not in recorded:
                 metrics.pop(measure, None)
-        row = conn.execute(
-            "SELECT json_extract(payload_json,'$.final_gate') FROM experiment_events "
-            "WHERE experiment_id=? AND type='note' AND json_type(payload_json,'$.final_gate')='object' "
-            "ORDER BY seq DESC LIMIT 1", (experiment,)).fetchone()
-    final = json.loads(row[0]) if row is not None and status == "finished" else None
+        final = None
+        if status == "finished":
+            row = conn.execute(
+                "SELECT payload_json FROM experiment_events "
+                "WHERE experiment_id=? AND type='note' AND json_type(payload_json,'$.final_gate') IS NOT NULL "
+                "ORDER BY seq DESC LIMIT 1", (experiment,)).fetchone()
+            if row is not None:
+                final = json.loads(row[0], object_pairs_hook=no_dupes)["final_gate"]
+                if type(final) is not dict:
+                    raise ValueError("invalid final gate")
     results = qualify(metrics, final, evidence)
     print(f"Job {job} | checkpoint {head or 'none'}")
     for index in range(2, 11):

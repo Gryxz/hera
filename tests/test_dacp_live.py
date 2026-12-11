@@ -1,9 +1,13 @@
 """T35 read-only qualification reports from invented measurements."""
 import importlib.util
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from hera import paths
+from hera.experiments import store
+from hera.store import db
 from test_dacp_cli import certs, cli_world  # noqa: F401
 from test_ui_dacp import job  # noqa: F401
 
@@ -28,6 +32,49 @@ def test_report_marks_pass_fail_and_missing_from_recorded_measurements():
 def test_unmeasured_timings_do_not_pass():
     result = live.qualify({"train_wall_ms": 0, "verify_wall_ms": 0, "steps_total": 0}, None, {})
     assert all(status == "NOT RUN" for status, _ in result.values())
+
+
+def test_missing_wire_measurement_is_not_zero():
+    metrics = {"steps_total": 10, "train_wall_ms": 1000, "idle_ms": 0}
+    evidence = {"wire_budget_per_step": 10}
+    assert live.qualify(metrics, None, evidence)["M7"][0] == "NOT RUN"
+    metrics["wire_bytes_total"] = 0
+    assert live.qualify(metrics, None, evidence)["M7"][0] == "PASS"
+
+
+@pytest.mark.parametrize("bad", [-10, 0.5])
+def test_invalid_verification_measurement_cannot_be_hidden_in_total(job, capsys, bad):
+    with closing(db.connect(paths.db_path())) as conn:
+        (experiment,) = conn.execute("SELECT experiment_id FROM dacp_jobs WHERE job_id=?", (job,)).fetchone()
+        for name, value in (("train_wall_ms", 100), ("verify_wall_ms", 35), ("verify_wall_ms", bad)):
+            store.append(conn, experiment, "metric", {"name": name, "value": value, "step": 1})
+    assert live.main(["report", job]) == 2
+    assert not capsys.readouterr().out
+
+
+def test_malformed_final_gate_counts_are_invalid():
+    with pytest.raises(ValueError):
+        live.qualify({}, {"action": "promote", "counts": None}, {})
+
+
+def test_invalid_latest_gate_never_falls_back_to_an_older_pass(job, capsys):
+    with closing(db.connect(paths.db_path())) as conn:
+        (experiment,) = conn.execute("SELECT experiment_id FROM dacp_jobs WHERE job_id=?", (job,)).fetchone()
+        gate = {"action": "promote", "counts": {"gain": 0.1, "p_value": 0.05}}
+        store.append(conn, experiment, "note", {"final_gate": gate})
+        store.append(conn, experiment, "note", {"final_gate": None})
+        conn.execute("UPDATE dacp_jobs SET status='finished' WHERE job_id=?", (job,))
+        conn.commit()
+    assert live.main(["report", job]) == 2
+    assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("duplicate", ['"job":"other",', '"head":"other",', '"privacy_passed":false,'])
+def test_conflicting_operator_evidence_is_refused(tmp_path, duplicate):
+    path = tmp_path / "evidence.json"
+    path.write_text('{' + duplicate + '"job":"job","head":"checkpoint","privacy_passed":true}')
+    with pytest.raises(ValueError):
+        live.read_evidence(path, "job", "checkpoint")
 
 
 def test_evidence_must_be_bound_to_exact_job_and_head(tmp_path):

@@ -29,7 +29,7 @@ The report reads existing HERA job records. Use the environment that owns the jo
 
 The report prints M2–M10 and the scanner share. M2 comes from the recorded final gate. M7 and M8 use the coordinator's wire and timing measurements. Missing evidence is shown as `NOT RUN`. A measured failure gives exit 1, an incomplete report with no measured failure gives exit 3, and a complete passing report gives exit 0. Invalid or unreadable records give exit 2.
 
-Optional evidence is a local JSON object bound to the exact job and checkpoint printed by the report. Omit any field that lacks evidence. The additional fields are operator observations.
+Optional evidence is a local JSON object bound to the exact job and checkpoint printed by the report. Omit any field that lacks evidence. The additional fields are operator observations. Each key must appear only once. The report rejects malformed final gate records and requires each recorded timing to be a nonnegative integer in milliseconds.
 
 | Field | Accepted value and meaning |
 |---|---|
