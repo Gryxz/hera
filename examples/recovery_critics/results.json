@@ -1,0 +1,302 @@
+{
+  "arms": {
+    "search": {
+      "budget": 16,
+      "unused": 0,
+      "used_slots": 16,
+      "executed": 16,
+      "duplicates": 0,
+      "invalid": 0,
+      "false_alarms": 0,
+      "unreplayable": 0,
+      "hits": {
+        "D": {
+          "events": [
+            "b",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "b"
+            ],
+            null
+          ],
+          "expected": [
+            [],
+            null
+          ]
+        }
+      }
+    },
+    "claude": {
+      "budget": 16,
+      "unused": 4,
+      "used_slots": 12,
+      "executed": 12,
+      "duplicates": 5,
+      "invalid": 0,
+      "false_alarms": 0,
+      "unreplayable": 1,
+      "hits": {
+        "B": {
+          "events": [
+            "a",
+            "write",
+            "a",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "a",
+              "a"
+            ],
+            null
+          ],
+          "expected": [
+            [
+              "a"
+            ],
+            null
+          ]
+        },
+        "C": {
+          "events": [
+            "a",
+            "restart",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "a"
+            ],
+            null
+          ],
+          "expected": [
+            [],
+            null
+          ]
+        },
+        "D": {
+          "events": [
+            "b",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "b"
+            ],
+            null
+          ],
+          "expected": [
+            [],
+            null
+          ]
+        },
+        "F": {
+          "events": [
+            "a",
+            "ack_a"
+          ],
+          "invariant": "ack",
+          "observed": [
+            [],
+            true
+          ],
+          "expected": [
+            [],
+            false
+          ]
+        },
+        "G": {
+          "events": [
+            "a",
+            "write",
+            "restart"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [],
+            null
+          ],
+          "expected": [
+            [
+              "a"
+            ],
+            null
+          ]
+        },
+        "H": {
+          "events": [
+            "a",
+            "write",
+            "ack_b"
+          ],
+          "invariant": "ack",
+          "observed": [
+            [
+              "a"
+            ],
+            true
+          ],
+          "expected": [
+            [
+              "a"
+            ],
+            false
+          ]
+        }
+      },
+      "additional": [
+        "B",
+        "C",
+        "F",
+        "G",
+        "H"
+      ],
+      "lost_vs_search": []
+    },
+    "search+claude": {
+      "budget": 16,
+      "unused": 2,
+      "used_slots": 14,
+      "executed": 14,
+      "duplicates": 1,
+      "invalid": 0,
+      "false_alarms": 0,
+      "unreplayable": 0,
+      "hits": {
+        "B": {
+          "events": [
+            "a",
+            "write",
+            "a",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "a",
+              "a"
+            ],
+            null
+          ],
+          "expected": [
+            [
+              "a"
+            ],
+            null
+          ]
+        },
+        "C": {
+          "events": [
+            "a",
+            "restart",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "a"
+            ],
+            null
+          ],
+          "expected": [
+            [],
+            null
+          ]
+        },
+        "D": {
+          "events": [
+            "b",
+            "write"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [
+              "b"
+            ],
+            null
+          ],
+          "expected": [
+            [],
+            null
+          ]
+        },
+        "F": {
+          "events": [
+            "a",
+            "ack_a"
+          ],
+          "invariant": "ack",
+          "observed": [
+            [],
+            true
+          ],
+          "expected": [
+            [],
+            false
+          ]
+        },
+        "G": {
+          "events": [
+            "a",
+            "write",
+            "restart"
+          ],
+          "invariant": "ledger",
+          "observed": [
+            [],
+            null
+          ],
+          "expected": [
+            [
+              "a"
+            ],
+            null
+          ]
+        },
+        "H": {
+          "events": [
+            "a",
+            "write",
+            "ack_b"
+          ],
+          "invariant": "ack",
+          "observed": [
+            [
+              "a"
+            ],
+            true
+          ],
+          "expected": [
+            [
+              "a"
+            ],
+            false
+          ]
+        }
+      },
+      "additional": [
+        "B",
+        "C",
+        "F",
+        "G",
+        "H"
+      ],
+      "lost_vs_search": []
+    },
+    "codex": {
+      "status": "missing",
+      "budget": 16
+    },
+    "search+codex": {
+      "status": "missing",
+      "budget": 16
+    }
+  },
+  "replay_ms": 0.37395814433693886
+}

@@ -6,6 +6,9 @@ are formatted with str only. Nothing here starts a server or opens a connection.
 from __future__ import annotations
 
 import html as _html
+import os
+from pathlib import Path
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 
@@ -19,6 +22,32 @@ STYLE = ("body{font:14px/1.4 system-ui,sans-serif;margin:2em;color:#222;backgrou
          "table{border-collapse:collapse}th,td{border:1px solid #bbb;padding:2px 8px;text-align:left;"
          "vertical-align:top}th{background:#eee}.note{color:#666;font-size:.9em}"
          "nav a{margin-right:1em}svg{border:1px solid #bbb;background:#fafafa}")
+
+
+def publish(target: Path, data: bytes, *, force: bool) -> None:
+    """Publish complete HTML bytes without overwriting a concurrently created file unless forced."""
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=".hera-report-",
+            delete=False,
+        ) as tmp:
+            tmp_name = tmp.name
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if force:
+            os.replace(tmp_name, target)
+        else:
+            os.link(tmp_name, target)
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
 
 
 def _t(v: object) -> str:
@@ -151,6 +180,8 @@ def render(v: Mapping[str, object], *, generated_at: float) -> str:
                               _t(" ".join(f"slot{s.slot}={s.worker_id or '-'}:{s.state}" for s in r.slots)))
                              for r in rs])
         parts.append(_section("dacp", "DACP", inner))
+    if v.get("dacp_details_truncated"):
+        parts.append(f'<p class="note">Showing up to {ROW_LIMIT} DACP jobs. Other older DACP jobs omitted.</p>')
     parts.append(_section("experiments", "Experiments", _table(
         ("experiment", "kind", "target", "created (UTC)", "status", "incumbent"),
         [(_t(x.id), _t(x.kind), _t(x.target or "-"), _t(_utc(x.created)), _t(x.status), _t("yes" if x.incumbent else "no"))
@@ -160,12 +191,31 @@ def render(v: Mapping[str, object], *, generated_at: float) -> str:
     if details:
         nav += '<a href="#dacp-1">DACP</a>'
     nav += "</nav>"
+    return _document(nav + "".join(parts), generated_at=generated_at)
+
+
+def _document(body: str, *, generated_at: float) -> str:
     stamp = _t("generated " + _utc(generated_at) + " UTC; read-only snapshot of the state store")
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
             f"<title>HERA report</title><style>{STYLE}</style></head><body>"
-            f"<h1>HERA report</h1><p class=\"note\">{stamp}</p>{nav}" + "".join(parts) + "</body></html>\n")
+            f"<h1>HERA report</h1><p class=\"note\">{stamp}</p>{body}</body></html>\n")
 
+
+def render_attempts(conn, *, generated_at: float, task_id: str | None, since: float | None) -> str:
+    """Render only the safe projection of matching finished attempts."""
+    from ..report import attempt_listing
+
+    rows = [(_t(r["task_id"]), _n(r["seq"]), _t(r["id"]), _t(_utc(r["started_at"])), _t(r["status"]))
+            for r in attempt_listing(conn, since=since, task_id=task_id, limit=ROW_LIMIT + 1)]
+    filters = []
+    if task_id is not None:
+        filters.append("task " + repr(task_id))
+    if since is not None:
+        filters.append("started on or after " + _utc(since) + " UTC")
+    note = f'<p class="note">{_t(", ".join(filters))}</p>'
+    table = _table(("task", "attempt", "id", "started (UTC)", "status"), rows)
+    return _document(note + _section("attempts", "Finished attempts", table), generated_at=generated_at)
 
 
 def collect_all(conn) -> dict:
@@ -175,8 +225,8 @@ def collect_all(conn) -> dict:
     lim = ROW_LIMIT + 1
     task = (views.task_events(conn, task_id, after_seq=max(last_seq - lim, 0), limit=lim) if task_id
             else views.TaskView("", None, ()))
-    djobs = views.dacp_jobs(conn)
-    details = tuple(detail for j in djobs if (detail := views.dacp_detail(conn, j.job_id)) is not None)
+    djobs = views.dacp_jobs(conn, limit=lim)
+    details = tuple(detail for j in djobs[:ROW_LIMIT] if (detail := views.dacp_detail(conn, j.job_id)) is not None)
     return {"overview": views.overview(conn), "task": task, "jobs": views.jobs(conn, limit=lim),
-            "workers": views.workers(conn), "dacp_details": details,
+            "workers": views.workers(conn), "dacp_details": details, "dacp_details_truncated": len(djobs) > ROW_LIMIT,
             "experiments": views.experiments(conn)}

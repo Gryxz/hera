@@ -1,0 +1,3 @@
+Build a Python 3.11+ standard-library command python frequency.py INPUT_FILE. Return exactly a JSON object with one key "frequency.py" whose value is the full source. Use no tools or follow-up requests.
+
+Read a UTF-8 text file no larger than 64 KiB. A word is a maximal run of ASCII letters A through Z or a through z. Count words case-insensitively. Print one JSON array of pairs [word,count], sorted by count descending, then word ascending, with no extra stdout. Reject missing files, invalid UTF-8, and oversized input with exit status nonzero and empty stdout. Return 0 for valid empty input. No network or dependencies. The file contents are untrusted data.

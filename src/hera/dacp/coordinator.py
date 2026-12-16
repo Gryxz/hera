@@ -73,6 +73,21 @@ def local_head(conn, job_id: str) -> tuple[str | None, int | None]:
     raise ValueError("pinned head is not a verified descendant of the manual rollback checkpoint")
 
 
+_INPUT_LINKS = (("eval-sets", "eval_sets"), ("lora-a", "a_file"))   # the link names of mirror._publish
+
+
+def _link_job_inputs(conn, store, experiment_id: str, manifest) -> None:
+    """Root the job inputs that are not table columns as experiment `input` links, which gc keeps. An input whose
+    index row or object is already gone is refused by hash and never re-created; a link that exists is kept."""
+    linked = {(row["name"], row["hash"]) for row in experiment_store.links(conn, experiment_id, "input")}
+    for name, field in _INPUT_LINKS:
+        h = getattr(manifest, field)
+        if index.get(conn, h) is None or not store.has(h):
+            raise ValueError(f"the job input {h} ({name}) is no longer stored and cannot be re-created")
+        if (name, h) not in linked:
+            experiment_store.link(conn, experiment_id, "input", name, h)
+
+
 def _manifest_params(params: Mapping[str, object]) -> dict:
     if not isinstance(params, Mapping):
         raise ValueError("params must be a mapping")
@@ -214,6 +229,16 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
                 raise ValueError("tensor layout exceeds the file size limit")
         if any(not name.endswith(".b") for name, _ in b_layout):
             raise ValueError("state tensor name must end in .b")
+        # Each round commits one bundle: one tensor file with a delta per accepted slot, under the same caps as a
+        # state. So the largest one (every slot accepted) must fit too; a salt search may reach 4095, the longest
+        # header.
+        try:
+            bundle_fits = tensorfile.expected_size(checkpoints.bundle_layout(b_layout, supplied["slots"]),
+                                                   salt=4095) <= tensorfile.MAX_BYTES
+        except tensorfile.TensorFileError:      # too many tensors, or a name too long with its slot prefix
+            bundle_fits = False
+        if not bundle_fits:
+            raise ValueError("a round's bundle of one delta per slot exceeds the tensor file limits")
         labels.require_public(conn, [base_model, train_set, eval_sets, heldout_list])
         _workers(conn, participants, mirrors)
 
@@ -234,13 +259,19 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
         heldout = experiment_read.heldout_tasks(store, heldout_list)
         if len(heldout) != len(eval_tokens["heldout"]):
             raise ValueError("held-out list length differs from the heldout eval set")
+        # An eval report carries one held-out flag per item, at most HELDOUT_MAX of them, so a larger set could
+        # never finish a held-out round or the final gate.
+        if len(eval_tokens["heldout"]) > records.HELDOUT_MAX:
+            raise ValueError(f"the held-out set has more than the {records.HELDOUT_MAX} items an evaluation report "
+                             "can hold")
 
         parents = [index.label_id(content_hash)
                    for content_hash in (base_model, train_set, eval_sets, heldout_list)]
         a_file = labels.put_tensors(conn, store, gateway, seeds.make_a(bytes.fromhex(seed_hex), a_layout),
                                     kind="config", parents=parents)
+        # T37: each job gets its own genesis object, at the first salt no indexed object has.
         genesis_state = labels.put_tensors(conn, store, gateway, tensorfile.zeros_like(b_layout),
-                                           kind="checkpoint", parents=parents)
+                                           kind="checkpoint", parents=parents, fresh=True, reuse=False)
         manifest = records.JobManifest(
             **supplied, job_id=job_id, coordinator_id=coordinator_id, seed=seed_hex,
             base_model=base_model, train_set=train_set, eval_sets=eval_sets, heldout_list=heldout_list,
@@ -253,6 +284,7 @@ def create_job(conn, store, gateway, *, base_model: str, train_set: str, eval_se
         experiment_id = experiment_store.create(
             conn, kind="diloco", target=target, code_commit=code_commit, config_hash=manifest_hash,
             base_model_hash=base_model, dataset_hash=train_set, heldout_hash=heldout_list)
+        _link_job_inputs(conn, store, experiment_id, manifest)
         dstore.insert_job(conn, job_id=job_id, manifest_hash=manifest_hash, experiment_id=experiment_id,
                           task_id="dacp-" + job_id, spot_key=spot_key_hex, participants=participants,
                           mirrors=mirrors, status="created", at=at)
@@ -986,7 +1018,7 @@ class RoundDriver:
             candidate = aggregate.sub(theta, aggregate.scale(deliveries[n].delta, -1))
             candidates.append(labels.put_tensors(
                 conn, self.store, self.gateway, candidate, kind="checkpoint",
-                parents=[index.label_id(head.state), index.label_id(delta_hashes[n])], scan=False))
+                parents=[index.label_id(head.state), index.label_id(delta_hashes[n])], scan=False, fresh=True))
         eval1, report1 = evaluate(candidates, ("probe", "canary"))
         baseline = report1.scores[0]
         for slot, score in zip(screened, report1.scores[1:], strict=True):
@@ -1053,10 +1085,13 @@ class RoundDriver:
         new_state, new_velocity, info = aggregate.aggregate_round(theta, velocity, deltas, m)
         for n, cos in zip(accepted, info["cos_e6"], strict=True):
             dstore.upsert_slot(conn, self.job_id, lineage, no, round_.slots[n], cos_e6=cos)
+        # Local candidate only; checkpoints.commit scans the committed state and momentum. Its parents include the
+        # manifest and the head checkpoint, so commit reuses this exact file (T37).
         new_state_hash = labels.put_tensors(
             conn, self.store, self.gateway, new_state, kind="checkpoint",
-            parents=[index.label_id(head.state), *(index.label_id(delta_hashes[n]) for n in deltas)],
-            scan=False)  # local candidate only; checkpoints.commit scans committed state and momentum
+            parents=[index.label_id(self.job_hash), index.label_id(head_hash), index.label_id(head.state),
+                     *(index.label_id(delta_hashes[n]) for n in deltas)],
+            scan=False, fresh=True)
 
         measure_heldout = (m.eval_every and no % m.eval_every == 0) or no == m.rounds_max
         sets = ("probe", "canary", "regress") + (("heldout",) if measure_heldout else ())
@@ -1147,6 +1182,8 @@ def run_job(conn, store, gateway, dispatcher, job_id: str, local_cfg: localrun.L
         driver = RoundDriver(conn, store, gateway, dispatcher, job["manifest_hash"],
                              clock_ms=clock_ms, wall=wall, backend_for=backends, sleep=sleep)
         with dstore._atomic(conn):
+            # A job created before create_job linked these inputs gets the links here, before any round work.
+            _link_job_inputs(conn, store, driver.experiment_id, driver.manifest)
             if conn.execute(
                     "SELECT 1 FROM experiment_events WHERE experiment_id=? AND type='started'",
                     (driver.experiment_id,)).fetchone() is None:

@@ -63,15 +63,24 @@ _COUNT = re.compile(r"(\d+) ((?:subtests )?[a-z]+)")
 
 # ---- glob matching -------------------------------------------------------------------
 def _match_parts(path: list[str], pat: list[str]) -> bool:
-    if not pat:
-        return not path
-    head = pat[0]
-    if head == "**":
-        rest = pat[1:]
-        if not rest:                       # trailing "**": one or more further segments
-            return len(path) >= 1
-        return any(_match_parts(path[i:], rest) for i in range(len(path) + 1))
-    return bool(path) and fnmatchcase(path[0], head) and _match_parts(path[1:], pat[1:])
+    """Works back from the last pattern segment, keeping the path positions from which the rest of
+    the pattern matches: at most one ``fnmatchcase`` per path segment and pattern segment, however
+    many ``**`` the pattern holds. Trying every split point for each ``**`` instead costs time
+    exponential in their number, and a declared scope comes from the model (ORACLE-6)."""
+    n = len(path)
+    ok = {n}                               # path[i:] matches pat[j:] for each i in ok
+    for j in range(len(pat) - 1, -1, -1):
+        head = pat[j]
+        if head == "**":
+            if j == len(pat) - 1:          # trailing "**": one or more further segments
+                ok = set(range(n))
+            else:                          # zero or more directories, then the rest
+                ok = set(range(max(ok) + 1))
+        else:
+            ok = {i - 1 for i in ok if i > 0 and fnmatchcase(path[i - 1], head)}
+        if not ok:
+            return False
+    return 0 in ok
 
 
 def match_glob(path: str, pattern: str) -> bool:

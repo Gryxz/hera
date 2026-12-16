@@ -259,13 +259,19 @@ class View:
 # W5.A2c: a recorded routing table that is not one ``load_routing_table`` could have returned runs today's
 # rules; a resume or continue that does so says why in this event. It is a notice: ``fold`` reads nothing from it.
 ROUTING_TABLE_INVALID = "routing_table_invalid"
+# The kinds ``fold`` reads as steps of the task, besides ``stopped`` and ``continued``. Only a step ends a stalled
+# diagnosis. A notice (routing_table_invalid, summary_override, ...) does not, and neither does an event that
+# another component files under the task, such as the lease events of ``hera verify --worker`` (docs/DHCA-v2.md
+# section 4; TASKLOG-1).
+_STEPS = frozenset({"routing", "attempt_started", "attempt_ended", "verified", "dispute_filed", "dispute_rejected",
+                    "diagnosis", "retry", "fresh_candidate", "escalate"})
 
 
 def fold(events, limits: RecoveryLimits, rules: Rules) -> View:
     v = View()
     for ev in events:
         k, d = ev["kind"], ev["detail"]
-        if k not in ("stopped", "continued", ROUTING_TABLE_INVALID):     # a notice, not a step
+        if k in _STEPS:
             v.stalled = None
         if k == "routing":
             v.routing = d

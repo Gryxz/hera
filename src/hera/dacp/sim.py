@@ -7,9 +7,11 @@ Pure: no database, gateway, sandbox, clock or randomness. It drives the real `se
 `rounds`, `records`, `tensorfile` and `fake_backend` code in memory. Round `r` lasts from `r * 1000` to
 `(r + 1) * 1000` simulated milliseconds; a worker delivers at the end of a round it held a lease for.
 
-A worker named in several `SimTrainWorker` entries (same `worker_id`) takes the entry whose `fault_rounds` holds the
-round (an empty `fault_rounds` means every round) and behaves honestly in a round no entry names; its sleep profile
-is the first entry's. `dacp-mixed` uses that to cycle its faults.
+An entry with an empty `fault_rounds` applies its `fault` in every round, one that lists rounds only in those, and a
+worker behaves honestly in a round no entry names. A worker named in several `SimTrainWorker` entries (same
+`worker_id`) is valid only when every entry lists its rounds, the lists are pairwise disjoint and every entry has the
+same `profile`; `dacp-mixed` uses that to cycle its faults. Anything else, or a `fault` not in `FAULTS`, raises
+`ValueError` in `simulate` and `simulate_takeover`.
 """
 from __future__ import annotations
 
@@ -98,8 +100,31 @@ def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+def _check_workers(workers) -> None:
+    """Refuse a worker list that `_Run.entry` or the profile lookup would read silently wrong (the module docstring's
+    rule)."""
+    for w in workers:
+        if w.fault not in FAULTS:
+            raise ValueError(f"unknown fault {w.fault!r} for worker {w.worker_id!r}; known: {', '.join(FAULTS)}")
+    for wid in dict.fromkeys(w.worker_id for w in workers):
+        entries = [w for w in workers if w.worker_id == wid]
+        if len(entries) < 2:
+            continue
+        if not all(e.fault_rounds for e in entries):
+            raise ValueError(f"worker {wid!r} has {len(entries)} entries: each needs a non-empty fault_rounds")
+        seen: set[int] = set()
+        for e in entries:
+            both = seen & set(e.fault_rounds)
+            if both:
+                raise ValueError(f"worker {wid!r}: the fault_rounds of its entries overlap in rounds {sorted(both)}")
+            seen |= set(e.fault_rounds)
+        if any(e.profile != entries[0].profile for e in entries):
+            raise ValueError(f"worker {wid!r}: its entries have different profiles")
+
+
 class _Run:
     def __init__(self, sc: Scenario, restart_rule: bool, no_verification: bool, spot_draw: bool):
+        _check_workers(sc.workers)
         self.sc, self.m = sc, sc.manifest
         self.spot_draw = spot_draw
         self.restart_rule, self.bypass = restart_rule, no_verification

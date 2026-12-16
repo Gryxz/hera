@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -138,15 +139,38 @@ def find_escaping_symlinks(root) -> list[str]:
     return sorted(bad)
 
 
+def _open_dir(p) -> bool:
+    """Add owner rwx to ``p`` if it is a real directory; True if it is one. Checked with lstat, so
+    never through a symlink: os.chmod follows one, and candidate code can plant a link to any file
+    of the user (WORKSPACE-1)."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    try:
+        os.chmod(p, stat.S_IMODE(st.st_mode) | 0o700)
+    except OSError:
+        pass
+    return True
+
+
 def _rm_tree(path: Path) -> None:
-    def onerror(func, p, _exc):
-        try:
-            os.chmod(os.path.dirname(p), 0o700)
-            os.chmod(p, 0o700)
-            func(p)
-        except OSError:
-            pass
-    shutil.rmtree(path, onerror=onerror)
+    """Remove a directory tree that candidate code may have written into. Errors are ignored.
+
+    If that code took the permissions off a folder, the first pass leaves the tree behind. Owner rwx
+    is then added to real directories only (``_open_dir``): ``path``, the folder holding it, and each
+    folder before os.walk enters it, as sandbox._remove_private does. Then the tree is removed again.
+    A file or link is never chmodded: removing one needs write access to its folder only."""
+    shutil.rmtree(path, ignore_errors=True)
+    if not _open_dir(path):                           # removed, or not a real directory
+        return
+    _open_dir(os.path.dirname(path))
+    for dirpath, dirnames, _files in os.walk(path):   # top-down: opened before it is entered
+        for d in dirnames:
+            _open_dir(os.path.join(dirpath, d))
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass
@@ -420,14 +444,21 @@ class TaskRepo:
         t.start()
         try:
             for mode, rel, _sha in entries:
-                target = dest / rel
-                parent = target.parent
-                parent.mkdir(parents=True, exist_ok=True)
-                pr = os.path.realpath(parent)
-                if pr != dest_real and not pr.startswith(dest_real + os.sep):
-                    raise ValueError("path escapes the checkout directory")
-                if mode == "160000":
-                    target.mkdir(exist_ok=True)      # submodules are never initialised
+                cur = Path(dest_real)
+                for part in rel.split("/")[:-1]:        # one level at a time, never through a link
+                    cur = cur / part
+                    try:
+                        os.mkdir(cur)
+                    except FileExistsError:
+                        if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                            raise ValueError(f"conflicting paths in commit: {rel}") from None
+                target = cur / rel.split("/")[-1]
+                if mode == "160000":                    # submodules are never initialised
+                    try:
+                        os.mkdir(target)
+                    except FileExistsError:
+                        if not stat.S_ISDIR(os.lstat(target).st_mode):
+                            raise ValueError(f"conflicting paths in commit: {rel}") from None
                     continue
                 header = proc.stdout.readline().split()
                 if len(header) != 3 or header[1] != b"blob":

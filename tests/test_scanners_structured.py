@@ -39,7 +39,7 @@ def test_sql_dump():
     assert scan_structured(b"we said INSERT INTO inline, three times: INSERT INTO INSERT INTO") == []
 
 
-@pytest.mark.parametrize("data", [zip_bytes(), gzip.compress(b"hello"), tar_bytes()])
+@pytest.mark.parametrize("data", [zip_bytes(), gzip.compress(b"hello", mtime=0), tar_bytes()])
 def test_archives(data):
     assert scan_structured(data) == ["data:archive"]
 

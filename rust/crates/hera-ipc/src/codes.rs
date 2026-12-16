@@ -327,6 +327,13 @@ mod tests {
     }
 
     #[test]
+    fn every_failure_code_is_listed_once() {
+        let names: std::collections::HashSet<&str> =
+            FailureCode::ALL.iter().map(|code| code.as_str()).collect();
+        assert_eq!(names.len(), FailureCode::ALL.len());
+    }
+
+    #[test]
     fn stage_names_match_serde() {
         for stage in Stage::ALL {
             assert_eq!(stage.as_str(), wire_name(stage));

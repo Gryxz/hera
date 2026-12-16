@@ -129,6 +129,8 @@ def _inside(p: str, root: str) -> bool:
 
 
 _O_EVTONLY = 0x8000                               # macOS: open for its path only, no read access needed
+# macOS path aliases: /.vol/<device>/<inode>, /.nofollow/<path> and /.resolve/<flags>/<path> name any folder
+_MACOS_ALIASES = ("/.vol", "/.nofollow", "/.resolve")
 
 
 def _ondisk(path: str) -> str:
@@ -147,11 +149,14 @@ def _ondisk(path: str) -> str:
 def readable_path_problem(path: str, *, home=None) -> str | None:
     """Why ``path`` may not be read by a command pack, or None. Absolute, normalised, existing, no
     symlink anywhere on it (``realpath`` equals the path), in the disk's own letter case, not ``/``, not the home directory or an
-    ancestor of it, neither inside nor containing ``HERA_HOME`` (where the hidden checks live)."""
+    ancestor of it, neither inside nor containing ``HERA_HOME`` (where the hidden checks live). On macOS also not a path
+    alias (``/.vol``, ``/.nofollow``, ``/.resolve``) or under one, and not the data volume or an ancestor of it."""
     if not isinstance(path, str) or not path or not os.path.isabs(path):
         return "not an absolute path"
     if os.path.normpath(path) != path:
         return "not a normalised path"
+    if sys.platform == "darwin" and any(_inside(path, a) for a in _MACOS_ALIASES):
+        return "uses a macOS path alias (/.vol, /.nofollow or /.resolve)"
     if not os.path.exists(path):
         return "does not exist"
     if os.path.realpath(path) != path:
@@ -163,6 +168,15 @@ def readable_path_problem(path: str, *, home=None) -> str | None:
         return "cannot be checked"
     if path == os.sep:
         return "is the root directory"
+    if sys.platform == "darwin":                      # the data volume holds /Users and HERA_HOME by firmlink
+        data = "/System/Volumes/Data"
+        if path in ("/System", "/System/Volumes", data):
+            return "is or contains the macOS data volume"
+        if path.startswith(data + "/"):
+            alias = path[len(data):]                  # the same folder as the system spells it
+            problem = readable_path_problem(alias, home=home) if os.path.exists(alias) else None
+            if problem is not None:
+                return problem
     user_home = os.path.realpath(os.path.expanduser("~"))
     try:
         user_home = _ondisk(user_home)
@@ -361,7 +375,7 @@ def call_command(conn: sqlite3.Connection, pack_hash: str, arguments, *, use: Us
     row, p, did = _authorised(conn, pack_hash, "command", store)
     n_args = len(arguments.get("args", [])) if isinstance(arguments, dict) and isinstance(
         arguments.get("args"), list) else 0
-    exit_code, builtin = None, True
+    exit_code, builtin, truncated = None, True, False
     try:
         if p is None:
             raise _Stop("refused", f"error: x_{row.name} is not available: it is not approved, or its stored copy does not load")
@@ -373,7 +387,7 @@ def call_command(conn: sqlite3.Connection, pack_hash: str, arguments, *, use: Us
                           allow_unsandboxed=allow_unsandboxed, node=node, read_only=list(c.readable_paths))
         if r.error is not None:
             raise _Stop("nonzero" if r.could_not_start else "refused", "error: " + r.error)
-        text, builtin, exit_code = r.text, False, r.returncode
+        text, builtin, exit_code, truncated = r.text, False, r.returncode, r.truncated
         outcome = "timeout" if r.returncode is None else "ok" if r.returncode == 0 else "nonzero"
     except _Stop as s:
         text, outcome = s.text, s.outcome
@@ -389,8 +403,8 @@ def call_command(conn: sqlite3.Connection, pack_hash: str, arguments, *, use: Us
     else:
         label = label_bytes(label_store, policy, artefact_id=aid, repo_id=repo_id, data=data)
     uid = _record(conn, use, pack_hash=pack_hash, decision_id=did, kind="command", outcome=outcome,
-                  exit_code=exit_code, t0=t0, n_args=n_args, result_bytes=len(data), truncated=False, seq=None)
-    return ToolResult(data, label, aid, outcome, exit_code, False, None, uid)
+                  exit_code=exit_code, t0=t0, n_args=n_args, result_bytes=len(data), truncated=truncated, seq=None)
+    return ToolResult(data, label, aid, outcome, exit_code, truncated, None, uid)
 
 
 def _http_params(p: P.ToolPack, arguments) -> list[tuple[str, str]]:

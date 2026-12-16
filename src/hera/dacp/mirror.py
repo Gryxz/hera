@@ -43,16 +43,33 @@ def _prepare(conn, store, gateway, hashes: list[str]) -> None:
                 raise TransferRefused("artifact did not pass the whole-artifact scan") from None
 
 
-def _head(conn, store, gateway, job_hash: str, checkpoint_hash: str, checkpoint) -> str:
+def _seq(conn, job_id: str, checkpoint_hash: str) -> int:
+    """The `seq` of an owned checkpoint's head announcement. Design 4.2: a head is superseded by a greater `seq`,
+    strictly increasing per job and coordinator. A coordinator commits in (lineage, round) order, and a manual
+    rollback restarts at a lower round on a greater lineage, so each own commit in that order takes its round, or
+    one more than the commit before it when that is greater. Until a rollback, `seq` is the round (DACP-6)."""
+    seq = 0
+    for h, round_no in conn.execute(
+            "SELECT checkpoint_hash, round FROM dacp_checkpoints WHERE job_id=? AND origin='own' AND round>0 "
+            "ORDER BY lineage, round, checkpoint_hash", (job_id,)):
+        seq = max(round_no, seq + 1)
+        if h == checkpoint_hash:
+            if seq > records.SMALL.hi:
+                raise checkpoints.ChainError("the job has used every head sequence number")
+            return seq
+    raise checkpoints.ChainError("only an owned verified checkpoint can be replicated")
+
+
+def _head(conn, store, gateway, job_hash: str, checkpoint_hash: str, checkpoint, seq: int) -> str:
     announcement = records.HeadAnnouncement(job=job_hash, checkpoint=checkpoint_hash,
-                                             round=checkpoint.round, seq=checkpoint.round,
+                                             round=checkpoint.round, seq=seq,
                                              coordinator_id=checkpoint.coordinator_id, salt=0)
     head_hash, _ = labels.put_record(conn, store, gateway, announcement, kind="checkpoint",
                                     parents=[index.label_id(job_hash), index.label_id(checkpoint_hash)])
     return head_hash
 
 
-def _replicate_one(conn, store, gateway, mirror_id: str, job_hash: str, chain) -> str:
+def _replicate_one(conn, store, gateway, mirror_id: str, job_hash: str, chain, seq: int) -> str:
     # The chain is latest first. Checkpoint records are the catch-up markers; transfer all missing
     # checkpoints in chronological order, stopping at the newest one already held by this mirror.
     allowed = transfer.allowed_hashes(conn, gateway, mirror_id)
@@ -71,7 +88,7 @@ def _replicate_one(conn, store, gateway, mirror_id: str, job_hash: str, chain) -
             transfer.upload(gateway, store, content_hash, destination=mirror_id, allowed=allowed)
 
     latest_hash, latest = chain[0]
-    head_hash = _head(conn, store, gateway, job_hash, latest_hash, latest)
+    head_hash = _head(conn, store, gateway, job_hash, latest_hash, latest, seq)
     # A head record becomes visible only after every required checkpoint object was uploaded.
     _prepare(conn, store, gateway, [head_hash])
     allowed = transfer.allowed_hashes(conn, gateway, mirror_id)
@@ -96,13 +113,14 @@ def replicate(conn, store, gateway, job_id: str, checkpoint_hash: str, *, at: fl
                            (checkpoint_hash, job_id)).fetchone()
         if head.round <= 0 or row is None or not row["verified"] or row["origin"] != "own":
             raise checkpoints.ChainError("only an owned verified checkpoint can be replicated")
+        seq = _seq(conn, job_id, checkpoint_hash)
     except (records.RecordError, checkpoints.ChainError, ArtifactNotFound, ArtifactCorrupt, OSError) as exc:
         return {mirror_id: str(exc)[:160] for mirror_id in job["mirrors"]}
 
     results = {}
     for mirror_id in job["mirrors"]:
         try:
-            results[mirror_id] = _replicate_one(conn, store, gateway, mirror_id, job_hash, chain)
+            results[mirror_id] = _replicate_one(conn, store, gateway, mirror_id, job_hash, chain, seq)
         except (TransferError, labels.LabelRefused, labels.Unsendable, records.RecordError,
                 checkpoints.ChainError, ArtifactNotFound, ArtifactCorrupt, OSError) as exc:
             results[mirror_id] = (exc.reason if isinstance(exc, TransferError) else str(exc))[:160]
@@ -229,12 +247,16 @@ def import_chain(conn, store, gateway, mirror_store: LocalArtifactStore, head: r
             measurements = {}
 
             def local_gate(state_hash: str) -> verify.Verdict:
+                state, _ = tensorfile.decode(store.get(state_hash))
+                b_norm_e6 = aggregate.to_e6(aggregate.norm(state))
+                if b_norm_e6 > manifest.drift_cap_e6:
+                    # round_gate refuses this state on drift whatever it scores, and a hostile tail can make it
+                    # impossible to score: it fails unevaluated, and step 5 tries its predecessor (DACP-7).
+                    return verify.Verdict(False, "drift")
                 measured = _measure(evaluate, gateway, head.job, manifest, state_hash, sets)
                 measurements[state_hash] = measured
                 genesis, candidate = measured.report.scores
-                state, _ = tensorfile.decode(store.get(state_hash))
-                return gate.round_gate(candidate, genesis, genesis.regress_loss_e6,
-                                       aggregate.to_e6(aggregate.norm(state)), manifest)
+                return gate.round_gate(candidate, genesis, genesis.regress_loss_e6, b_norm_e6, manifest)
 
             adopted_hash, matched = checkpoints.verify_chain(store, head.checkpoint, manifest, evaluate=local_gate)
             if adopted_hash is None:

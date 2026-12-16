@@ -1,6 +1,8 @@
 name: ci
 on: [push, pull_request]
 jobs:
+  # The Python jobs install no Rust toolchain: with no native binary, HERA_GATEWAY=auto uses the Python transport
+  # and the native tests skip (DR-RUST-2 section 7).
   test:
     strategy:
       fail-fast: false
@@ -62,3 +64,103 @@ jobs:
       - name: hera doctor (informational)
         shell: bash
         run: hera doctor || true
+      # Last, so a Rust failure never hides the Python results above. It only builds; no step here runs a binary.
+      - name: Native build (informational)
+        continue-on-error: true
+        working-directory: rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          cargo build --workspace --locked
+
+  # The Rust workspace (DR-RUST-2 sections 6 and 7). rustup reads rust/rust-toolchain.toml, so every step uses
+  # the pinned toolchain with rustfmt and clippy.
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned toolchain
+        run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo clippy with the test seams
+        run: cargo clippy --workspace --all-targets --locked --features hera-ipc/test-seams,hera-gateway/test-seams -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: cargo test with the test seams
+        run: cargo test -p hera-ipc -p hera-gateway --locked --features hera-ipc/test-seams,hera-gateway/test-seams
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.22.2
+      - run: cargo deny check
+
+  # The gateway and GPU tests against the real binaries (DR-RUST-2 sections 4.6 and 7, amendment A1). Two gateway
+  # builds: the six existing gateway test files use the plain one, which refuses the test-seams fields like a
+  # release build; only tests/test_gateway_native.py uses the test-seams one. HERA_REQUIRE_NATIVE=1 turns every
+  # "binary not built" skip into a failure. tests/test_capability_native.py finds the NVML stub library beside
+  # HERA_GPU_BIN, where the plain build puts it.
+  native-parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      HERA_REQUIRE_NATIVE: "1"
+      HERA_GATEWAY_BIN: ${{ github.workspace }}/rust/target/debug/hera-gateway
+      HERA_GATEWAY_SEAMS_BIN: ${{ github.workspace }}/rust/target/seams/debug/hera-gateway
+      HERA_GPU_BIN: ${{ github.workspace }}/rust/target/debug/hera-gpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[dev]"
+      # The vectors record what CPython 3.13's own modules do, so the generators exit 2 on any other version.
+      - name: Vector files match the Python reference
+        run: |
+          python tests/gen_native_vectors.py --check
+          python tests/gen_dacp_vectors.py --check
+      - name: Pinned toolchain
+        working-directory: rust
+        run: rustup toolchain install
+      - name: Build the plain gateway, hera-gpu and the NVML stub
+        working-directory: rust
+        run: cargo build --locked -p hera-gateway -p hera-gpu -p hera-nvml-stub
+      - name: Build the test-seams gateway
+        working-directory: rust
+        run: cargo build --locked -p hera-gateway --features test-seams --target-dir target/seams
+      - name: Gateway and capability tests, Rust transport
+        env:
+          HERA_GATEWAY: rust
+        run: >-
+          python -m pytest -q -rs
+          tests/test_gateway.py tests/test_gateway_tool.py tests/test_gateway_worker.py tests/test_open_gateway.py
+          tests/test_privacy_gate.py tests/test_translog.py tests/test_gateway_native.py tests/test_native_client.py
+          tests/test_capability*.py
+      - name: Gateway tests, Python transport
+        env:
+          HERA_GATEWAY: python
+        run: >-
+          python -m pytest -q -rs
+          tests/test_gateway.py tests/test_gateway_tool.py tests/test_gateway_worker.py tests/test_open_gateway.py
+          tests/test_privacy_gate.py tests/test_translog.py tests/test_gateway_native.py tests/test_native_client.py
+
+  # Go is permanently excluded from HERA (DR-RUST-2 section 1).
+  no-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No Go files in the repository
+        run: |
+          found="$(git ls-files -- '*.go' 'go.mod' 'go.sum' '**/go.mod' '**/go.sum')"
+          if [ -n "$found" ]; then
+            echo "Go is excluded from HERA (DR-RUST-2 section 1). Remove these files:"
+            echo "$found"
+            exit 1
+          fi

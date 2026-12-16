@@ -141,6 +141,9 @@ def test_dacp_views_read_the_v15_tables(full):
     m = objects.put(b"invented manifest\n")
     index.record(c, objects, m, kind="config", label="public", origin="local:test")
     ds.insert_job(c, job_id=job, manifest_hash=m, experiment_id=exp, task_id="t-1", spot_key="9" * 64, at=1.0)
+    newer_job = "1" * 8 + "-" + "2" * 4 + "-" + "3" * 4 + "-" + "4" * 4 + "-" + "6" * 12
+    ds.insert_job(c, job_id=newer_job, manifest_hash=m, experiment_id=exp, task_id="t-1",
+                  spot_key="8" * 64, at=2.0)
     c.execute("INSERT INTO dacp_rounds(job_id,lineage,round,state,base_checkpoint,reason) "
               "VALUES (?,0,0,'TRAINING',?, '')", (job, m))
     c.execute("INSERT INTO dacp_slots(job_id,lineage,round,slot,attempt,worker_id,state,reason) "
@@ -148,7 +151,10 @@ def test_dacp_views_read_the_v15_tables(full):
     c.close()
     conn = readonly.open_readonly()
     try:
-        (j,) = views.dacp_jobs(conn)
+        delimited = views.dacp_jobs(conn, limit=1)
+        assert [row.job_id for row in delimited] == [newer_job]
+        newer, j = views.dacp_jobs(conn)
+        assert newer.job_id == newer_job
         assert (j.job_id, j.status, j.head_round, j.rounds_by_state) == (job, "created", None, (("TRAINING", 1),))
         (r,) = views.dacp_rounds(conn, job)
         assert (r.round, r.state) == (0, "TRAINING")

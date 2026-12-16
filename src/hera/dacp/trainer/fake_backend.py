@@ -6,7 +6,7 @@ import math
 import struct
 from array import array
 
-from hera.dacp import seeds, tensorfile
+from hera.dacp import records, seeds, tensorfile
 from hera.dacp.aggregate import fl32
 
 RATE = 0.125
@@ -62,6 +62,9 @@ def _close(b: list[float], t: list[float], k: int) -> bool:
 
 class Backend:
     name = "fake"
+
+    def layout(self, model_dir, layer_from, layer_to, targets) -> list:
+        return [[name, 4, 2] for name in records.layout_names(layer_from, layer_to, targets)]
 
     def preflight(self, model_dir, job) -> dict:
         return dict(device_ok=True, mem_total_mb=1024, mem_free_mb=1024, model_load_ms=0, steps_per_ks=1_000_000,

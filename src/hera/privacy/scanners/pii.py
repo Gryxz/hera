@@ -93,8 +93,8 @@ def _has_card(text: str) -> bool:
         groups = re.split(r"[ -]", m.group(0))
         for i in range(len(groups)):
             digits = ""
-            for g in groups[i:]:
-                digits += g
+            for j in range(i, min(i + 19, len(groups))):
+                digits += groups[j]
                 if len(digits) > 19:
                     break
                 if _card_like(digits):

@@ -51,6 +51,6 @@ class GrokProvider(OpenAICompatProvider):
                 completion = _count(u.get("completion_tokens"))
                 total = u.get("total_tokens")
                 already_included = isinstance(total, int) and total == prompt + completion
-                if not already_included:
-                    reply.usage.output_tokens = completion + reasoning
+                if not already_included:        # never below what the total counts (PROVIDERS-8)
+                    reply.usage.output_tokens = max(reply.usage.output_tokens, completion + reasoning)
         return reply

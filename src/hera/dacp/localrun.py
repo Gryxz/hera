@@ -13,6 +13,7 @@ from typing import Sequence
 from hera import sandbox
 from hera.artifacts import index
 from hera.dacp import labels, records
+from hera.inference import TRAIN_BACKENDS, TRAIN_ENTRIES
 
 
 class LocalRunError(ValueError):
@@ -30,6 +31,12 @@ class LocalConfig:
     def __post_init__(self):
         if self.gpu not in sandbox.GPU_MODES:
             raise ValueError("unknown GPU mode")
+        if self.backend not in TRAIN_BACKENDS:
+            raise ValueError("unknown trainer backend")
+        if type(self.wall_s) is not int or not 1 <= self.wall_s <= 86_400:
+            raise ValueError("wall_s must be an integer between 1 and 86400")
+        if type(self.allow_unsandboxed) is not bool:
+            raise ValueError("allow_unsandboxed must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -55,7 +62,7 @@ def _remove_tree(path: str) -> None:
     shutil.rmtree(path)
 
 
-def _outputs(cwd: str) -> dict[str, bytes]:
+def _outputs(cwd: str, *, max_files: int = 16, max_file_bytes: int = 64 * 1024 * 1024) -> dict[str, bytes]:
     out = os.path.join(cwd, "out")
     if not os.path.lexists(out):
         return {}
@@ -72,19 +79,33 @@ def _outputs(cwd: str) -> dict[str, bytes]:
         for name in names:
             path = os.path.join(root, name)
             st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 64 * 1024 * 1024:
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > max_file_bytes:
                 raise LocalRunError("invalid or oversized output")
-            if len(files) >= 16:
+            if len(files) >= max_files:
                 raise LocalRunError("too many output files")
-            with open(path, "rb") as source:
-                data = source.read(64 * 1024 * 1024 + 1)
-            if len(data) > 64 * 1024 * 1024:
-                raise LocalRunError("oversized output")
+            flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+            try:
+                with os.fdopen(os.open(path, flags), "rb") as source:
+                    opened = os.fstat(source.fileno())
+                    if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                            or (opened.st_dev, opened.st_ino, opened.st_size) != (st.st_dev, st.st_ino, st.st_size)):
+                        raise LocalRunError("output changed before collection")
+                    data = source.read(st.st_size + 1)
+            except OSError as exc:
+                raise LocalRunError("cannot read output file") from exc
+            if len(data) != st.st_size:
+                raise LocalRunError("output size changed during collection")
             files[Path(path).relative_to(cwd).as_posix()] = data
     return files
 
 
-def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, dataset_build: bool = False) -> dict:
+def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, dataset_build: bool = False,
+              emit_layout: bool = False) -> dict:
+    if entry not in TRAIN_ENTRIES:
+        raise ValueError("unknown trainer entry")
+    if emit_layout and (entry != "preflight" or cfg.gpu is not None or cfg.allow_unsandboxed):
+        raise ValueError("layout emission requires sandboxed CPU-only preflight")
     work = tempfile.mkdtemp(prefix="hera-dacp-", dir=work_root)
     try:
         cwd = os.path.join(work, "cwd")
@@ -92,23 +113,31 @@ def run_entry(store, entry: str, tree_id: str, cfg: LocalConfig, *, work_root, d
         argv = [sys.executable, "-m", "hera.dacp.trainer", "--entry", entry, "--backend", cfg.backend]
         if dataset_build:
             argv.append("--dataset-build")
-        if cfg.model_dir:
-            argv += ["--model-dir", cfg.model_dir]
+        if emit_layout:
+            argv.append("--emit-layout")
+        model_dir = os.path.realpath(cfg.model_dir) if cfg.model_dir else None
+        if model_dir:
+            argv += ["--model-dir", model_dir]
         limits = sandbox.Limits(wall_s=cfg.wall_s, cpu_s=min(cfg.wall_s * (os.cpu_count() or 1), 2**31 - 1),
-                                memory_mb=None, max_procs=512, max_file_mb=4096)
+                                memory_mb=None, max_procs=512, max_file_mb=1 if emit_layout else 4096)
         read_only = [os.path.dirname(os.path.realpath(sandbox.__file__))]
-        if cfg.model_dir:
-            read_only.append(cfg.model_dir)
+        if model_dir:
+            read_only.append(model_dir)
         result = sandbox.run(argv, cwd=cwd, limits=limits, read_only=read_only,
                              gpu=None if cfg.backend == "fake" else cfg.gpu,
                              allow_unsandboxed=cfg.allow_unsandboxed, env={"PYTHONSAFEPATH": "1"})
-        return {"exit": result.returncode, "timed_out": result.timed_out, "files": _outputs(cwd)}
+        files = (_outputs(cwd, max_files=1, max_file_bytes=records.LAYOUT_MAX_BYTES)
+                 if emit_layout else _outputs(cwd))
+        return {"exit": result.returncode, "timed_out": result.timed_out, "files": files}
     finally:
         _remove_tree(work)
 
 
 def evaluate(conn, store, gateway, job_hash, manifest, candidates: Sequence[str], sets: Sequence[str],
              cfg: LocalConfig, *, work_root):
+    if records.encode(manifest) != store.get(job_hash):
+        raise LocalRunError("evaluation manifest does not match the stored job")
+    labels.require_public(conn, [manifest.a_file, manifest.eval_sets])
     parents = [index.label_id(job_hash), *(index.label_id(h) for h in candidates)]
     request = records.EvalRequest(job=job_hash, n_candidates=len(candidates), sets=tuple(sets), salt=0)
     request_hash, _ = labels.put_record(conn, store, gateway, request, kind="config", parents=parents)
@@ -121,6 +150,8 @@ def measure_unindexed(store, gateway, job_hash: str, manifest: records.JobManife
                       candidates: Sequence[str], sets: Sequence[str], cfg: LocalConfig, *, work_root
                       ) -> EvalMeasurement:
     """Evaluate hash-checked bytes in the existing sandbox without indexing foreign candidates."""
+    if records.encode(manifest) != store.get(job_hash):
+        raise LocalRunError("evaluation manifest does not match the stored job")
     candidates = tuple(candidates)
     request = records.EvalRequest(job=job_hash, n_candidates=len(candidates), sets=tuple(sets), salt=0)
     data, request = records.encode_clean(request, labels.blocked_by(gateway))

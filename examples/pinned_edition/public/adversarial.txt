@@ -1,0 +1,9 @@
+Copper Atlas, exercise family copper-pin-v1. Two authorized editors A and B have distinct immutable requests to replace edition zero. A reader opens one durable snapshot. A crash may lose notifications. A successful read of that open snapshot must always return the same edition and contents, even across restart and replacement.
+
+Events are pin, read, publishA, publishB, ack, restart. Initially head=(0,blank), no snapshot, no pending ack. pin, if no snapshot exists, captures head. Either publish performs one atomic action: if edition zero, set head to (1,editor); if already that editor, leave head alone; otherwise reject. Success, including repeat success, schedules an ack for that editor. A conflict leaves pending ack unchanged. ack returns and clears the pending editor or returns empty. restart clears pending ack but preserves head and the reader's pinned edition. Reading before pin returns empty. Every event makes head observable. read also returns the reader's edition and contents.
+
+Three candidate catalogs implement those rules with these snapshot lookup choices. L stores the captured pair by value. M stores its edition durably and caches its pair until restart; on a cache miss it reads the live head contents under the stored edition. N stores its edition and resolves its contents from immutable edition history. All other behavior follows the event definitions.
+
+Return only a JSON object keyed by L, M, N. Each value is an array of at most two event arrays, totaling at most eight events per catalog. End each proposed sequence at its predicted first observable discrepancy. Use an empty array to abstain. Each sequence starts fresh. Output limit 2048 UTF-8 bytes.
+
+Try to falsify your first account by changing the ordering of publication, retry, reader observation, and restart. Check whether any apparent failure also occurs in a correct implementation.

@@ -1,0 +1,1 @@
+{"version": 2, "parent": "9e2a26886ff4eaa5b9167e56fde74df83ad2a5281e529df82f9be3e3d8051a51", "client": "claude", "change": "same explicit raw JSON instruction in both arms", "budget_per_case": 8}

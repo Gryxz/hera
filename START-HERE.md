@@ -100,6 +100,8 @@ cd ~/hera && bash examples/pilot/offline_check.sh
 You should see `verdict: PASS` for a correct change, then `verdict: OVERFIT` for one that only fakes passing.
 That second result is HERA catching a cheat.
 
+For a sandboxed rehearsal that also exercises `hera run`, see the [Dot workflow](examples/dot/README.md).
+
 **A real task:** follow `docs/PILOT.md`, Part C. In short:
 1. Write the requirements and checks (copy `examples/pilot/`).
 2. `hera summary import` and `hera summary approve`.

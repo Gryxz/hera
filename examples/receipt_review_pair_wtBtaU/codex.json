@@ -1,0 +1,1 @@
+{"J":{"events":["stage","print","lose","retry","poll"],"invariant":"receipt"},"K":{"events":["stage","rotate","rotate","print"],"invariant":"ticket"},"L":null,"M":{"events":["stage","print","lose","retry","reboot","poll"],"invariant":"receipt"}}

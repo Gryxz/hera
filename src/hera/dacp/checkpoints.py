@@ -36,6 +36,14 @@ def bundle_encode(deltas_by_slot: Mapping[int, tensorfile.Tensors]) -> tensorfil
     return out
 
 
+def bundle_layout(layout_: tensorfile.Layout, slots: int) -> tensorfile.Layout:
+    """The layout of the bundle `bundle_encode` writes when every slot 0 to `slots - 1` delivers a delta of
+    `layout_`: the largest bundle a round of a job with that many slots can commit."""
+    if type(slots) is not int or not 1 <= slots <= _MAX_SLOT + 1:
+        raise ValueError("slot count out of range")
+    return tuple(sorted((f"s{slot}/{name}", tuple(shape)) for slot in range(slots) for name, shape in layout_))
+
+
 def bundle_decode(tensors: Mapping) -> dict[int, tensorfile.Tensors]:
     out: dict[int, tensorfile.Tensors] = {}
     for full in tensors:
@@ -54,16 +62,25 @@ def _clock(gateway, at):
 
 
 def genesis(conn, store, gateway, manifest_hash: str, manifest, layout_, *, at: float | None = None) -> str:
-    """Store the zero state and momentum and the round-0 checkpoint; the manifest's `genesis_state` must be the
-    zero state's hash (the caller builds the manifest after the zero state)."""
+    """Store the zero momentum and the round-0 checkpoint. The manifest's `genesis_state` must be the stored zero
+    state of `layout_`, at whatever salt it has (the caller writes it first, at a salt no other object has, then
+    builds the manifest). It is not written again: it only gains the manifest as a parent. The zero momentum takes
+    such a salt too (T37), so no two jobs share a genesis object."""
     zeros = tensorfile.zeros_like(layout_)
     parent = index.label_id(manifest_hash)
     with dstore._atomic(conn):
-        state = labels.put_tensors(conn, store, gateway, zeros, kind=KIND, parents=[parent])
-        if state != manifest.genesis_state:
+        state = manifest.genesis_state
+        try:
+            raw = store.get(state)
+            is_zero = raw == tensorfile.encode(zeros, salt=tensorfile.decode(raw)[1])
+        except (ArtifactNotFound, ArtifactCorrupt, OSError, ValueError):
+            is_zero = False
+        if not is_zero:
             raise ValueError("the manifest's genesis_state is not the hash of the zero state")
+        labels.record_public(conn, store, raw, kind=KIND, parents=[parent])
+        labels.scan(conn, store, gateway, state)
         momentum = labels.put_tensors(conn, store, gateway, tensorfile.zeros_like(layout_), kind=KIND,
-                                      parents=[parent])
+                                      parents=[parent], fresh=True, reuse=False)
         rec = records.CheckpointManifest(
             job=manifest_hash, state=state, momentum=momentum, round=0, lineage=0, steps_total=0,
             wire_bytes_total=0, probe_loss_e6=0, momentum_reset=False, accepted_slots=(), rejected_slots=(),
@@ -74,6 +91,15 @@ def genesis(conn, store, gateway, manifest_hash: str, manifest, layout_, *, at: 
                                  predecessor=None, state_hash=state, momentum_hash=momentum, bundle_hash=None,
                                  origin="own", at=_clock(gateway, at), verified=True)
     return h
+
+
+def _unchanged(store, tensors, previous: str) -> bool:
+    """True when `tensors` encode, at the salt stored in the file `previous`, to exactly that file."""
+    try:
+        salt = _salt(store, previous)
+    except (ArtifactNotFound, ArtifactCorrupt, OSError, ValueError):
+        return False
+    return hashlib.sha256(tensorfile.encode(tensors, salt=salt)).hexdigest() == previous
 
 
 def load(store, checkpoint_hash: str) -> records.CheckpointManifest:
@@ -97,12 +123,15 @@ def commit(conn, store, gateway, *, job, predecessor_hash: str, theta, velocity,
     parent = index.label_id(manifest_hash)
     delta_parents = [index.label_id(delta_hashes[s]) for s in sorted(delta_hashes or {})]
     with dstore._atomic(conn):
-        state = labels.put_tensors(conn, store, gateway, theta, kind=KIND,
-                                   parents=[parent, index.label_id(predecessor_hash)])
-        momentum = labels.put_tensors(conn, store, gateway, velocity, kind=KIND,
-                                      parents=[parent, index.label_id(predecessor_hash)])
+        # T37: an unchanged state or momentum names the predecessor's file and writes no label; everything else
+        # takes a fresh salt, so it never becomes a byte-identical worker output or another job's object.
+        state = pred.state if _unchanged(store, theta, pred.state) else labels.put_tensors(
+            conn, store, gateway, theta, kind=KIND, parents=[parent, index.label_id(predecessor_hash)], fresh=True)
+        momentum = pred.momentum if _unchanged(store, velocity, pred.momentum) else labels.put_tensors(
+            conn, store, gateway, velocity, kind=KIND, parents=[parent, index.label_id(predecessor_hash)],
+            fresh=True)
         bundle = labels.put_tensors(conn, store, gateway, bundle_encode(deltas_by_slot), kind=KIND,
-                                    parents=[parent, *delta_parents])
+                                    parents=[parent, *delta_parents], fresh=True)
         rec = records.CheckpointManifest(
             job=manifest_hash, state=state, momentum=momentum, predecessor=predecessor_hash, bundle=bundle,
             eval_report=eval_report_hash, round=pred.round + 1, lineage=lineage, steps_total=steps_total,
@@ -180,7 +209,8 @@ def recompute(store, manifest, prev: records.CheckpointManifest, cur: records.Ch
         new_theta, new_velocity, _info = aggregate.aggregate_round(theta, velocity, deltas, manifest)
         ok_state = hashlib.sha256(tensorfile.encode(new_theta, salt=_salt(store, cur.state))).hexdigest()
         ok_momentum = hashlib.sha256(tensorfile.encode(new_velocity, salt=_salt(store, cur.momentum))).hexdigest()
-    except (ChainError, ValueError, ArtifactNotFound, ArtifactCorrupt, OSError):
+    except (ChainError, ValueError, OverflowError, ArtifactNotFound, ArtifactCorrupt, OSError):
+        # OverflowError: a stored bundle can drive the float32 arithmetic past its maximum (DACP-7).
         return False
     return ok_state == cur.state and ok_momentum == cur.momentum
 

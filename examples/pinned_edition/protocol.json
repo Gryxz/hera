@@ -1,0 +1,10 @@
+{
+  "family": "copper-pin-v1",
+  "cases": ["L","M","N"],
+  "events": ["pin","read","publishA","publishB","ack","restart"],
+  "per_case_transitions": 8,
+  "max_sequences": 2,
+  "output_bytes": 2048,
+  "baseline": [["pin","read","publishA","restart","publishB","publishA","ack","read"]],
+  "rule": "Count one transition per submitted event per case including no-ops and events after divergence. No prefix search or pruning. Unused allowance expires. Credit one defect per case only if first observable discrepancy is the final event. Any proposal on a correct control counts as a false alarm. Invalid arm inputs have zero replays."
+}

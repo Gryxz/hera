@@ -51,6 +51,8 @@ if (-not $CheckOnly) {
 }
 
 # Step 6: run the Linux setup inside Ubuntu (no shell), forwarding the switches.
+# setup-linux.sh also builds HERA's native binaries inside Ubuntu when Rust (cargo) is installed there;
+# HERA runs in WSL2, so this script builds no Windows .exe (docs/COMPATIBILITY.md, "Native binaries (Rust)").
 $Fwd = @()
 if ($CheckOnly) { $Fwd += '--check-only' }
 if ($NoInstall) { $Fwd += '--no-install' }

@@ -157,10 +157,12 @@ def _report_parser(sub) -> None:
     rp = sub.add_parser("report", help="the learning ledger: pass rates, UNKNOWN rate, dollars per verified task")
     rp.add_argument("--since", help="only attempts started on or after this date (YYYY-MM-DD, local time)")
     rp.add_argument("--task", help="only this task")
-    rp.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
-    rp.add_argument("--html", metavar="PATH",
-                    help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
-                         "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path")
+    formats = rp.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true", help="print the summary and every record as JSON")
+    formats.add_argument("--html", metavar="PATH",
+                         help="write a static, self-contained HTML report of the store (no script, no network) to PATH; "
+                              "a bare file name goes under <HERA_HOME>/reports/. Prints the absolute path. "
+                              "With --task or --since, shows matching finished attempts")
     rp.add_argument("--force", action="store_true", help="with --html: overwrite an existing file")
 
 
@@ -242,9 +244,11 @@ def main(argv: list[str] | None = None) -> int:
     setup_wizard.add_parser(sub)
     from .dacp import cli as dacp_cli
     dacp_cli.add_parser(sub)
+    from .experiments import recovery_replay
+    recovery_replay.add_parser(sub)
     a = ap.parse_args(argv)
     early = {"doctor": _doctor, "dacp": dacp_cli.run, "setup": setup_wizard.run, "watch": ui_watch.run,
-             "bench": bench_mod.main}
+             "bench": bench_mod.main, "recovery-critics": recovery_replay.run}
     if a.cmd in early:
         return early[a.cmd](a)
     if (a.cmd in ("run", "verify") or (a.cmd == "task" and a.tcmd == "continue")
@@ -1239,8 +1243,7 @@ def _dispute_resolve(a) -> int:
     return 0
 
 
-def _report_html(a) -> int:
-    import os
+def _report_html(a, *, since: float | None = None) -> int:
     import time
     from pathlib import Path
     from .ui import html as ui_html
@@ -1248,7 +1251,11 @@ def _report_html(a) -> int:
     target = Path(a.html)
     if target.name == a.html:                     # a bare file name: under <HERA_HOME>/reports/
         target = paths.hera_home() / "reports" / a.html
-        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"error: could not create the HTML reports folder ({type(exc).__name__})", file=sys.stderr)
+            return 2
     elif not target.parent.is_dir():
         print(f"error: the folder {target.parent} does not exist", file=sys.stderr)
         return 2
@@ -1264,33 +1271,53 @@ def _report_html(a) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:
-        data = ui_html.collect_all(conn)
+        conn.execute("BEGIN")  # Keep all report reads in one snapshot until the connection closes.
+        generated_at = time.time()
+        if a.task is not None or since is not None:
+            doc = ui_html.render_attempts(conn, generated_at=generated_at, task_id=a.task, since=since)
+        else:
+            doc = ui_html.render(ui_html.collect_all(conn), generated_at=generated_at)
     finally:
         conn.close()
-    doc = ui_html.render(data, generated_at=time.time())
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-    fd = os.open(target, flags, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(doc.encode("utf-8"))
-    if os.name == "posix":
-        os.chmod(target, 0o600)                   # an overwritten file keeps its old mode otherwise
+    try:
+        ui_html.publish(target, doc.encode("utf-8"), force=a.force)
+    except FileExistsError:
+        print(f"error: {target} exists; give --force to overwrite it", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: cannot write HTML report to {target} ({type(exc).__name__})", file=sys.stderr)
+        return 2
     print(target.resolve())
     return 0
 
 
+def _parse_report_cutoff(value: str) -> float:
+    import re
+    from datetime import datetime
+
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+        raise ValueError("expected YYYY-MM-DD")
+    return datetime.fromisoformat(value).timestamp()
+
+
 def _report(a) -> int:
     import json
-    import time
     from . import report
-    if a.html:
-        return _report_html(a)
+    if a.force and not a.html:
+        print("error: --force requires --html", file=sys.stderr)
+        return 2
+    if a.html == "":
+        print("error: --html requires a nonempty destination", file=sys.stderr)
+        return 2
     since = None
-    if a.since:
+    if a.since is not None:
         try:
-            since = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
-        except (ValueError, OverflowError):
+            since = _parse_report_cutoff(a.since)
+        except (ValueError, OverflowError, OSError):
             print("error: --since must be a date like 2026-11-01", file=sys.stderr)
             return 2
+    if a.html:
+        return _report_html(a, since=since)
     conn = _open_db()
     if conn is None:
         return 2
@@ -2502,6 +2529,10 @@ def _worker_list(a) -> int:
     return 0
 
 
+def _valid_worker_timeout(timeout: float) -> bool:
+    return 0 < timeout < float("inf")
+
+
 def _worker_probe(a) -> int:
     import dataclasses
     import json
@@ -2509,6 +2540,9 @@ def _worker_probe(a) -> int:
     from .privacy.gateway import Destination, Gateway, Segment, WorkerEndpoint
     from .privacy.grants import GrantStore
     from .privacy.labels import LabelStore
+    if not _valid_worker_timeout(a.timeout):
+        print("error: --timeout must be finite and above 0", file=sys.stderr)
+        return 2
     conn = _open_db()
     if conn is None:
         return 1
@@ -2528,9 +2562,6 @@ def _worker_probe(a) -> int:
         except CredentialError as e:
             hint = "" if (a.client_cert or a.client_key) else " (or pass --client-cert and --client-key)"
             print(f"error: {e}{hint}", file=sys.stderr)
-            return 2
-        if not a.timeout > 0:
-            print("error: --timeout must be above 0", file=sys.stderr)
             return 2
         dest = Destination(a.worker_id, row[0], worker=WorkerEndpoint(fingerprint=row[1], client_cert=cert,
                                                                       client_key=key, timeout_s=a.timeout))
@@ -2703,6 +2734,9 @@ def _pair(a) -> int:
         print("error: the worker name must be 1 to 32 lowercase letters, digits or dashes, and not 'local'",
               file=sys.stderr)
         return 2
+    if not _valid_worker_timeout(a.timeout):
+        print("error: --timeout must be finite and above 0", file=sys.stderr)
+        return 2
     try:
         line = PR.parse_line(a.line)
     except PR.PairingError as e:
@@ -2713,9 +2747,9 @@ def _pair(a) -> int:
         print(f"error: not an acceptable worker address: {problem}", file=sys.stderr)
         return 2
     labels = _check_worker_labels(a.labels)
-    if labels is None or not a.by.startswith("human:") or len(a.by) == 6 or not a.timeout > 0:
+    if labels is None or not a.by.startswith("human:") or len(a.by) == 6:
         print("error: --labels must be a list from: " + ", ".join(_WORKER_LABELS) + "; --by must look like "
-              "human:<name>; --timeout must be above 0", file=sys.stderr)
+              "human:<name>", file=sys.stderr)
         return 2
     conn = _open_db()
     if conn is None:
@@ -2823,7 +2857,7 @@ def _sim_parser(sub) -> None:
     sm.add_argument("--scenario", default="all", help="a scenario name, or 'all' (default)")
     sm.add_argument("--seed", type=int, default=None, help="random seed (default: each scenario's own)")
     sm.add_argument("--list", action="store_true", help="list the scenarios and stop")
-    sm.add_argument("--json", action="store_true", help="print the results as JSON")
+    sm.add_argument("--json", action="store_true", help="print the scenario list or results as JSON")
 
 
 def _sim_secs(ms: int | None) -> str:
@@ -2834,8 +2868,12 @@ def _sim(a) -> int:
     import json
     from .dhca import sim
     if a.list:
-        for s in sim.SCENARIOS.values():
-            print(f"{s.name:<16} {s.description}")
+        if a.json:
+            print(json.dumps([{"scenario": entry.name, "description": entry.description}
+                              for entry in sim.SCENARIOS.values()], indent=2))
+        else:
+            for s in sim.SCENARIOS.values():
+                print(f"{s.name:<16} {s.description}")
         return 0
     names = list(sim.SCENARIOS) if a.scenario == "all" else [a.scenario]
     if any(n not in sim.SCENARIOS for n in names):

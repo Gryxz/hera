@@ -43,9 +43,12 @@ def _finite_non_negative(name: str, v) -> float:
     return float(v)
 
 
-PROVIDER_KINDS = ("anthropic", "openai_compat", "grok")
+PROVIDER_KINDS = ("anthropic", "openai_compat", "grok", "cli")
+# Settings of kind "cli" only (DR-CLI-PROVIDERS 4.4, 7.1, 8.3): the vendor profile, the sha256 of the
+# approved binary copy (written by `hera cli approve`), and call caps that may only lower the profile's.
+CLI_KEYS = ("vendor", "binary_sha256", "max_calls_per_hour", "max_calls_per_day")
 _PROVIDER_KEYS = frozenset({"kind", "url", "model", "key_env", "tier", "extra_headers", "local",
-                            "send_store_false", "dialect", "timeout_s"})
+                            "send_store_false", "dialect", "timeout_s", *CLI_KEYS})
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,11 @@ class ProviderSpec:
     send_store_false: bool = False
     dialect: str = ""            # "" = the adapter kind's default dialect (today's behaviour)
     timeout_s: float | None = None   # one request's total deadline; None = 600 s local, else the gateway's 60 s
+    # kind "cli" only (DR-CLI-PROVIDERS); empty or None on every other kind
+    vendor: str = ""                 # vendor profile name
+    binary_sha256: str = ""          # pin of the approved copy; "" = not approved yet
+    max_calls_per_hour: int | None = None   # None = the vendor profile's cap; a value may only lower it
+    max_calls_per_day: int | None = None
 
 
 _RECOVERY_KEYS = ("max_retries", "max_candidates_per_tier", "max_turns", "max_tokens")
@@ -145,7 +153,33 @@ def _provider_spec(name: str, raw) -> ProviderSpec:
                         key_env=raw.get("key_env", ""), tier=raw.get("tier", "default"),
                         extra_headers=dict(headers), local=_flag(name, raw, "local"),
                         send_store_false=_flag(name, raw, "send_store_false"), dialect=dialect,
-                        timeout_s=timeout_s)
+                        timeout_s=timeout_s, **_cli_settings(name, kind, raw))
+
+
+def _cli_settings(name: str, kind: str, raw: dict) -> dict:
+    """The kind-"cli" settings, checked for type and shape only. Whether the provider can be used
+    (vendor profile, pin, tier, caps against the profile) is the registry's decision, reported as an
+    absent reason so that one bad entry does not stop the others (DR-CLI-PROVIDERS 4.5)."""
+    given = [k for k in CLI_KEYS if k in raw]
+    if kind != "cli":
+        if given:
+            raise ValueError(f"providers.{name}: {', '.join(given)} only apply to kind = \"cli\"")
+        return {}
+    for key in ("vendor", "binary_sha256"):
+        if not isinstance(raw.get(key, ""), str):
+            raise ValueError(f"providers.{name}: {key} must be a string")
+    sha = raw.get("binary_sha256", "")
+    if sha and (len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha)):
+        raise ValueError(f"providers.{name}: binary_sha256 must be 64 lowercase hexadecimal characters "
+                         "(written by `hera cli approve`)")
+    out: dict = {"vendor": raw.get("vendor", ""), "binary_sha256": sha}
+    for key in ("max_calls_per_hour", "max_calls_per_day"):
+        if key in raw:
+            v = raw[key]
+            if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                raise ValueError(f"providers.{name}: {key} must be an integer of at least 1")
+            out[key] = v
+    return out
 
 
 def _flag(name: str, raw: dict, key: str) -> bool:
@@ -233,6 +267,10 @@ def snapshot_dict(cfg: Config) -> dict:
                            "local": p.local, "send_store_false": p.send_store_false,
                            "dialect": p.dialect, "timeout_s": p.timeout_s,
                            "extra_header_names": sorted(h for h in p.extra_headers if not _secret_like(h))}
+        if p.kind == "cli":         # only for this kind, so every other snapshot keeps its exact bytes
+            providers[name].update(vendor=p.vendor, binary_sha256=p.binary_sha256,
+                                   max_calls_per_hour=p.max_calls_per_hour,
+                                   max_calls_per_day=p.max_calls_per_day)
     return {"format": "hera-config/1",
             "budget": _scrub(asdict(cfg.budget)),
             "prices": {k: _scrub(asdict(v)) for k, v in sorted(cfg.prices.items())},

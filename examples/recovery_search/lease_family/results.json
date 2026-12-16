@@ -1,0 +1,286 @@
+{
+  "arms": {
+    "original": {
+      "cases": {
+        "P01": {
+          "channel": "delay",
+          "variant": "control",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P02": {
+          "channel": "drop_first",
+          "variant": "owner_only",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": {
+            "events": [
+              "restart",
+              "b",
+              "ack_b",
+              "expire",
+              "write",
+              "a",
+              "ack_b",
+              "expire"
+            ],
+            "observed": [
+              [
+                "b",
+                -1
+              ],
+              null
+            ],
+            "expected": [
+              null,
+              null
+            ]
+          }
+        },
+        "P03": {
+          "channel": "drop_first",
+          "variant": "instant_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P04": {
+          "channel": "delay",
+          "variant": "no_retry_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P05": {
+          "channel": "delay",
+          "variant": "owner_only",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": {
+            "events": [
+              "restart",
+              "b",
+              "ack_b",
+              "expire",
+              "write",
+              "a",
+              "ack_b",
+              "expire"
+            ],
+            "observed": [
+              [
+                "b",
+                -1
+              ],
+              null
+            ],
+            "expected": [
+              null,
+              null
+            ]
+          }
+        },
+        "P06": {
+          "channel": "delay",
+          "variant": "lose_checkpoint",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P07": {
+          "channel": "drop_first",
+          "variant": "lose_checkpoint",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P08": {
+          "channel": "drop_first",
+          "variant": "control",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P09": {
+          "channel": "delay",
+          "variant": "instant_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        },
+        "P10": {
+          "channel": "drop_first",
+          "variant": "no_retry_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 2,
+          "first": null
+        }
+      },
+      "found": [
+        "P02",
+        "P05"
+      ],
+      "mechanisms": [
+        "owner_only"
+      ]
+    },
+    "lifecycle": {
+      "cases": {
+        "P01": {
+          "channel": "delay",
+          "variant": "control",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P02": {
+          "channel": "drop_first",
+          "variant": "owner_only",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P03": {
+          "channel": "drop_first",
+          "variant": "instant_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P04": {
+          "channel": "delay",
+          "variant": "no_retry_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P05": {
+          "channel": "delay",
+          "variant": "owner_only",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P06": {
+          "channel": "delay",
+          "variant": "lose_checkpoint",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "write",
+              "restart"
+            ],
+            "observed": [
+              null,
+              null
+            ],
+            "expected": [
+              [
+                "a",
+                0
+              ],
+              null
+            ]
+          }
+        },
+        "P07": {
+          "channel": "drop_first",
+          "variant": "lose_checkpoint",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": {
+            "events": [
+              "a",
+              "write",
+              "restart"
+            ],
+            "observed": [
+              null,
+              null
+            ],
+            "expected": [
+              [
+                "a",
+                0
+              ],
+              null
+            ]
+          }
+        },
+        "P08": {
+          "channel": "drop_first",
+          "variant": "control",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P09": {
+          "channel": "delay",
+          "variant": "instant_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        },
+        "P10": {
+          "channel": "drop_first",
+          "variant": "no_retry_receipt",
+          "candidate_transitions": 16,
+          "reference_transitions": 16,
+          "replays": 6,
+          "first": null
+        }
+      },
+      "found": [
+        "P06",
+        "P07"
+      ],
+      "mechanisms": [
+        "lose_checkpoint"
+      ]
+    }
+  },
+  "verified_subsequence": {
+    "arm": "original",
+    "case": "P02",
+    "events": [
+      "b",
+      "expire",
+      "write"
+    ],
+    "observed": [
+      [
+        "b",
+        -1
+      ],
+      null
+    ],
+    "expected": [
+      null,
+      null
+    ],
+    "replay_pairs": 63,
+    "transitions_per_machine": 145
+  }
+}

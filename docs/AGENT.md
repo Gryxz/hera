@@ -354,6 +354,12 @@ prints the summary and every record. Nothing is stored separately: it is recompu
 Every record carries the task's pilot `arm` (`hera` for tasks that recorded none) and the task's latest
 `judgement` (`correct`, `wrong` or none; see above).
 
+Use `hera report --html PATH --task ID --since YYYY-MM-DD` to export an HTML table of finished
+attempts. Either filter can be used on its own. With both, an attempt must match the task and
+have started at or after local midnight on the date. The filtered export shows up to 500
+matching attempts with their IDs, start times, and statuses. With no filters, HTML shows the
+store dashboard.
+
 - **Rates** are `passed/total (percent)`, always with the counts, and marked `(n<5)` when the total
   is below five. A rate over three attempts is an anecdote; the mark is there so nobody reads it as a
   measurement. Dollar averages carry the mark when they average fewer than five tasks.

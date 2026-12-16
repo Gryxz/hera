@@ -1,0 +1,10 @@
+{
+  "checks": {
+    "request": "Observe request construction for the exact pinned variant. Verify the user payload and allowlisted system content, no extra context, and bounded native response settings.",
+    "capabilities": "Observe that tools, MCP, connectors, plugins, hooks, extensions and attachments cannot add capabilities or context.",
+    "isolation": "Verify empty external cwd, effective settings isolation and denial of private file access using synthetic canaries.",
+    "subscription": "Verify the first-party subscription route and current headroom with overage and API-key fallback unavailable. Keep secret values out of evidence.",
+    "egress": "Observe allowed and blocked destinations and inspect the effective outbound payload using synthetic data. Flags and preview alone are insufficient.",
+    "budget": "Verify the frozen offline importer and scorer enforce request binding, reply limits and the paired machine-transition budget."
+  }
+}

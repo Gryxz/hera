@@ -6,7 +6,10 @@ Mechanisms (``detect_mechanism``):
   denied except cwd, a private temp dir and ``writable``; file contents unreadable under the
   home directory and temp roots except for cwd, ``read_only``, ``writable`` and the Python
   installation; a built-in deny list (``~/.ssh``, ``~/.aws``, ``~/.config``, ``~/.gnupg``,
-  ``~/.netrc``, the HERA policy and check directories, plus ``deny_read``) applied last.
+  ``~/.netrc``, the HERA policy and check directories, plus ``deny_read``) applied last. The
+  unified log (``/private/var/db/diagnostics`` and ``uuidtext``) is never readable.
+  mach-lookup is denied except a short list (``_MACH_ALLOW``), so no system service such as
+  securityd can read for the child what it may not read itself.
   A process that left the process group (``setsid``) is still found after the run by the
   profile it carries, and killed.
 * ``bwrap`` (Linux, bubblewrap): all namespaces unshared (so no network), an allow-list
@@ -162,8 +165,38 @@ def _sb(p: str) -> str:
     return '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# mach services a sandboxed child may look up. Everything else is denied (SANDBOX-1).
+# Never add a name from _MACH_NEVER.
+_MACH_ALLOW: tuple[str, ...] = (
+    "com.apple.logd",
+    "com.apple.system.logger",
+    "com.apple.system.opendirectoryd.libinfo",
+)
+_MACH_NEVER: tuple[str, ...] = (
+    "com.apple.SecurityServer", "com.apple.securityd", "com.apple.secd", "com.apple.security.agent",
+    "com.apple.security.authhost", "com.apple.trustd", "com.apple.trustd.agent", "com.apple.ocspd",
+    "com.apple.pasteboard.1", "com.apple.tccd", "com.apple.tccd.system", "com.apple.cfprefsd.daemon",
+    "com.apple.cfprefsd.agent",
+)
+# The unified log: every app's log messages (diagnostics) and the format strings that decode them
+# (uuidtext). An admin-group user may read both, and no child needs them: a process logs through
+# logd over mach and never reads these files (SANDBOX-5).
+_UNIFIED_LOG: tuple[str, ...] = ("/private/var/db/diagnostics", "/private/var/db/uuidtext")
+
+
+def _mach_rules(extra: Sequence[str] = ()) -> list[str]:
+    """Deny every mach-lookup, then allow the short list. Order matters: the last matching rule wins."""
+    names = [*_MACH_ALLOW, *extra]
+    bad = [n for n in names if n in _MACH_NEVER or any(ord(c) < 33 or c in '"\\' for c in n)]
+    if bad:
+        raise ValueError(f"mach service not allowed in a sandbox profile: {bad[0]}")
+    return ["(deny mach-lookup)",
+            "(allow mach-lookup " + " ".join(f'(global-name "{n}")' for n in names) + ")"]
+
+
 def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Sequence[str],
-                  deny_read: Sequence[str], marks: tuple[str, str] | None = None) -> str:
+                  deny_read: Sequence[str], marks: tuple[str, str] | None = None,
+                  mach_extra: Sequence[str] = ()) -> str:
     """Rules are evaluated in order and the LAST matching rule wins, so: broad denies first,
     then the allowed exceptions, then the explicit deny list again at the end.
 
@@ -185,10 +218,12 @@ def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Seq
         # segment, a mach service name, a user preference (cfprefsd writes it to disk for us) or
         # the pasteboard would carry what one run may read (hidden checks) to a later run that
         # may not. POSIX semaphores stay allowed: multiprocessing needs them.
+        # mach-lookup is denied by default too: a service such as securityd reads what the file
+        # rules deny (the login keychain) on the caller's behalf. Only _MACH_ALLOW stays reachable.
         "(deny ipc-posix-shm*)",
         "(deny mach-register)",
         "(deny user-preference-write)",
-        '(deny mach-lookup (global-name "com.apple.pasteboard.1"))',
+        *_mach_rules(mach_extra),
         "(deny file-write*)",
         "(allow file-write* " + " ".join(f"(subpath {_sb(p)})" for p in write_ok) + ")",
         '(allow file-write* (literal "/dev/null") (literal "/dev/zero") '
@@ -208,6 +243,8 @@ def _sbpl_profile(*, cwd: str, tmp: str, read_only: Sequence[str], writable: Seq
     if ancestors:
         lines.append("(allow file-read-data " + " ".join(f"(literal {_sb(a)})" for a in ancestors)
                      + ")")
+    # after every read allow, so no read_only or writable path can lift it
+    lines.append("(deny file-read-data " + " ".join(f"(subpath {_sb(p)})" for p in _UNIFIED_LOG) + ")")
     final_deny = _drop_allowed(_default_deny(deny_read), [*read_only, *writable, cwd, tmp])
     if final_deny:
         lines.append("(deny file-read-data " + " ".join(f"(subpath {_sb(p)})" for p in final_deny)

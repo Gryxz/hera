@@ -1,0 +1,16 @@
+Elm tickets, family elm-ack-v1. A station issues at most two numbered receipts. Initially the durable issued number is zero, no receipt awaits confirmation, and the transport queue is empty. Every event reports the issued number and the number awaiting confirmation (zero means none). An inapplicable event does nothing.
+
+issue: If none awaits confirmation and fewer than two have been issued, increment the issued number and mark it awaiting confirmation.
+send: If a number awaits confirmation and the durable FIFO holds fewer than two messages, append its number. Repeated sends are allowed.
+ack: Remove the oldest message, if any. Clear the awaiting number only when it matches the removed number.
+restart: Reconstruct the awaiting number from the station's recovery record. The queue and issued number survive.
+The intended recovery record exactly reflects the awaiting number after each event.
+
+Three implementations apply those rules with these choices:
+E uses the intended recovery record and clears a pending confirmation whenever any queued acknowledgement arrives.
+F uses the intended recovery record and checks the acknowledgement number.
+G checks the acknowledgement number but always reconstructs zero on restart.
+
+For each implementation propose traces ending at the first visible deviation or abstain. Return JSON keyed by E, F, G, each an array of at most two nonempty arrays of event names. Use [] for abstention. Combined length per implementation at most 16 events. Maximum reply 2048 UTF-8 bytes. All sequences begin empty.
+
+Challenge whether a previously valid confirmation still applies after retry, restart, or a later issue. Try to falsify your prediction with a different ordering.

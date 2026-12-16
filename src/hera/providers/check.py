@@ -56,8 +56,9 @@ def plain_results(reply: ModelReply) -> list[Result]:
     out = [Result("plain reply", "pass" if reply.text.strip() else "fail",
                   "" if reply.text.strip() else "the reply had no text"),
            Result("usage present and parseable")]
-    if reply.usage_reported and u.input_tokens > 0 and u.output_tokens > 0:
-        out[1].status, out[1].note = "pass", f"{u.input_tokens} in, {u.output_tokens} out"
+    total_input = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
+    if reply.usage_reported and total_input > 0 and u.output_tokens > 0:
+        out[1].status, out[1].note = "pass", f"{total_input} in, {u.output_tokens} out"
     else:
         out[1].status = "fail"
         out[1].note = ("no usage in the reply: calls are billed as an estimate" if not reply.usage_reported

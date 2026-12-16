@@ -384,7 +384,7 @@ def test_real_probe_on_this_machine_is_valid():
     r = LocalCapabilityProvider().probe_record()
     d = r.to_dict()
     json.dumps(d, sort_keys=True)
-    assert d["schema_version"] == 1 and d["probed_at"] > 1.7e9
+    assert d["schema_version"] == 2 and d["probed_at"] > 1.7e9
     assert d["os"] in ("linux", "macos", "windows") and d["arch"]
     assert d["backends"][-1]["name"] == "cpu"
     assert isinstance(d["unknown"], dict) and isinstance(d["detectors"], dict)

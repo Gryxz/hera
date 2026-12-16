@@ -119,6 +119,7 @@ MAX_TREE_MANIFEST_BYTES = 64 << 20           # same number as artifacts.manifest
 FIRST_POLL_MS = 250                         # first poll after an accepted offer; doubles up to the interval
 RECORD_KEYS = frozenset({"exit", "stderr", "stdout", "timed_out", "tree", "truncated"})
 _ORIGIN = "local:dispatch"
+_REPLAY_RELEASE_TIMEOUT_S = 1.0
 _RELEASE_REASON = {State.ACCEPTED: "accepted", State.EXPIRED: "expired", State.FAILED_ATTEMPT: "failed",
                    State.FAILED: "failed", State.BUDGET_CENSORED: "budget"}
 ABSENT_KIND = "worker_absent"                          # event kind: a worker missed the ready poll (R9.4)
@@ -304,6 +305,7 @@ class _Run:
     local_result: dict | None = None
     last_reason: str = ""
     accepted_record: str | None = None
+    replay_release: bool = False
     censored: set = field(default_factory=set)    # epochs never counted against the worker
     pick_wait_ms: int = 0                         # set by `_pick` when it wants a look-again pause
 
@@ -508,7 +510,8 @@ class Dispatcher:
     # ---------------------------------------------------------------- public entry point
     def run_job(self, job: Job) -> JobOutcome:
         """Run `job` to a terminal outcome (or BLOCKED). Re-entrant across restarts: an existing lease
-        row for `job.job_id` is reloaded and continued."""
+        row for `job.job_id` is reloaded and continued. Resuming accepted remote work may send
+        one bounded release request for its saved lease before returning the stored result."""
         run = self.start(job)
         while True:
             res = self.advance(run)
@@ -535,6 +538,13 @@ class Dispatcher:
         if back is not None:
             run.lease = back
             run.persisted = self._key(back)
+            if back.state is State.ACCEPTED and back.worker_id not in ("", LOCAL):
+                run.replay_release = self.conn.execute(
+                    "SELECT 1 FROM job_leases WHERE job_id=? AND task_id=? AND NOT EXISTS ("
+                    "SELECT 1 FROM task_events WHERE task_id=job_leases.task_id AND kind='accepted_release_observed' "
+                    "AND json_extract(detail_json, '$.job_id')=job_leases.job_id "
+                    "AND json_extract(detail_json, '$.epoch')=job_leases.epoch)",
+                    (job.job_id, job.task_id)).fetchone() is not None
             if back.state not in TERMINAL:
                 run.censored.add(back.epoch)              # this coordinator was down during the lease
                 self._feed(run, Event(Ev.RESTART, self.clock_ms()))
@@ -549,6 +559,9 @@ class Dispatcher:
             if L.state in TERMINAL:
                 self._discard_staging(job.job_id)
             if L.state is State.ACCEPTED:
+                if run.replay_release:
+                    run.replay_release = False
+                    self._release(run, L, replay=True)
                 return self._accepted(run)
             if L.state in TERMINAL:
                 return JobOutcome(job.job_id, L.state.value, L.worker_id or None, L.epoch,
@@ -794,7 +807,8 @@ class Dispatcher:
         return T.allowed_hashes(self.conn, self.gateway, worker_id, destination=self._dest(worker_id),
                                 reported=reported)
 
-    def _call(self, worker_id: str, msg, reply_type, *, task_id: str | None, allowed=None):
+    def _call(self, worker_id: str, msg, reply_type, *, task_id: str | None, allowed=None,
+              worker_timeout_cap_s: float | None = None):
         header = P.encode(msg)
         if allowed is None:
             allowed = self._allowed(worker_id)
@@ -802,8 +816,9 @@ class Dispatcher:
             control = P.label_control(self.gateway.labels, header, allowed_hashes=allowed)
         except P.HashNotAllowed:
             raise _Refused() from None
+        timeout = {} if worker_timeout_cap_s is None else {"worker_timeout_cap_s": worker_timeout_cap_s}
         r = self.gateway.send(self._dest(worker_id), [Segment(control.artefact_id, header)],
-                              purpose="dhca:" + msg.KIND, task_id=task_id, envelope=P.envelope)
+                              purpose="dhca:" + msg.KIND, task_id=task_id, envelope=P.envelope, **timeout)
         if not r.sent:
             if r.transport_error:
                 raise _Lost(r.may_have_arrived)
@@ -876,16 +891,20 @@ class Dispatcher:
         self._feed(run, Event(Ev.POLL_REPLY, self.clock_ms(), status=reply.status, epoch=_reply_epoch(reply, L)),
                    polled=True)
 
-    def _release(self, run: _Run, lease: Lease) -> None:
+    def _release(self, run: _Run, lease: Lease, *, replay: bool = False) -> None:
         """Best effort: a lost release only means the worker self-fences at its ttl."""
         if not lease.worker_id or lease.worker_id == LOCAL or not lease.lease_nonce:
             return
         msg = P.ReleaseRequest(job_id=lease.job_id, epoch=lease.epoch, lease_nonce=lease.lease_nonce,
                                reason=_RELEASE_REASON.get(lease.state, "superseded"))
         try:
-            self._call(lease.worker_id, msg, P.ReleaseReply, task_id=run.job.task_id)
+            reply = self._call(lease.worker_id, msg, P.ReleaseReply, task_id=run.job.task_id,
+                               worker_timeout_cap_s=_REPLAY_RELEASE_TIMEOUT_S if replay else None)
         except (_Lost, _Refused):
-            pass
+            return
+        if lease.state is State.ACCEPTED and (reply.job_id, reply.epoch) == (lease.job_id, lease.epoch):
+            # An exact reply confirms that this lease was released or is no longer held.
+            self._log(run, ("accepted_release_observed",), lease)
 
     # ---------------------------------------------------------------- collecting a remote result
     def _fetch(self, run: _Run) -> None:

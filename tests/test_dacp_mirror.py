@@ -1,9 +1,13 @@
 """T26 coordinator to mirror replication over the real in-process DHCA path."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from hera.dacp import checkpoints, records, rounds, store as dstore
+from hera.artifacts import index
+from hera.dacp import checkpoints, labels as dacp_labels, records, rounds, store as dstore, tensorfile
+from hera.experiments import store as experiment_store
 from hera.privacy.gateway import Destination
 from hera.worker.server import WorkerService, local_probe
 from test_dacp_job_create import JOB_ID
@@ -125,9 +129,49 @@ def test_unreachable_mirror_does_not_fail_round_and_is_caught_up_later(mirror_wo
         assert bridge.svc.store.get(checkpoint_hash) == world.objects.get(checkpoint_hash)
 
 
-def test_worker_owned_checkpoint_object_refuses_replication_after_commit(mirror_world):
+def test_identical_deltas_under_nesterov_replicate(mirror_world):
     world, bridge = mirror_world
-    driver = world.driver()  # default nesterov with identical fake worker deltas aliases momentum to a raw delta
+    driver = world.driver()  # default nesterov: round-one momentum has the tensors of the identical worker deltas
+    _commit(world, driver=driver)
+    head_hash = dstore.canonical_head(world.conn, driver.job_id)
+    checkpoint = checkpoints.load(world.objects, head_hash)
+    deltas = {row[0] for row in world.conn.execute(
+        "SELECT delta_hash FROM dacp_slots WHERE job_id=? AND round=1 AND delta_hash IS NOT NULL", (JOB_ID,))}
+    assert len(deltas) == 1
+    (delta,) = deltas
+    assert tensorfile.decode(world.objects.get(checkpoint.momentum))[0] == tensorfile.decode(
+        world.objects.get(delta))[0]
+    assert checkpoint.momentum != delta
+    assert index.get(world.conn, delta)["origin"].startswith("worker:")
+    replication = json.loads(experiment_store.events(
+        world.conn, dstore.get_job(world.conn, driver.job_id)["experiment_id"])[-1]["payload_json"])
+    assert replication == {"round": 1, "event": "replication", "mirrors": {MIRROR_ID: "ok"}}
+    assert bridge.svc.store.get(head_hash) == world.objects.get(head_hash)
+    worker_outputs = [row[0] for row in world.conn.execute("SELECT hash FROM artifacts WHERE origin LIKE 'worker:%'")]
+    assert worker_outputs and not any(bridge.svc.store.has(h) for h in worker_outputs)
+
+
+def test_worker_owned_checkpoint_object_refuses_replication_after_commit(mirror_world, monkeypatch):
+    world, bridge = mirror_world
+    driver = world.driver()
+    # T37 gives every file the coordinator derives a fresh salt, so a commit no longer aliases a worker output by
+    # itself (test above). Build the worker-owned object directly: the round's momentum is stored and indexed as a
+    # worker output, and the commit names that object as its momentum.
+    commit, put_tensors = checkpoints.commit, dacp_labels.put_tensors
+
+    def commit_naming_a_worker_object(*args, velocity, **kwargs):
+        def put(conn, store, gateway, tensors, **options):
+            if tensors is not velocity:
+                return put_tensors(conn, store, gateway, tensors, **options)
+            owned = store.put(tensorfile.encode(tensors, salt=4095))
+            index.record(conn, store, owned, kind="worker-output", label="public", origin="worker:pc-1")
+            return owned
+
+        with monkeypatch.context() as patch:
+            patch.setattr(dacp_labels, "put_tensors", put)
+            return commit(*args, velocity=velocity, **kwargs)
+
+    monkeypatch.setattr(checkpoints, "commit", commit_naming_a_worker_object)
     _commit(world, driver=driver)
     head_hash = dstore.canonical_head(world.conn, driver.job_id)
     checkpoint = checkpoints.load(world.objects, head_hash)

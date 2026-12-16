@@ -13,8 +13,10 @@ def main(argv=None) -> int:
     p.add_argument("--model-dir", default=None)
     p.add_argument("--control-dir", default=None)
     p.add_argument("--dataset-build", action="store_true")
+    p.add_argument("--emit-layout", action="store_true")
     a = p.parse_args(argv)
-    return core.run(a.entry, a.backend, os.getcwd(), a.model_dir, a.control_dir, dataset_build=a.dataset_build)
+    return core.run(a.entry, a.backend, os.getcwd(), a.model_dir, a.control_dir, dataset_build=a.dataset_build,
+                    emit_layout=a.emit_layout)
 
 
 if __name__ == "__main__":

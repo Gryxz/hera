@@ -384,9 +384,9 @@ def latest_for_task(conn: sqlite3.Connection, task_id: str) -> str | None:
 
 
 def list_summaries(conn: sqlite3.Connection, task_id: str | None = None) -> list[dict]:
-    rows = conn.execute("SELECT hash, task_id, created_at FROM summaries"
-                        + (" WHERE task_id=?" if task_id else "") + " ORDER BY rowid",
-                        (task_id,) if task_id else ()).fetchall()
+    where, args = ("", ()) if task_id is None else (" WHERE task_id=?", (task_id,))
+    rows = conn.execute("SELECT hash, task_id, created_at FROM summaries" + where + " ORDER BY rowid",
+                        args).fetchall()
     out = []
     for r in rows:
         st, d = state(conn, r["hash"])

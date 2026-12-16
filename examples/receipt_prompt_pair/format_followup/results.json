@@ -1,0 +1,183 @@
+{
+  "local baseline": {
+    "hits": {
+      "Q": {
+        "events": [
+          "submit",
+          "poll",
+          "retry",
+          "poll"
+        ],
+        "step": 4,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      },
+      "R": {
+        "events": [
+          "submit",
+          "poll",
+          "retry",
+          "poll"
+        ],
+        "step": 4,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      }
+    },
+    "false_alarms": [],
+    "unconfirmed": [],
+    "abstained": [],
+    "used_per_machine": 16,
+    "budget_per_machine": 32
+  },
+  "claude neutral": {
+    "hits": {
+      "P": {
+        "events": [
+          "submit",
+          "poll",
+          "restart",
+          "retry",
+          "poll"
+        ],
+        "step": 5,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      },
+      "Q": {
+        "events": [
+          "submit",
+          "poll",
+          "retry",
+          "poll"
+        ],
+        "step": 4,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      },
+      "R": {
+        "events": [
+          "submit",
+          "poll",
+          "retry",
+          "poll"
+        ],
+        "step": 4,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      }
+    },
+    "false_alarms": [],
+    "unconfirmed": [],
+    "abstained": [
+      "S"
+    ],
+    "used_per_machine": 13,
+    "budget_per_machine": 32,
+    "model": "claude-opus-5-5",
+    "status": "scored",
+    "added_vs_local": [
+      "P"
+    ],
+    "missed_vs_local": []
+  },
+  "claude adversarial": {
+    "hits": {
+      "P": {
+        "events": [
+          "submit",
+          "poll",
+          "restart",
+          "retry",
+          "poll"
+        ],
+        "step": 5,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      },
+      "Q": {
+        "events": [
+          "submit",
+          "poll",
+          "retry",
+          "poll"
+        ],
+        "step": 4,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      },
+      "R": {
+        "events": [
+          "submit",
+          "poll",
+          "retry",
+          "poll"
+        ],
+        "step": 4,
+        "actual": [
+          1,
+          1
+        ],
+        "expected": [
+          1,
+          0
+        ]
+      }
+    },
+    "false_alarms": [],
+    "unconfirmed": [],
+    "abstained": [
+      "S"
+    ],
+    "used_per_machine": 13,
+    "budget_per_machine": 32,
+    "model": "claude-opus-5-5",
+    "status": "scored",
+    "added_vs_local": [
+      "P"
+    ],
+    "missed_vs_local": []
+  }
+}

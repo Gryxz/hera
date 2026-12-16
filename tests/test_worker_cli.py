@@ -172,6 +172,17 @@ def test_jobs_list_never_shows_the_lease_nonce(home, capsys):
     assert "running=1" in run(capsys, "worker", "list")[1]
 
 
+def test_jobs_list_keeps_an_explicit_empty_task_filter(home, capsys):
+    add(capsys)
+    seed_lease()
+
+    code, out, err = run(capsys, "jobs", "list", "--json", "--task", "")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == []
+    assert run(capsys, "jobs", "list", "--task", "")[1] == "no jobs yet\n"
+    assert [row["job_id"] for row in json.loads(run(capsys, "jobs", "list", "--json")[1])] == ["job-1"]
+
+
 # ---------------------------------------------------------------- probe (through the gateway only)
 
 def probe_reply(worker_id="pc-1"):
@@ -230,6 +241,31 @@ def test_probe_refuses_a_certificate_that_is_not_the_pinned_one(home, capsys, se
     assert not [e for e in seams["log"] if e[0] == "request"]                  # nothing was sent
 
 
+@pytest.mark.parametrize("timeout", ["inf", "nan", "-inf", "0", "-1"])
+def test_probe_rejects_invalid_timeout_before_opening_store(capsys, monkeypatch, timeout):
+    def unexpected_read():
+        pytest.fail("invalid timeout opened the store")
+
+    monkeypatch.setattr(cli, "_open_db", unexpected_read)
+    code, out, err = run(capsys, "worker", "probe", "pc-1", f"--timeout={timeout}")
+    assert (code, out) == (2, "")
+    assert "--timeout must be finite and above 0" in err
+
+
+@pytest.mark.parametrize("timeout", ["inf", "nan", "-inf", "0", "-1"])
+def test_pair_rejects_invalid_timeout_before_processing_pairing_line(capsys, monkeypatch, timeout):
+    from hera.dhca import pairing
+
+    def unexpected_access(*args, **kwargs):
+        pytest.fail("invalid timeout reached pairing data or the store")
+
+    monkeypatch.setattr(pairing, "parse_line", unexpected_access)
+    monkeypatch.setattr(cli, "_open_db", unexpected_access)
+    code, out, err = run(capsys, "pair", "pc-1", "invented-line", f"--timeout={timeout}")
+    assert (code, out) == (2, "")
+    assert "--timeout must be finite and above 0" in err
+
+
 def test_probe_failures_are_plain_errors(home, capsys, seams):
     assert run(capsys, "worker", "probe", "nope", *seams["args"])[0] == 2
     add(capsys)
@@ -267,6 +303,19 @@ def test_sim_one_scenario_json_list_and_errors(capsys):
     assert code == 0 and o["scenario"] == "control" and o["seed"] == 3 and set(o["policies"]) >= {"tuple_rank"}
     assert "control" in run(capsys, "sim", "--list")[1]
     assert run(capsys, "sim", "--scenario", "nope")[0] == 2
+
+
+def test_sim_list_json_reports_catalog_without_running_scenarios(capsys, monkeypatch):
+    from hera.dhca import sim
+
+    def unexpected_simulation(*args, **kwargs):
+        pytest.fail("listing scenarios ran a simulation")
+
+    monkeypatch.setattr(sim, "simulate", unexpected_simulation)
+    code, out, err = run(capsys, "sim", "--list", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == [{"scenario": item.name, "description": item.description}
+                               for item in sim.SCENARIOS.values()]
 
 
 # ---------------------------------------------------------------- trust fields and secrets

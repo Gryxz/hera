@@ -1,0 +1,12 @@
+{
+  "family": "elm-ack-v2",
+  "cases": ["E", "F", "G"],
+  "events": ["issue", "send", "ack", "restart"],
+  "max_sequences": 2,
+  "max_trace_events": 16,
+  "per_case_transitions": 32,
+  "output_bytes": 2048,
+  "cap_per_case": 64,
+  "arms": {"search": [64, 0], "review": [0, 64], "combined": [32, 32]},
+  "accounting": "One event costs two machine transitions, candidate and reference. Search reuses Elm's frozen breadth-first policy. Reviewer proposals are replayed from initial state and earn credit only when their final event first diverges. The combined arm uses the longest leading prefix of whole proposals within its replay allowance. No borrowing and no partial traces. Missing replies are unscored. Empty proposals are abstentions. Identical traces within one case invalidate the reply."
+}

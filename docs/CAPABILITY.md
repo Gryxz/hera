@@ -26,12 +26,12 @@ python -m hera.capability --bench    # adds a pure-Python CPU loop of about 0.5 
   capped output and an environment of `PATH`, `HOME`, `SYSTEMROOT`, `LC_ALL=C`. Failure becomes unknown.
   `detectors` records, per source, `ok` or why it failed.
 - Available RAM comes from `modelhost.available_memory_bytes` (reused). Memory is GiB, two decimals.
-- Deterministic JSON apart from `probed_at`, `cpu_load_1m`, `ram_available_gb`, `vram_free_gb`, `bench`.
+- Deterministic JSON apart from `probed_at`, `cpu_load_1m`, `ram_available_gb`, `vram_free_gb`, `thermal_state`, `gpu_temp_c`, `bench`.
 - Native Windows returns a record full of unknowns (no detectors yet), not an error.
 
 ## Fields
 
-Identity and platform: `schema_version` (1), `source` (always `probed`), `probed_at`, `os` (`linux`/`macos`/`windows`),
+Identity and platform: `schema_version` (2), `source` (always `probed`), `probed_at`, `os` (`linux`/`macos`/`windows`),
 `os_version`, `arch` (`arm64`/`x86_64`; the hardware's, also under Rosetta), `wsl2`, `container` (Linux only).
 CPU and memory: `cpu_model`, `cores_logical`, `cores_physical`, `features` (`avx2`, `avx512`, `neon`),
 `ram_total_gb`, `ram_available_gb`, `unified_memory` (macOS only: Apple Silicon true, Intel false).
@@ -42,7 +42,13 @@ Other Linux vendors (Intel) are not probed. `backends`: list of `{name, evidence
 `vulkan`, `cpu`; present only with evidence (`cpu` always). Vulkan counts only if a non-software device is listed.
 Runtimes: `runtimes` list of `{name, via, version}` for `mlx`, `mlx_lm`, `vllm` (module found without
 importing it), `llama.cpp` (via `llama-server` or `llama-cli`) and `ollama` (on `PATH`).
-Load: `on_battery`, `cpu_load_1m`. Other: `bench` (`{name, iterations, elapsed_s, ops_per_s}` or null),
+Load: `on_battery`, `cpu_load_1m`, and `thermal_state`. On macOS, `pmset -g therm` maps
+`CPU_Speed_Limit` to nominal (100), fair (80–99), serious (50–79), or critical (below 50).
+This mapping awaits live Apple Silicon verification. Other systems report the field as unknown.
+`gpu_temp_c` is the highest temperature reported by the NVIDIA query, or null with a reason if no reading
+is available. The training monitor samples battery, thermal state, load, logical cores, and available
+memory with `sample_load()` and skips the full capability probe.
+Other: `bench` (`{name, iterations, elapsed_s, ops_per_s}` or null),
 `detectors`, `unknown`.
 
 ## Left out of DHCA 2.1 on purpose

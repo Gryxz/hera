@@ -1,0 +1,12 @@
+{
+  "family": "document-handoff-v1",
+  "cases": ["P", "Q"],
+  "events": ["stage", "commit", "ack", "restart", "handoff", "retry"],
+  "max_sequences": 2,
+  "max_trace_events": 16,
+  "per_case_transitions": 32,
+  "output_bytes": 2048,
+  "arms": {"search": [64, 0], "review": [0, 64], "combined": [32, 32]},
+  "accounting": "FIFO breadth-first over unique paired full states in event order. Charge two machine transitions per attempted edge, including no-ops. Stop on first mismatch or before exceeding the search allocation. Replay the longest leading prefix of whole traces that fits, independently from initial state. Charge two per event even after divergence. Credit only traces ending at their first observable divergence. No borrowing between cases or allocations.",
+  "primary": "Unique cases with a credited reviewer witness in combined that full-budget search did not find. Compare this count within each provider across prompt variants. Report control claims and unused allowance separately. Duplicate traces invalidate the arm before any replay. Empty lists abstain. Missing replies remain uncollected."
+}

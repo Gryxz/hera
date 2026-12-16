@@ -49,6 +49,20 @@ def test_resume_needs_three_minutes():
     assert decide(OK, st, 290_000).mode == "RUN"
 
 
+def test_resume_wait_counts_from_the_first_eligible_sample():
+    """Architect answers 2026-12-02, section 5: the 180 s wait is anchored at the first eligible sample after a pause,
+    not at the pausing sample, which is ineligible by definition. Pause at 0, first eligible sample at 10 s: RUN at
+    190 s, not 180 s."""
+    st = decide(replace(OK, on_battery=True), State(), 0)                  # the pausing sample
+    assert st == State("PAUSE", None)
+    for t in range(10_000, 180_000, 10_000):                               # every 10 s sample is eligible
+        st = decide(OK, st, t)
+        assert st == State("PAUSE", 10_000), t
+    st = decide(OK, st, 180_000)
+    assert st == State("PAUSE", 10_000)                                    # 180 s after the pause, 170 s eligible
+    assert decide(OK, st, 190_000) == State("RUN", None)
+
+
 def test_resume_into_throttle_when_fair():
     st = State("PAUSE", 0)
     assert decide(replace(OK, thermal_state="fair"), st, 180_000).mode == "THROTTLE"

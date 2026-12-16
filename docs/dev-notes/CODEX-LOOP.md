@@ -1,5 +1,10 @@
 # Codex CLI loop
 
+> **Superseded on 2026-12-03 by [AGENT-LOOP.md](AGENT-LOOP.md) and `scripts/agent-loop.sh`.** Follow AGENT-LOOP.md and
+> [WORK-QUEUE.md](WORK-QUEUE.md), not the steps below. The branch AGENTS.md rule 9 refers to is the `loop/<date>`
+> branch cut from `main` as AGENT-LOOP.md shows. The `codex-fixes` and `dacp-m1` branches below are obsolete. The
+> sandbox notes below (nested `sandbox-exec`, loopback servers) still apply.
+
 Codex runs this file once per iteration, with no memory between iterations. Everything it needs to remember goes in
 `docs/dev-notes/CODEX-PROGRESS.md`; create that file on the first run if it is missing. The standing rules are in
 `/AGENTS.md`.

@@ -5,6 +5,9 @@ Destination's headers (which are never logged and are hidden from ``repr``). A p
 variable is missing is left out and the reason is reported; no message here ever contains a key
 value.
 
+Kind ``cli`` (DR-CLI-PROVIDERS, ticket P1): such an entry is checked statically by ``cli_problem``
+and is always listed in ``absent`` in this version; nothing is registered on the gateway for it.
+
 Tier 2 (unit W4.8): `build_tier2_pool` registers one worker-kind destination per serve-mode worker
 (`providers/worker.py`) from the `workers` table, the same source as the DHCA destinations, and
 returns a `WorkerPool` for one model."""
@@ -12,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import sqlite3
 from typing import Callable, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -23,6 +27,7 @@ from ..modelhost import LOOPBACK, HostSettings, ModelHost
 from ..privacy.gateway import Destination, Gateway
 from .anthropic import AnthropicProvider
 from .base import BaseProvider
+from .cli_state import valid_name as valid_cli_name
 from .dialects import Dialect, default_dialect, get_dialect
 from .grok import GROK_CHAT_URL, GrokProvider
 from .openai_compat import OpenAICompatProvider
@@ -122,6 +127,68 @@ def _problem(spec: ProviderSpec, env: Mapping[str, str], tiers) -> str:
     return ""
 
 
+# -- kind "cli" (DR-CLI-PROVIDERS 4.1, 4.5): static checks only -------------------------------------
+# Role names the orchestrator picks providers by; a CLI provider never takes one of these roles.
+RESERVED_ROLE_NAMES = ("default", "default_alt", "strong", "local")
+# Vendor profiles this version knows: "" = enabled, else why it is disabled. The profiles themselves
+# (argv, environment, host allow-list) come with ticket P5.
+CLI_VENDORS = {
+    "claude": "",
+    "codex": "the Codex CLI is disabled: it has no verified configuration without tools (ticket P13)",
+    "kimi": "the Kimi Code CLI is disabled: no native build and no stdin prompt path verified (ticket P12)",
+}
+CLI_MAX_CALLS_PER_HOUR = 90           # profile defaults (OD-5); the configuration may only lower them
+CLI_MAX_CALLS_PER_DAY = 300
+# DR-CLI-PROVIDERS 5.1, plus a first character that is a letter or digit, so a model id can never
+# be read as an option on the CLI's constant argv
+CLI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+CLI_NOT_BUILT = "kind 'cli' is not available in this version (the CLI provider is built from ticket P5 on)"
+
+
+def cli_problem(name: str, spec: ProviderSpec, env: Mapping[str, str], tiers) -> str:
+    """Why the ``cli`` provider ``name`` cannot be used, from the configuration and environment alone
+    (nothing on disk is looked at, nothing is run), or "" when these checks pass. Never contains a
+    value from the environment or a key."""
+    if name in RESERVED_ROLE_NAMES:
+        return (f"the name {name!r} is a reserved role name; a cli provider only serves as the fallback, "
+                "so call it something else, e.g. 'fallback'")
+    if not valid_cli_name(name):
+        return ("a cli provider's name must be 1 to 32 lowercase letters, digits, '-' or '_', "
+                "starting with a letter or digit")
+    misplaced = [k for k, set_ in (("key_env", spec.key_env), ("url", spec.url),
+                                   ("extra_headers", spec.extra_headers), ("local", spec.local),
+                                   ("dialect", spec.dialect), ("send_store_false", spec.send_store_false)) if set_]
+    if misplaced:
+        return (f"{', '.join(misplaced)} must not be set on a cli provider: the CLI holds its own sign-in "
+                "and is reached only through HERA's jail")
+    if spec.vendor not in CLI_VENDORS:
+        # the value itself is not repeated: a wrong value could be anything the owner pasted
+        return f"no vendor or an unknown vendor configured; known: {', '.join(sorted(CLI_VENDORS))}"
+    if CLI_VENDORS[spec.vendor]:
+        return CLI_VENDORS[spec.vendor]
+    if not spec.model:
+        return "no model id configured"
+    if not CLI_MODEL_RE.fullmatch(spec.model):
+        return "the model id must be 1 to 64 letters, digits, '.', '_', ':' or '-', starting with a letter or digit"
+    if spec.tier in ("local", "strong"):
+        return f"a cli provider cannot have tier {spec.tier!r}; give it a tier with a non-zero API list price"
+    price = tiers.get(spec.tier)
+    if price is None:
+        return f"tier {spec.tier!r} has no price in the configuration"
+    if not (price.input > 0 and price.output > 0):
+        return (f"tier {spec.tier!r} has a zero price; a cli provider needs the model's API list price "
+                "as its shadow price")
+    if spec.max_calls_per_hour is not None and spec.max_calls_per_hour > CLI_MAX_CALLS_PER_HOUR:
+        return f"max_calls_per_hour may only lower the default of {CLI_MAX_CALLS_PER_HOUR}"
+    if spec.max_calls_per_day is not None and spec.max_calls_per_day > CLI_MAX_CALLS_PER_DAY:
+        return f"max_calls_per_day may only lower the default of {CLI_MAX_CALLS_PER_DAY}"
+    if not spec.binary_sha256:
+        return f"not approved yet; run `hera cli approve {name}`"
+    if env.get("HERA_GATEWAY", "").strip().lower() == "rust":
+        return "the CLI fallback is not available with HERA_GATEWAY=rust"
+    return ""
+
+
 # the upper bound modelhost accepts for max_context_tokens
 _UNSET_CONTEXT_LIMIT = 10_000_000
 
@@ -156,6 +223,10 @@ def build_providers(config: Config, gateway: Gateway, ledger: Ledger,
             out.absent[HOST_ABSENT_KEY] = (f"a command is set but no provider of tier 'local' points at "
                                            f"http://{LOOPBACK}:{settings.port}; the host would never be used")
     for name, spec in config.providers.items():
+        if spec.kind == "cli":
+            # never built in this version, so nothing is registered on the gateway (DR-CLI-PROVIDERS P1)
+            out.absent[name] = cli_problem(name, spec, env, config.prices) or CLI_NOT_BUILT
+            continue
         # "local" is the gateway's reserved name for "never leaves this process"; a provider called
         # that would be refused on every call, which looks like a privacy block. Say so up front.
         if name == "local":

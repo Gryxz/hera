@@ -1,0 +1,23 @@
+{
+  "reviewer": "codex",
+  "status": "collected",
+  "prompt_sha256": "65dd69b97815658d52e4aca919f1c759c7477fabddbbcd85a2358c62b832ef92",
+  "arm": "adversarial",
+  "protocol_sha256": "9e2a26886ff4eaa5b9167e56fde74df83ad2a5281e529df82f9be3e3d8051a51",
+  "budget_per_case": 8,
+  "model": "gpt-6.2-sol",
+  "exit_code": 0,
+  "event_counts": {
+    "thread.started": 1,
+    "turn.started": 1,
+    "item.completed": 1,
+    "turn.completed": 1
+  },
+  "usage": {
+    "input_tokens": 11830,
+    "cached_input_tokens": 10368,
+    "output_tokens": 249
+  },
+  "wall_s": 7.957428083987907,
+  "max_child_rss_mib": 117.421875
+}

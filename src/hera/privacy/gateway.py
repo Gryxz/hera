@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Mapping, Protocol, Sequence
 from ..types import Label, RepoClass
 from . import translog
@@ -608,6 +608,13 @@ class Gateway:
         self.connector = connector
         self.monotonic = monotonic        # send_tool's total deadline is measured on this clock
         self.worker_connector = worker_connector   # the worker path's seam (resolver is shared)
+        # DR-RUST-2 section 4.5: with none of the three seams injected, HERA_GATEWAY chooses the
+        # transport; native.select may replace them with the Rust child's (privacy/native.py)
+        self.native = None
+        if (resolver is _system_resolve and connector is _pinned_connect
+                and worker_connector is _worker_connect):
+            from . import native
+            native.select(self)
 
     def add_destination(self, d: Destination, *, key: str | None = None) -> None:
         """Register a destination after the same checks the constructor applies."""
@@ -689,7 +696,8 @@ class Gateway:
                 raise ValueError(f"tool destination {name!r}: a header name is not allowed")
 
     def send(self, destination_name: str, segments: Sequence[Segment], *, purpose: str,
-             task_id: str | None = None, envelope: Envelope | None = None) -> SendResult:
+             task_id: str | None = None, envelope: Envelope | None = None,
+             worker_timeout_cap_s: float | None = None) -> SendResult:
         artefacts: list[dict] = []
         grant_ids: list[str] = []
         joined = b""
@@ -703,6 +711,11 @@ class Gateway:
             payload = self._decide(destination_name, segments, envelope, artefacts, grant_ids,
                                    scanner_record)
             dest = self.destinations[destination_name]
+            if worker_timeout_cap_s is not None:
+                if dest.worker is None or not 0 < worker_timeout_cap_s < math.inf:
+                    raise _Blocked("invalid worker timeout cap")
+                worker = replace(dest.worker, timeout_s=min(dest.worker.timeout_s, worker_timeout_cap_s))
+                dest = replace(dest, worker=worker)
             if dest.worker is not None:
                 # the worker path writes its own row: "blocked" if the address or the pin is
                 # refused, "sent" once the pinned connection is up and before any request byte
@@ -993,8 +1006,21 @@ class Gateway:
             raise _Blocked("oversize payload")
         return payload
 
+    def _transport(self, name: str) -> str:
+        """`rust` or `python`: the transport that carries a send to `name`, for its row (DR-RUST-2
+        section 4.5, decision 9). Without the child it is Python; with it, the child's own answer
+        (`native.transport_for`), which says python for a proxied send under auto (D-PROXY). An
+        unknown destination reaches no transport; its row names the child's, as no proxy applies."""
+        if self.native is None:
+            return "python"
+        dest = self.destinations.get(name)
+        if dest is None:
+            return "rust" if self.native.carries({}) else "python"
+        return self.native.transport_for(dest)
+
     def _log(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
              scanner: dict, reason: str, payload: bytes) -> None:
+        scanner = {**scanner, "transport": self._transport(name)}
         translog.append(self.conn, destination=name, purpose=purpose, decision=decision,
                         payload=payload, task_id=task_id, artefacts=artefacts,
                         grant_ids=grant_ids, scanner=scanner, reason=reason, at=self.clock())
@@ -1009,6 +1035,7 @@ class Gateway:
 
     def _log_seq(self, decision: str, name: str, purpose: str, task_id, artefacts, grant_ids,
                  scanner: dict, reason: str, payload: bytes) -> int:
+        scanner = {**scanner, "transport": self._transport(name)}
         this = translog.append(self.conn, destination=name, purpose=purpose, decision=decision,
                                payload=payload, task_id=task_id, artefacts=artefacts,
                                grant_ids=grant_ids, scanner=scanner, reason=reason, at=self.clock())
@@ -1114,16 +1141,18 @@ class Gateway:
                 return self._post_worker(dest, payload, record, refuse)
             except Exception:
                 return SendResult(sent=False, reason="internal error")
-        req = urllib.request.Request(dest.url, data=payload, method="POST",
-                                     headers=dict(dest.headers))
         # an explicit ProxyHandler replaces the default one, so ambient proxy settings are never
         # used: a proxy would carry a local send, which skipped every label and scanner check, off
         # this machine. Only an explicit HERA_HTTPS_PROXY is honoured, and only for remote https.
         try:
+            req = urllib.request.Request(dest.url, data=payload, method="POST",
+                                         headers=dict(dest.headers))
             proxies = remote_proxy_for(dest)
-        except ProxyUnsupported:
-            return SendResult(sent=False, reason="transport error: ProxyUnsupported",
+        except ValueError as e:     # a URL urlsplit rejects, or ProxyUnsupported: nothing was sent
+            return SendResult(sent=False, reason=f"transport error: {type(e).__name__}",
                               transport_error=True, may_have_arrived=False)
+        if self.native is not None and self.native.carries(proxies):   # the Rust child (D-PROXY)
+            return self.native.post(self, dest, payload, proxies)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect)
         timeout = dest.timeout_s if dest.timeout_s is not None else self.timeout
         try:

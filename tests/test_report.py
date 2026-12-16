@@ -12,6 +12,7 @@ Every verification runs with no sandbox (forced, so the test is the same everywh
 toy, toyb, toyc and toyf are then rewritten to say a sandbox was used, so toyd's pass and toye's verdict
 are the only unsandboxed ones."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -245,6 +246,23 @@ def test_cli_report_text_and_json_round_trip(world, capsys, summ, recs):
     assert cli.main(["report", "--since", "2999-01-01"]) == 0
     assert "attempts: 0 over 0 task(s)" in capsys.readouterr().out
     assert cli.main(["report", "--since", "yesterday"]) == 2
+
+
+def test_candidate_outcomes_count_each_selected_task_candidate_once():
+    rows = [
+        ("task-a", "repeat", None, True),
+        ("task-a", "repeat", "FAIL", True),
+        ("task-a", "repeat", "PASS", False),
+        ("task-b", "repeat", "FAIL", True),
+        ("task-c", "pending", None, True),
+        ("task-c", "unselected", "PASS", False),
+    ]
+    records = [
+        SimpleNamespace(task_id=task, candidate=candidate, verdict=verdict,
+                        passed=verdict == "PASS", selected=selected)
+        for task, candidate, verdict, selected in rows
+    ]
+    assert report._candidate_outcomes(records, lambda row: row.selected) == (2, 1)
 
 
 def test_running_attempts_have_no_record_and_attempts_without_a_log_still_do(conn):

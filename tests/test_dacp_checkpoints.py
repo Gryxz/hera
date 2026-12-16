@@ -7,7 +7,7 @@ import pytest
 
 from hera.artifacts import gc, index
 from hera.artifacts.store import LocalArtifactStore
-from hera.dacp import aggregate, records, seeds, tensorfile
+from hera.dacp import aggregate, records, rounds, seeds, tensorfile
 from hera.dacp import checkpoints as CK
 from hera.dacp import labels as L
 from hera.dacp import store as DS
@@ -16,8 +16,12 @@ from hera.privacy.gateway import Gateway
 from hera.privacy.grants import GrantStore
 from hera.privacy.labels import LabelStore
 from hera.privacy.scanners import BLOCKING, default_scanners
+from test_dacp_job_create import JOB_ID, World as JobWorld
+from test_dacp_round_commit import finish
+from test_dacp_round_dispatch import certs, world  # noqa: F401
 
 SEED = "0" * 62 + "01"
+SECOND_JOB_ID = "123e4567-e89b-42d3-a456-426614174001"
 B_LAYOUT = (("l0.q_proj.b", (4, 2)), ("l0.v_proj.b", (4, 2)))
 A_LAYOUT = (("l0.q_proj.a", (2, 4)), ("l0.v_proj.a", (2, 4)))
 
@@ -227,3 +231,54 @@ def test_bundle_round_trip_and_refusals():
             CK.bundle_decode(bad)
     with pytest.raises(ValueError):
         CK.bundle_encode({8: d[0]})
+
+
+# ---------------------------------------------------------------- T37: no aliasing of derived tensor files
+
+def test_two_jobs_on_one_layout_have_distinct_genesis_states(conn, tmp_path):
+    jobs = JobWorld(conn, tmp_path)
+    manifests = [records.decode(jobs.objects.get(h), kind="dacp/job")
+                 for h in (jobs.create(), jobs.create(job_id=SECOND_JOB_ID))]
+    geneses = [CK.load(jobs.objects, DS.canonical_head(conn, m.job_id)) for m in manifests]
+    zero_files = [h for g in geneses for h in (g.state, g.momentum)]
+    assert len(set(zero_files)) == 4                    # each job has its own zero state and zero momentum
+    for m, g in zip(manifests, geneses, strict=True):
+        assert g.state == m.genesis_state
+        assert CK._genesis_ok(jobs.objects, m, g)
+
+
+def test_sgd_momentum_is_reused_and_round_three_preflights(world, monkeypatch, hera_home):
+    params = world.params
+    monkeypatch.setattr(world, "params", lambda **kw: params(**kw, outer_opt="sgd"))
+    driver = world.driver()
+    for round_no in (1, 2):
+        assert finish(driver, round_no).state is rounds.RoundState.COMMITTED
+    chain = [rec for _, rec in CK.walk(world.objects, DS.canonical_head(world.conn, JOB_ID))]
+    assert [rec.round for rec in chain] == [2, 1, 0]
+    genesis = chain[-1]
+    # SGD returns the velocity unchanged: every round names the genesis momentum and writes no label on it.
+    assert {rec.momentum for rec in chain} == {genesis.momentum} and genesis.momentum != genesis.state
+    assert LabelStore(world.conn).get(index.label_id(genesis.momentum)).derived_from == (
+        index.label_id(driver.job_hash),)
+
+    third = driver.run_training(3)
+    assert [s.state for s in third.slots] == [rounds.SlotState.DELIVERED] * 2
+    assert all(s.lease_job_id for s in third.slots)
+
+
+def test_recompute_accepts_a_salted_state(w):
+    genesis = CK.load(w.store, w.genesis)
+    deltas = {s: w.delta(s, "d0") for s in (0, 1, 2)}
+    theta, _velocity, _ = aggregate.aggregate_round(w.state(w.genesis), w.state(w.genesis, "momentum"), deltas,
+                                                    w.job)
+    # A worker output already holds the bytes the round's state has at salt 0.
+    owned = w.store.put(tensorfile.encode(theta))
+    index.record(w.conn, w.store, owned, kind="worker-output", label="public", origin="worker:pc-1")
+
+    h1 = w.round(w.genesis)
+    r1 = CK.load(w.store, h1)
+    assert r1.state != owned and tensorfile.decode(w.store.get(r1.state))[1] > 0
+    assert index.get(w.conn, r1.state)["origin"] == L.ORIGIN
+    assert index.get(w.conn, owned)["origin"] == "worker:pc-1"
+    assert CK.recompute(w.store, w.job, genesis, r1)
+    assert CK.verify_chain(w.store, h1, w.job, evaluate=None) == (h1, 1)

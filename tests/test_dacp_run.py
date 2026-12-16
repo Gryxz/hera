@@ -215,3 +215,45 @@ def test_restart_reuses_the_recorded_spot_measurement(world, hera_home, monkeypa
     assert run(world, max_rounds=1) == "running"
     assert world.conn.execute("SELECT COUNT(*) FROM dacp_spot_checks WHERE job_id=?", (JOB_ID,)).fetchone()[0] == 1
     assert len(event_payloads(world, "checkpoint")) == 1
+
+
+def create_pre_fix_job(world, monkeypatch):
+    """A job as create_job wrote it before the T25 follow-up: no experiment input link for eval_sets or a_file."""
+    link = experiment_store.link
+
+    def without_input_links(conn, experiment_id, role, name, content_hash):
+        if role == "input" and name in ("eval-sets", "lora-a"):
+            return None
+        return link(conn, experiment_id, role, name, content_hash)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(experiment_store, "link", without_input_links)
+        world.driver()
+    assert not experiment_store.links(world.conn, job(world)["experiment_id"], "input")
+    return records.decode(world.objects.get(job(world)["manifest_hash"]), kind="dacp/job")
+
+
+def test_run_refuses_when_an_input_was_collected(world, hera_home, monkeypatch):
+    manifest = create_pre_fix_job(world, monkeypatch)
+    removed, _ = gc.apply(world.conn, gc.plan(world.conn, world.objects, now=10**10, grace=0))
+    assert manifest.eval_sets in {c.ident for c in removed}
+    with pytest.raises(ValueError, match=manifest.eval_sets):
+        run(world)
+    assert job(world)["status"] == "created"
+    assert not event_payloads(world, "started")
+    assert world.conn.execute("SELECT COUNT(*) FROM dacp_rounds WHERE job_id=?", (JOB_ID,)).fetchone()[0] == 0
+    assert not train_offers(world)
+    assert not world.objects.has(manifest.eval_sets)          # refused, not re-created
+
+
+def test_run_links_inputs_of_a_pre_fix_job(world, hera_home, monkeypatch):
+    manifest = create_pre_fix_job(world, monkeypatch)
+    assert run(world, max_rounds=0) == "running"
+    inputs = experiment_store.links(world.conn, job(world)["experiment_id"], "input")
+    assert sorted((row["name"], row["hash"]) for row in inputs) == [
+        ("eval-sets", manifest.eval_sets), ("lora-a", manifest.a_file)]
+    assert run(world, max_rounds=0) == "running"              # linked once only
+    assert len(experiment_store.links(world.conn, job(world)["experiment_id"], "input")) == 2
+    plan = gc.plan(world.conn, world.objects, now=10**10, grace=0)
+    assert {manifest.eval_sets, manifest.a_file}.isdisjoint(c.ident for c in plan.candidates)
+    assert experiment_store.verify(world.conn) == (True, None)

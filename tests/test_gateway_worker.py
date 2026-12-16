@@ -480,6 +480,16 @@ def test_per_destination_timeout_is_one_total_deadline(conn, certs):
     assert e.rows()[-1]["decision"] == "sent" and e.rows()[-1]["reason"] == ""
 
 
+@pytest.mark.parametrize(("cap", "expected"), [(1.0, 1.0), (8.0, 7.5)])
+def test_worker_timeout_cap_only_shortens_the_current_call(conn, certs, cap, expected):
+    e = Env(conn, certs, worker=endpoint(certs, timeout_s=7.5))
+    e.conn_kw["on_response"] = lambda: e.t.__setitem__(0, e.t[0] + expected + 0.1)
+    r = e.gw.send("w", [e.label("a", "pub", b"b")], purpose="p", worker_timeout_cap_s=cap)
+    assert e.connects[0][3] == expected and ("deadline", 100 + expected) in e.log
+    assert r.reason == G.WORKER_TIMEOUT and r.transport_error
+    assert e.gw.destinations["w"].worker.timeout_s == 7.5
+
+
 def test_a_slow_read_past_the_deadline_hands_over_nothing(conn, certs):
     e = Env(conn, certs, worker=endpoint(certs, timeout_s=2), body=b"late reply")
     e.conn_kw["on_read"] = lambda: e.t.__setitem__(0, e.t[0] + 3)
