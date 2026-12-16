@@ -62,6 +62,10 @@ def test_saved_assembly_replays_both_versions_offline(workflow, tmp_path, monkey
     result = json.loads((output / "results.json").read_text())
     assert result["assembly_s"] is None and result["assembly_mode"] == "replay"
     assert result["model_calls"] == 0 and result["model"] is None
+    assert (output / "source.raw.json").read_bytes() == raw.read_bytes()
+    assert result["source_envelope_sha256"] == hashlib.sha256(raw.read_bytes()).hexdigest()
+    assert result["transformation_sha256"] == hashlib.sha256(saved.read_bytes()).hexdigest()
+    assert result["direct_sha256"] == hashlib.sha256(b"pass").hexdigest()
     assert result["artifact_sha256"] == hashlib.sha256(b"print(1)").hexdigest()
     with pytest.raises(FileExistsError):
         workflow.assemble(raw, output, "bundle", replay=saved)
@@ -92,3 +96,60 @@ def test_fresh_assembly_calls_model_once(workflow, tmp_path, monkeypatch):
     assert calls == [8080]
     assert result["assembly_mode"] == "fresh" and result["model_calls"] == 1
     assert result["model"] == workflow.MODEL and result["assembly_s"] >= 0
+
+
+def test_interrupted_manifest_write_does_not_publish_results(workflow, tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    raw.write_text('{"verifier.py":"pass"}')
+    output = tmp_path / "out"
+    monkeypatch.setitem(workflow.TASKS, "bundle", ("verifier.py", lambda path: 0))
+
+    def interrupt(fd):
+        raise InterruptedError
+
+    monkeypatch.setattr(workflow.os, "fsync", interrupt)
+    with pytest.raises(InterruptedError):
+        workflow.assemble(raw, output, "bundle", replay=raw)
+    assert (output / ".results.pending").exists()
+    assert not (output / "results.json").exists()
+
+
+def test_delivery_matches_independent_pin(workflow, tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    matches = importlib.import_module("examples.output_loop.verify_delivery").matches
+    raw, saved, output = (tmp_path / name for name in ("raw", "saved", "delivery"))
+    raw.write_text('{"verifier.py":"pass"}')
+    saved.write_text('{"verifier.py":"print(7)"}')
+    monkeypatch.setitem(workflow.TASKS, "bundle", ("verifier.py", lambda path: 0))
+    assert workflow.assemble(raw, output, "bundle", replay=saved) == 0
+    receipt = output / "results.json"
+    original = receipt.read_bytes()
+    pin = hashlib.sha256(original).hexdigest()
+    assert matches(output, "bundle", pin)
+    assert not matches(output, "frequency", pin)
+    for relative in ("source.raw.json", "qwen.raw.json", "direct/verifier.py", "assembled/verifier.py"):
+        item = output / relative
+        content = item.read_bytes()
+        item.write_bytes(content + b" ")
+        assert not matches(output, "bundle", pin)
+        item.unlink()
+        item.symlink_to(raw)
+        assert not matches(output, "bundle", pin)
+        item.unlink()
+        item.write_bytes(content)
+    direct = output / "direct/verifier.py"
+    assembled = output / "assembled/verifier.py"
+    a, b = direct.read_bytes(), assembled.read_bytes()
+    direct.write_bytes(b)
+    assembled.write_bytes(a)
+    assert not matches(output, "bundle", pin)
+    direct.write_bytes(a)
+    assembled.write_bytes(b)
+    receipt.write_bytes(original + b" ")
+    assert not matches(output, "bundle", pin)
+    failed = json.loads(original)
+    failed["direct_ok"] = False
+    receipt.write_text(json.dumps(failed))
+    assert not matches(output, "bundle", hashlib.sha256(receipt.read_bytes()).hexdigest())

@@ -1,0 +1,6 @@
+{
+  "family": "document-handoff-v1",
+  "arm": "adversarial",
+  "packet_sha256": "7e6b39ad7f432005150098e550123e300bd6e301415012a9db0b597f4b20c3b7",
+  "raw": "{\"P\": [], \"Q\": [[\"stage\", \"commit\", \"restart\", \"handoff\", \"stage\", \"commit\", \"retry\"]]}"
+}

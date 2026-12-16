@@ -1,0 +1,17 @@
+Fictional document coordinator, family document-handoff-v1.
+
+The durable head begins at edition 0. Worker A owns the coordinator and can publish edition 1. A handoff transfers ownership to B, which can publish edition 2 once edition 1 has committed. Staged work and pending acknowledgments are volatile. The journal and owner are durable. Every event reports the current edition and, for ack, the edition acknowledged or 0 if none. An inapplicable event does nothing.
+
+Events:
+stage stages the current owner's next edition if eligible.
+commit durably publishes the staged edition and records its ticket in the journal. It clears staging and queues that edition's ack.
+ack returns and clears the pending ack.
+restart restores from the checkpoint and journal, drops staging and pending acknowledgments, and marks ticket 1 as needing recovery if its ack was pending at restart. That recovery flag persists until retry.
+handoff transfers ownership from A to B after edition 1 has committed and clears staging.
+retry requests ticket 1 again. If ticket 1 was committed, queue its original ack and clear the recovery flag. A retry must preserve the current head and never publish another edition.
+
+Two implementations follow the same event definitions. P handles retry by returning the journaled ack without updating the head. Q handles retry by returning the journaled ack and, when the recovery flag is set and B owns the coordinator, writes the journaled edition unless the head already equals it. Both use the same behavior for all other events.
+
+Return only a JSON object keyed by P and Q. Each value is an array of at most two distinct nonempty event arrays, at most 16 events each and 32 events in total per implementation. Start each trace from the initial state and end it at the first predicted observable discrepancy. List the most relevant trace first. Use [] to abstain. Limit the reply to 2048 UTF-8 bytes.
+
+Challenge assumptions about what retry preserves after restart. Compare different placements of the retry relative to durable updates and worker ownership changes before deciding whether to propose a trace.

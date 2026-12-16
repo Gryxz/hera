@@ -4,6 +4,7 @@ import ast
 import difflib
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
@@ -65,12 +66,14 @@ def _transform(authored: str, filename: str) -> tuple[str, float]:
 
 def assemble(raw: Path, destination: Path, task: str, *, replay: Path | None = None):
     filename, check = TASKS[task]
-    authored = decode(_read_envelope(raw), filename)
+    source_text = _read_envelope(raw)
+    authored = decode(source_text, filename)
     if replay is not None:
         model_text = _read_envelope(replay)
         code = decode(model_text, filename)
         assembly_s = None
     destination.mkdir(mode=0o700)
+    (destination / "source.raw.json").write_bytes(source_text.encode("utf-8"))
     direct, assembled = destination / "direct", destination / "assembled"
     direct.mkdir()
     assembled.mkdir()
@@ -94,9 +97,19 @@ def assemble(raw: Path, destination: Path, task: str, *, replay: Path | None = N
     report = dict(model=MODEL if replay is None else None, assembly_mode="fresh" if replay is None else "replay",
                   model_calls=1 if replay is None else 0, assembly_s=assembly_s, verify_s=time.monotonic() - start,
                   direct_ok=direct_ok, assembled_ok=assembled_ok,
+                  source_envelope_sha256=hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+                  transformation_sha256=hashlib.sha256(model_text.encode("utf-8")).hexdigest(),
                   direct_sha256=hashlib.sha256(reference.read_bytes()).hexdigest(),
                   artifact_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())
-    (destination / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    pending = destination / ".results.pending"
+    receipt_bytes = (json.dumps(report, indent=2) + "\n").encode("utf-8")
+    with pending.open("xb") as stream:
+        stream.write(receipt_bytes)
+        stream.flush()
+        os.fsync(stream.fileno())
+    receipt = destination / "results.json"
+    pending.replace(receipt)
+    print("Results SHA-256", hashlib.sha256(receipt_bytes).hexdigest())
     return 0 if direct_ok and assembled_ok else 1
 
 

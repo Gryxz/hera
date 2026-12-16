@@ -49,6 +49,12 @@ saved=examples/output_loop/verified/bundle
 PYTHONPATH=src python3.12 -m examples.output_loop.assemble_bundle "$saved/codex.raw.json" "$stage/replayed" --task bundle --replay "$saved/qwen.raw.json"
 ```
 
+Keep the printed results SHA-256 independently of the delivery directory. To check the two saved envelopes and both candidates against that receipt later, run the following from the checkout root. Exit status 0 requires both original verification results to have passed. This check reads files without executing either candidate. Older deliveries without envelope hashes can be replayed into a new directory to produce a new receipt.
+
+```sh
+PYTHONPATH=src python3.12 -m examples.output_loop.verify_delivery "$stage/replayed" "$trusted_digest" --task bundle
+```
+
 ## Check subscription headroom
 
 From the checkout root, use the same previously trusted, empty scratch directory the Claude Code subscription preflight uses. Both probes query the installed clients without an inference prompt. Claude is checked with its Sonnet alias. Codex is checked through its app-server account rate limits. The output contains normalized percentages and reset timestamps or a fixed reason when the Claude usage screen fails, times out while loading, or lacks the required rows. The check waits up to 20 seconds and returns as soon as both windows are verified. Codex can be checked on its own when Claude explicitly requests a decision.
@@ -59,3 +65,17 @@ python3.12 -m examples.output_loop.quota_status --provider codex
 ```
 
 Treat a full weekly window as the end of the authorized week. With weekly headroom and a full session window, run offline work and recheck after the reported session reset. Unverified limits need a fresh check before submission. The percentage-points-per-hour figure is the remaining weekly percentage divided by time to reset. Use it to spot lag or an unusually expensive batch. It is not a per-call token budget. Claude Code's usage screen has rounded percentages and may take time to refresh. Neither reading reflects work still in flight.
+
+### Keep a current edition
+
+A trusted editor can keep one SQLite file per delivery stream in a separate, editor-controlled directory. The editor chooses the digest from an independent assembly receipt. Anyone with write access to the database or its directory can change the current edition. Restoring an older copy of that database also restores its former authority. Keep the database outside the delivered files.
+
+```sh
+export PYTHONPATH=src
+python3.12 -m examples.output_loop.receipt_head "$store" init
+python3.12 -m examples.output_loop.receipt_head "$store" advance "$stage/replayed" 0 - "$trusted_digest"
+python3.12 -m examples.output_loop.receipt_head "$store" check "$stage/replayed" 1
+python3.12 -m examples.output_loop.receipt_head "$store" show
+```
+
+For a later advance, supply the prior edition and its digest. A retry of the latest accepted transition returns `already`. A conflicting transition returns a nonzero status. The read-only check also requires the caller's expected edition, so reused content from an older edition is distinguishable.
